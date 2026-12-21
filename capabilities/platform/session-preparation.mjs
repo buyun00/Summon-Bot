@@ -1,5 +1,5 @@
 import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { bindModel } from '../../bot/src/agent/model.mjs';
 import { activeControl } from '../bot-management/service.mjs';
 import { keyOf, reject, sameRef } from './contract.mjs';
@@ -59,7 +59,31 @@ function buildMountedWorkspaces(roomWs, primaryWorkspace, readOnly = false) {
   return [...byKey.values()];
 }
 
-function prepareResources(platform, args, context, project_room, engine, callId) {
+function prepareResources(platform, args, context, project_room, engine, callId, experimentRecord = null) {
+  if (experimentRecord?.isolation?.experiment_workspace) {
+    const expRoot = resolve(experimentRecord.isolation.experiment_workspace);
+    if (args.workspace) {
+      const directMatch = typeof args.workspace === 'string' && resolve(args.workspace).toLowerCase() === expRoot.toLowerCase();
+      if (!directMatch) {
+        const requested = platform.workspace(args.workspace, { ...context, project_room });
+        const reqPath = requested?.path ? resolve(requested.path) : resolve(String(args.workspace));
+        if (reqPath.toLowerCase() !== expRoot.toLowerCase()) {
+          reject('experiment_workspace_mismatch', `受托隔离实验限定唯一可写目录 ${expRoot}，拒绝指向其他工作区`, 403);
+        }
+      }
+    }
+    try { mkdirSync(expRoot, { recursive: true }); } catch {}
+    // Isolated experiments NEVER mount room/prod workspaces into writable mountedWorkspaces!
+    const selected = [...(args.resource_refs || [])].filter(ref => ref && ['file', 'event'].includes(ref.kind));
+    const resource_refs = [...new Map(selected.map(ref => [keyOf(ref.kind, ref.id), ref])).values()];
+    return {
+      roomWorkspace: null,
+      attachedWorkspaces: [],
+      mountedWorkspaces: [],
+      workspace: { path: expRoot, root: expRoot, write: true, ref: null, experiment: true },
+      resource_refs,
+    };
+  }
   const roomWs = project_room
     ? (platform.roomWorkspaces?.(project_room.id) || { roomWorkspace: null, attachedWorkspaces: [], all: [] })
     : { roomWorkspace: null, attachedWorkspaces: [], all: [] };
@@ -129,14 +153,18 @@ function selectModel(platform, args, context, actor, engine) {
   return { bot, rawRequestedTier, piTier, model, binding };
 }
 
-function sessionPolicy(platform, args, context, { actor, origin_room, engine, workspace }) {
+function sessionPolicy(platform, args, context, { actor, origin_room, engine, workspace, experimentRecord = null }) {
   const access = args.access === 'read' || args.access === 'write' ? args.access : null;
   const explicitTaskId = typeof args.task_id === 'string' && args.task_id.trim() ? args.task_id.trim() : (context.session?.task_id || null);
-  const sourceKind = ['user', 'task', 'mandate', 'autonomous'].includes(args.source_kind)
-    ? args.source_kind
-    : (args.mandate_id ? 'mandate' : 'user');
-  const mandateId = typeof args.mandate_id === 'string' && args.mandate_id.trim() ? args.mandate_id.trim() : (context.session?.mandate_id || null);
-  const experimentId = typeof args.experiment_id === 'string' && args.experiment_id.trim() ? args.experiment_id.trim() : (context.session?.experiment_id || null);
+  const experimentId = experimentRecord?.experiment_id
+    || (typeof args.experiment_id === 'string' && args.experiment_id.trim() ? args.experiment_id.trim() : (context.session?.experiment_id || null));
+  const mandateId = experimentRecord?.mandate_id
+    || (typeof args.mandate_id === 'string' && args.mandate_id.trim() ? args.mandate_id.trim() : (context.session?.mandate_id || null));
+  const sourceKind = experimentRecord
+    ? 'mandate'
+    : (['user', 'task', 'mandate', 'autonomous'].includes(args.source_kind)
+      ? args.source_kind
+      : (mandateId ? 'mandate' : 'user'));
   const linkedTask = explicitTaskId
     ? platform.tasks?.get?.(explicitTaskId)
     : (origin_room?.id
@@ -151,17 +179,29 @@ function sessionPolicy(platform, args, context, { actor, origin_room, engine, wo
   if ((sourceKind === 'autonomous' || sourceKind === 'mandate') && access !== 'read' && !mandateId) {
     reject('mandate_required', '自主或受托写型执行会话必须绑定有效的常驻授权（mandate_id）', 403);
   }
+  let resolvedMandateVersion = experimentRecord?.mandate_version ?? (args.mandate_version != null ? Number(args.mandate_version) : null);
   if (mandateId) {
+    const liveMandate = platform.cognitionStore?.getMandate?.(mandateId) || null;
+    if (liveMandate && liveMandate.scope?.experiment_only !== false && access !== 'read' && !experimentRecord) {
+      reject('experiment_required', '该常驻委托限定在隔离实验目录执行，必须先调 manage_field({action:"prepare_experiment", mandate_id}) 获取有效实验记录再启动会话', 403);
+    }
+    const reserved = platform.resources?.mandateReservedUsage?.(mandateId) || { reserved_cost_usd: 0 };
     const mAuth = platform.cognitionStore?.checkMandateAuthority?.(mandateId, {
       action: 'local_experiment',
-      expectedVersion: args.mandate_version ?? null,
+      expectedVersion: resolvedMandateVersion,
       engineId: engine,
-      roomId: origin_room?.id || null,
+      roomId: experimentRecord?.room_id || origin_room?.id || null,
       workspacePath: workspace?.path || null,
+      expectedExperimentWorkspace: experimentRecord?.isolation?.experiment_workspace || null,
       experimentId,
+      reservedCostUsd: reserved.reserved_cost_usd || 0,
+      experimentStartedAt: experimentRecord?.started_at || null,
     });
     if (mAuth && !mAuth.allowed) {
       reject(mAuth.code || 'mandate_denied', `委托权限核验未通过：${mAuth.reason}`, 403);
+    }
+    if (mAuth?.mandate?.version != null) {
+      resolvedMandateVersion = mAuth.mandate.version;
     }
   }
   const isSample = Boolean(args.sample_scope === true || experimentId);
@@ -193,12 +233,16 @@ function sessionPolicy(platform, args, context, { actor, origin_room, engine, wo
     reject('gate_locked', `目标「${lockedGateForOpen.title}」已命中用户确认门禁，正在等待用户验收放行，暂不可发起下一阶段写型会话（只读排查请传 access:"read"，如用户已在群内明确放行请附带 release_message_id）。`, 409, { gate_id: lockedGateForOpen.gate?.gate_id });
   }
   const goal_revision = linkedTask?.goal_revision ?? (Number.isSafeInteger(Number(args.goal_revision)) ? Number(args.goal_revision) : 1);
-  // Only apply OS-level sandbox when explicitly requested or for unattended autonomous/mandate Codex runs.
-  const sandbox = args.sandbox
-    || ((sourceKind === 'autonomous' || sourceKind === 'mandate' || experimentId) && engine === 'codex' ? 'workspace-write' : null);
+  // For explicitly authorized isolated experiments, lock sandbox from the experiment boundary so caller args cannot loosen it.
+  // Ordinary non-experiment sessions keep full caller freedom.
+  const sandbox = experimentRecord
+    ? (engine === 'codex' ? (args.sandbox === 'read-only' ? 'read-only' : 'workspace-write') : null)
+    : (args.sandbox || ((sourceKind === 'autonomous' || sourceKind === 'mandate' || experimentId) && engine === 'codex' ? 'workspace-write' : null));
   const private_work = Boolean(args.private_work || context.session?.private_work);
   return {
-    access, explicitTaskId, sourceKind, mandateId, experimentId, isSample, lockedGateForOpen,
+    access, explicitTaskId, sourceKind, mandateId, resolvedMandateVersion, experimentId,
+    experimentIsolated: Boolean(experimentRecord),
+    isSample, lockedGateForOpen,
     goal_revision, sandbox, private_work,
   };
 }
@@ -211,8 +255,8 @@ function createSession(platform, args, context, call, {
   const { roomWorkspace, attachedWorkspaces = [], mountedWorkspaces = [], workspace, resource_refs } = resources;
   const { bot, rawRequestedTier, piTier, model, binding } = modelConfig;
   const {
-    access, explicitTaskId, sourceKind, mandateId, experimentId, isSample, lockedGateForOpen,
-    goal_revision, sandbox, private_work,
+    access, explicitTaskId, sourceKind, mandateId, resolvedMandateVersion, experimentId, experimentIsolated,
+    isSample, lockedGateForOpen, goal_revision, sandbox, private_work,
   } = policy;
   let unlockedGateTaskId = null;
   const created = platform.store.transaction(() => {
@@ -239,8 +283,9 @@ function createSession(platform, args, context, call, {
       goal_revision,
       source_kind: sourceKind,
       ...(mandateId ? { mandate_id: mandateId } : {}),
-      ...(args.mandate_version != null ? { mandate_version: Number(args.mandate_version) } : {}),
+      ...(resolvedMandateVersion != null ? { mandate_version: Number(resolvedMandateVersion) } : {}),
       ...(experimentId ? { experiment_id: experimentId } : {}),
+      ...(experimentIsolated ? { experiment_isolated: true } : {}),
       ...(isSample ? { sample_scope: true } : {}),
       ...(sandbox ? { sandbox } : {}),
       ...(private_work ? { private_work: true } : {}),
@@ -307,11 +352,34 @@ export function prepareSession(platform, args, context, call, options) {
   const { actor } = context;
   const selected = selectEngine(platform, args, context);
   const { engine } = selected;
+  // Resolve & validate experiment record BEFORE preparing workspaces so isolated experiments NEVER mount prod workspaces!
+  const requestedExperimentId = typeof args.experiment_id === 'string' && args.experiment_id.trim()
+    ? args.experiment_id.trim()
+    : (context.session?.experiment_id || null);
+  let experimentRecord = null;
+  if (requestedExperimentId) {
+    experimentRecord = platform.attentionScheduler?.getExperiment?.(requestedExperimentId) || null;
+    if (!experimentRecord) {
+      reject('experiment_not_found', `未找到受托实验记录：${requestedExperimentId}`, 404);
+    }
+    if (!['prepared', 'running'].includes(experimentRecord.status)) {
+      reject('experiment_invalid_state', `实验 ${requestedExperimentId} 当前状态为 ${experimentRecord.status}，无法启动或续接会话`, 409);
+    }
+    if (args.mandate_id && args.mandate_id !== experimentRecord.mandate_id) {
+      reject('mandate_experiment_mismatch', `传入的 mandate_id (${args.mandate_id}) 与实验绑定委托 (${experimentRecord.mandate_id}) 不一致`, 403);
+    }
+    if (experimentRecord.engine_id && engine !== experimentRecord.engine_id) {
+      reject('experiment_engine_mismatch', `实验 ${requestedExperimentId} 仅允许使用引擎 ${experimentRecord.engine_id}，与请求的 ${engine} 不一致`, 403);
+    }
+    if (experimentRecord.room_id && actor.kind === 'bot' && !platform.roomMembers(experimentRecord.room_id).includes(actor.id)) {
+      reject('experiment_room_forbidden', `当前 Bot 不是实验所属群（${experimentRecord.room_id}）的成员，无权启动该实验会话`, 403);
+    }
+  }
   const space = args.space ?? context.session?.space ?? actor;
   const sharing = options.sharing(actor, space);
   const group_work = platform.roomWork.scope(args, context, sharing, space);
   const project_room = platform.projectRoom(context) ?? (sharing && space.kind === 'room' && platform.store.get('rooms', space.id) ? space : null);
-  const resources = prepareResources(platform, args, context, project_room, engine, call.id);
+  const resources = prepareResources(platform, args, context, project_room, engine, call.id, experimentRecord);
   const modelConfig = selectModel(platform, args, context, actor, engine);
   const origin_room = context.session?.origin_room ??
     (context.conversation?.space?.kind === 'room' ? context.conversation.space : null) ?? project_room ?? group_work?.room ?? null;
@@ -334,7 +402,7 @@ export function prepareSession(platform, args, context, call, options) {
     group_work.source = { kind: 'event', id: origin_message_id };
   const owner_conversation_id = context.origin?.conversation_id ?? null;
   const work_summary = args.work_summary?.trim() || null;
-  const policy = sessionPolicy(platform, args, context, { actor, origin_room, engine, workspace: resources.workspace });
+  const policy = sessionPolicy(platform, args, context, { actor, origin_room, engine, workspace: resources.workspace, experimentRecord });
   const { explicitTaskId } = policy;
   const stop_epoch = origin_room?.id ? platform.deliveries.roomStopEpoch(origin_room.id) : 0;
   if (origin_room?.id) platform.deliveries.noteRoomActivity(origin_room.id, 'tool_progress');

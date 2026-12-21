@@ -1114,8 +1114,15 @@ export class RoomDreamer {
           ? item.trim()
           : (typeof item?.idea_id === 'string' ? item.idea_id.trim() : typeof item?.id === 'string' ? item.id.trim() : '');
         if (!ideaId || !openIdeaIdSet.has(ideaId)) continue;
+        const reason = typeof item === 'object' && typeof item?.reason === 'string'
+          ? item.reason.replace(/\s+/g, ' ').trim()
+          : '系统整理时随话题归档';
         try {
-          this.platform.field?.actOnIdea?.(ideaId, 'dismiss');
+          this.platform.field?.actOnIdea?.(ideaId, 'dismiss', {
+            actor: { kind: 'platform', id: 'room_dreamer' },
+            reason: reason || '系统整理时随话题归档',
+            archivedBySystem: true,
+          });
         } catch {}
       }
     }
@@ -1179,6 +1186,13 @@ export class RoomDreamer {
             capability_tags: Array.isArray(item.capability_tags) ? item.capability_tags : [],
             ...(isNeg ? { negative_evidence: evRef } : { positive_evidence: evRef }),
           });
+          this.platform.cognitionStore.noteDiscoverySignal?.({
+            signal_type: isNeg ? 'counterexample_claim' : 'cognition_claim',
+            source_id: `claim:${roomId}:${item.subject}`,
+            room_id: roomId,
+            summary: `${item.subject}: ${item.proposition}`,
+            capability_tags: Array.isArray(item.capability_tags) ? item.capability_tags : [],
+          });
         } catch {}
       }
     }
@@ -1188,7 +1202,7 @@ export class RoomDreamer {
         try {
           const qMsg = resolveBatchMessage(q.source_message_id);
           const hasNewIndependentEvidence = Boolean(qMsg && qMsg.roomId === roomId);
-          this.platform.cognitionStore.upsertOpenQuestion({
+          const savedQ = this.platform.cognitionStore.upsertOpenQuestion({
             decision_impact: q.decision_impact,
             unresolved_reason: q.unresolved_reason || '',
             room_id: roomId,
@@ -1197,6 +1211,15 @@ export class RoomDreamer {
             explicit_correction: Boolean(q.explicit_correction && hasNewIndependentEvidence && qMsg.senderId === 'user'),
             bump_evidence: hasNewIndependentEvidence,
           });
+          if (hasNewIndependentEvidence && savedQ) {
+            this.platform.cognitionStore.noteDiscoverySignal?.({
+              signal_type: 'open_question',
+              source_id: `oq:${savedQ.id}:v${savedQ.evidence_version || 1}`,
+              room_id: roomId,
+              summary: q.decision_impact,
+              capability_tags: Array.isArray(q.capability_tags) ? q.capability_tags : [],
+            });
+          }
         } catch {}
       }
     }

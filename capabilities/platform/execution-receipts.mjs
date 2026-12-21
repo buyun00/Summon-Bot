@@ -17,12 +17,16 @@ export function bindSubmission(executions, callId, session, context) {
   }
   executions.store.transaction(() => {
     executions.calls.reserveExternal(callId);
-    const priority = (session.source_kind === 'autonomous' || session.experiment_id) ? 'autonomous' : 'foreground';
+    const priority = (session.source_kind === 'autonomous' || session.source_kind === 'mandate' || session.experiment_id) ? 'autonomous' : 'foreground';
     const resource = executions.resources.acquire('external', executions.platform.resourceSource(context, session), {
       id: callId,
+      call_id: callId,
+      session_id: session.id,
       priority,
+      purpose: session.experiment_id ? 'autonomous_experiment' : (session.source_kind === 'mandate' ? 'mandate_execution' : 'execution'),
       goal_id: session.task_id || null,
       mandate_id: session.mandate_id || null,
+      experiment_id: session.experiment_id || null,
       engine_id: session.work_engine?.id || session.engine || null,
     });
     executions.calls.bind(callId, { lease_id: resource.id });
@@ -224,6 +228,28 @@ export function receipt(executions, sessionId, callId, facts) {
         return event;
       }
     }
+    // Late-receipt mandate revocation/pause fence (Section 5.3 / P3): revoked or paused mandate receipts cannot continue or deliver!
+    if (currentSession?.mandate_id && executions.platform.cognitionStore?.getMandate) {
+      const liveMandate = executions.platform.cognitionStore.getMandate(currentSession.mandate_id);
+      const mandateExpired = liveMandate?.valid_until && Date.parse(liveMandate.valid_until) <= Date.now();
+      const versionMismatch = currentSession.mandate_version != null
+        && liveMandate
+        && Number(liveMandate.version) !== Number(currentSession.mandate_version);
+      const mandateInvalid = !liveMandate || liveMandate.status !== 'active' || mandateExpired || versionMismatch;
+      if (mandateInvalid) {
+        if (!terminal.has(currentSession.status) && currentSession.latest_call_id === callId) {
+          executions.saveFacts(currentSession.id, callId, { status: 'stopped', session_status: 'stopped', safe_to_disconnect: true, live_progress: null, pending_input: [] });
+        }
+        const staleFacts = { ...facts, status: 'stopped', stale_mandate: true, safe_to_disconnect: true };
+        const event = executions.calls.saveReceiptEvent(call, staleFacts, target, facts.position ?? facts.id);
+        executions.calls.settleSilently(callId, 'stopped', { ...event.result, event: { kind: 'event', id: event.id } });
+        if (call.lease_id) executions.resources.finish(call.lease_id, { outcome: 'stopped' });
+        if (currentSession.experiment_id) {
+          try { executions.platform.attentionScheduler?.onExperimentSessionSettled?.(currentSession, staleFacts); } catch {}
+        }
+        return event;
+      }
+    }
     if (sessionRoomId && ['completed', 'failed', 'needs_input', 'awaiting_input'].includes(facts.status)) {
       try {
         executions.platform.attentionSurface?.recordRoomEvidence?.(sessionRoomId, {
@@ -305,6 +331,9 @@ export function receipt(executions, sessionId, callId, facts) {
     }
     if (call.lease_id && (terminal.has(facts.status) || ['needs_input', 'awaiting_input'].includes(facts.status))) {
       executions.resources.finish(call.lease_id, { outcome: facts.status });
+    }
+    if (currentSession?.experiment_id && terminal.has(facts.status)) {
+      try { executions.platform.attentionScheduler?.onExperimentSessionSettled?.(currentSession, effectiveFacts); } catch {}
     }
     return event;
   });

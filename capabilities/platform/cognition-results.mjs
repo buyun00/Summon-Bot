@@ -8,8 +8,14 @@ export function registerDeliveryResult(cognition, {
   room_id = null,
   task_id = null,
   goal_revision = null,
+  decision_id = null,
+  mandate_id = null,
+  experiment_id = null,
   title = '',
   summary = '',
+  evaluation_summary = null,
+  applicable_conditions = null,
+  known_limitations = null,
   unverified_items = [],
   bundled_results = null,
   channel = null,
@@ -40,7 +46,6 @@ export function registerDeliveryResult(cognition, {
             result_revision: Number.isSafeInteger(Number(b.result_revision)) && Number(b.result_revision) >= 1 ? Number(b.result_revision) : 1,
             room_id: b.room_id || null,
           }))
-          .slice(0, 20)
       : (existing?.bundled_results || []);
     return cognition.store.save(deliveryResultRecords, {
       id,
@@ -50,17 +55,23 @@ export function registerDeliveryResult(cognition, {
       room_id: room_id || existing?.room_id || null,
       task_id: task_id || existing?.task_id || null,
       goal_revision: goal_revision ?? existing?.goal_revision ?? null,
-      title: cleanShort(title || existing?.title || '', 140),
-      summary: cleanShort(summary || existing?.summary || '', 400),
-      unverified_items: Array.isArray(unverified_items) ? unverified_items.slice(0, 12) : (existing?.unverified_items || []),
+      ...(decision_id || existing?.decision_id ? { decision_id: decision_id || existing?.decision_id } : {}),
+      ...(mandate_id || existing?.mandate_id ? { mandate_id: mandate_id || existing?.mandate_id } : {}),
+      ...(experiment_id || existing?.experiment_id ? { experiment_id: experiment_id || existing?.experiment_id } : {}),
+      title: cleanShort(title || existing?.title || '', 240),
+      summary: String(summary || existing?.summary || '').trim(),
+      ...(evaluation_summary || existing?.evaluation_summary ? { evaluation_summary: String(evaluation_summary || existing?.evaluation_summary).trim() } : {}),
+      ...(applicable_conditions || existing?.applicable_conditions ? { applicable_conditions: String(applicable_conditions || existing?.applicable_conditions).trim() } : {}),
+      ...(known_limitations || existing?.known_limitations ? { known_limitations: String(known_limitations || existing?.known_limitations).trim() } : {}),
+      unverified_items: Array.isArray(unverified_items) ? unverified_items : (existing?.unverified_items || []),
       ...(cleanBundled.length ? { bundled_results: cleanBundled } : {}),
       ...(source_call_id || existing?.source_call_id ? { source_call_id: source_call_id || existing?.source_call_id } : {}),
       ...(source_session_id || existing?.source_session_id ? { source_session_id: source_session_id || existing?.source_session_id } : {}),
-      ...(Array.isArray(artifacts) && artifacts.length ? { artifacts: artifacts.slice(0, 20) } : (existing?.artifacts ? { artifacts: existing.artifacts } : {})),
+      ...(Array.isArray(artifacts) && artifacts.length ? { artifacts } : (existing?.artifacts ? { artifacts: existing.artifacts } : {})),
       deliveries,
       generated_at: existing?.generated_at || nowIso,
       delivered_at: status === 'delivered' ? (existing?.delivered_at || nowIso) : (existing?.delivered_at || null),
-      displayed_at: existing?.displayed_at || null,
+      displayed_at: status === 'displayed' ? (existing?.displayed_at || nowIso) : (existing?.displayed_at || null),
       displayed_devices: existing?.displayed_devices || [],
       read_at: existing?.read_at || null,
       confirmed_at: existing?.confirmed_at || null,
@@ -236,10 +247,11 @@ export function listUndisplayedResults(cognition, { user_id = 'user', room_id = 
 // ==================== 7. External Source Subscriptions (Zero-Token Diff) ====================
 
 export function upsertSubscription(cognition, input = {}) {
-  const sourceId = cleanShort(input.source_id || '', 120);
+  const sourceId = cleanShort(input.source_id || '', 160);
   if (!sourceId) reject('invalid_subscription', 'source_id is required');
   const nowIso = new Date().toISOString();
-  const id = input.id || keyOf('sub', sourceId);
+  const roomScope = typeof input.room_id === 'string' && input.room_id.trim() ? input.room_id.trim() : null;
+  const id = input.id || (roomScope ? keyOf('sub', roomScope, sourceId) : keyOf('sub', sourceId));
   const existing = cognition.store.get(subscriptionRecords, id);
   return cognition.store.save(subscriptionRecords, {
     id,
@@ -247,10 +259,17 @@ export function upsertSubscription(cognition, input = {}) {
     source_type: input.source_type || existing?.source_type || 'model_catalog',
     room_id: input.room_id ?? existing?.room_id ?? null,
     mandate_id: input.mandate_id ?? existing?.mandate_id ?? null,
+    description: input.description !== undefined ? String(input.description || '').trim() : (existing?.description || null),
+    watch_tags: Array.isArray(input.watch_tags)
+      ? [...new Set(input.watch_tags.map(t => String(t || '').trim()).filter(Boolean))]
+      : (existing?.watch_tags || []),
     cursor: input.cursor !== undefined ? input.cursor : (existing?.cursor ?? null),
     item_versions: input.item_versions && typeof input.item_versions === 'object'
       ? input.item_versions
       : (existing?.item_versions || {}),
+    item_stages: input.item_stages && typeof input.item_stages === 'object'
+      ? input.item_stages
+      : (existing?.item_stages || {}),
     baseline_established: input.baseline_established ?? existing?.baseline_established ?? false,
     last_success_at: input.last_success_at ?? existing?.last_success_at ?? null,
     next_check_at: input.next_check_at ?? existing?.next_check_at ?? nowIso,
@@ -265,9 +284,37 @@ export function upsertSubscription(cognition, input = {}) {
   });
 }
 
-export function listDueSubscriptions(cognition, nowMs = Date.now()) {
+export function listSubscriptions(cognition, { enabled = null, room_id = null, source_type = null } = {}) {
+  return cognition.store.list(subscriptionRecords)
+    .filter(sub => {
+      if (enabled !== null && Boolean(sub.enabled) !== Boolean(enabled)) return false;
+      if (room_id && sub.room_id && sub.room_id !== room_id) return false;
+      if (source_type && sub.source_type !== source_type) return false;
+      return true;
+    })
+    .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
+}
+
+export function removeSubscription(cognition, subId) {
+  if (!subId) return null;
+  const existing = cognition.store.get(subscriptionRecords, subId)
+    || cognition.store.get(subscriptionRecords, keyOf('sub', subId))
+    || cognition.store.list(subscriptionRecords).find(s => s?.source_id === subId && s.enabled !== false)
+    || null;
+  if (!existing) return null;
+  const nowIso = new Date().toISOString();
+  return cognition.store.save(subscriptionRecords, {
+    id: existing.id,
+    enabled: false,
+    updated_at: nowIso,
+  });
+}
+
+export function listDueSubscriptions(cognition, nowMs = Date.now(), { forceSourceTypes = null } = {}) {
+  const forceSet = Array.isArray(forceSourceTypes) && forceSourceTypes.length ? new Set(forceSourceTypes) : null;
   return cognition.store.list(subscriptionRecords).filter(sub => {
     if (!sub.enabled) return false;
+    if (forceSet && forceSet.has(sub.source_type)) return true;
     const due = sub.next_check_at ? Date.parse(sub.next_check_at) : 0;
     return !due || due <= nowMs;
   });
@@ -276,6 +323,7 @@ export function listDueSubscriptions(cognition, nowMs = Date.now()) {
 /**
  * Apply a polled batch of items to a subscription:
  * - First run establishes baseline (no false wakeups).
+ * - Tracks per-item verification_stage distinctly (vendor_announced | account_available | host_connected | locally_verified).
  * - Unchanged/reposted/duplicate item versions return changed: [] (zero LLM calls).
  */
 export function applySubscriptionPoll(cognition, subId, items = [], { nowMs = Date.now(), cursor = undefined } = {}) {
@@ -284,21 +332,57 @@ export function applySubscriptionPoll(cognition, subId, items = [], { nowMs = Da
     const sub = cognition.store.get(subscriptionRecords, subId);
     if (!sub) return { changed: [], baseline: false };
     const prevVersions = { ...(sub.item_versions || {}) };
-    const nextVersions = { ...prevVersions };
+    const prevStages = { ...(sub.item_stages || {}) };
+    const nextVersions = {};
+    const nextStages = {};
     const changed = [];
+    const seenKeys = new Set();
+
     for (const item of items) {
       const key = String(item?.id || '').trim();
       const ver = String(item?.version ?? item?.fingerprint ?? '1').trim();
+      const stage = String(item?.verification_stage || '').trim() || null;
       if (!key) continue;
-      if (prevVersions[key] !== ver) {
-        nextVersions[key] = ver;
-        if (sub.baseline_established) changed.push({ id: key, version: ver, prev_version: prevVersions[key] ?? null, item });
+      seenKeys.add(key);
+      nextVersions[key] = ver;
+      if (stage) nextStages[key] = stage;
+      const versionChanged = prevVersions[key] !== ver;
+      const stageChanged = stage && prevStages[key] !== stage;
+      if (versionChanged || stageChanged) {
+        if (sub.baseline_established) {
+          changed.push({
+            id: key,
+            version: ver,
+            prev_version: prevVersions[key] ?? null,
+            verification_stage: stage || prevStages[key] || 'host_connected',
+            prev_stage: prevStages[key] ?? null,
+            change_kind: prevVersions[key] === undefined ? 'added' : 'updated',
+            item,
+          });
+        }
       }
     }
+    // Detect removed items after baseline is established
+    for (const [prevKey, prevVer] of Object.entries(prevVersions)) {
+      if (seenKeys.has(prevKey)) continue;
+      if (sub.baseline_established) {
+        changed.push({
+          id: prevKey,
+          version: 'removed',
+          prev_version: prevVer,
+          verification_stage: 'removed',
+          prev_stage: prevStages[prevKey] ?? null,
+          change_kind: 'removed',
+          item: { id: prevKey, removed: true },
+        });
+      }
+    }
+
     const nextCheckAt = new Date(nowMs + (sub.interval_minutes || 60) * 60_000).toISOString();
     cognition.store.save(subscriptionRecords, {
       id: sub.id,
       item_versions: nextVersions,
+      item_stages: nextStages,
       baseline_established: true,
       ...(cursor !== undefined ? { cursor } : {}),
       last_success_at: nowIso,

@@ -156,6 +156,7 @@ export class AttentionSurface {
     return {
       resurface_at: meta.resurface_at,
       resurface_reason: meta.resurface_reason || null,
+      resurface_version: Number(meta.resurface_version) || 1,
     };
   }
 
@@ -164,8 +165,9 @@ export class AttentionSurface {
     const room = this.store.get('rooms', roomId);
     if (!room || room.mode !== 'group' || room.archivedAt || isBuiltinSystemRoom(room.id)) return null;
     const lifecycle = room.room_lifecycle || defaultRoomLifecycle(room.id);
-    const cleanReason = typeof resurface_reason === 'string' ? resurface_reason.replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+    const cleanReason = typeof resurface_reason === 'string' ? resurface_reason.replace(/\s+/g, ' ').trim() : '';
     const rawAt = typeof resurface_at === 'string' ? resurface_at.trim() : '';
+    const nowIso = new Date().toISOString();
     const emitRoom = () => {
       if (!publish) return;
       const roomSvc = this.getRoom?.();
@@ -176,15 +178,24 @@ export class AttentionSurface {
 
     if (!rawAt) {
       const current = this.#lifecycleTension(roomId);
+      const nextVersion = (Number(current?.meta?.resurface_version) || 0) + 1;
       if (current && (current.status === 'open' || current.status === 'active')) {
         this.store.save(tensionRecords, {
           id: current.id,
-          meta: { ...(current.meta || {}), resurface_at: null, resurface_reason: null, resurface_fired_at: null },
-          updated_at: new Date().toISOString(),
+          meta: {
+            ...(current.meta || {}),
+            resurface_at: null,
+            resurface_reason: null,
+            resurface_fired_at: null,
+            resurface_cancelled_at: nowIso,
+            resurface_version: nextVersion,
+          },
+          revision: (current.revision || 1) + 1,
+          updated_at: nowIso,
         });
       }
       emitRoom();
-      return { room_id: roomId, resurface_at: null, resurface_reason: null };
+      return { room_id: roomId, resurface_at: null, resurface_reason: null, resurface_version: nextVersion };
     }
 
     const targetMs = Date.parse(rawAt);
@@ -204,6 +215,7 @@ export class AttentionSurface {
       });
     }
     if (!current) return null;
+    const nextVersion = (Number(current.meta?.resurface_version) || 0) + 1;
     const minExpiresIso = new Date(targetMs + HORIZON_TENSION_BUFFER_MS).toISOString();
     const nextExpiresAt = !current.expires_at || minExpiresIso > current.expires_at ? minExpiresIso : current.expires_at;
     this.store.save(tensionRecords, {
@@ -216,11 +228,14 @@ export class AttentionSurface {
         resurface_at: targetIso,
         resurface_reason: cleanReason || null,
         resurface_fired_at: null,
+        resurface_cancelled_at: null,
+        resurface_version: nextVersion,
       },
-      updated_at: new Date().toISOString(),
+      revision: (current.revision || 1) + 1,
+      updated_at: nowIso,
     });
     emitRoom();
-    return { room_id: roomId, resurface_at: targetIso, resurface_reason: cleanReason || null };
+    return { room_id: roomId, resurface_at: targetIso, resurface_reason: cleanReason || null, resurface_version: nextVersion };
   }
 
   #dispatchDueHorizons(nowMs, activeSessions) {
@@ -284,8 +299,12 @@ export class AttentionSurface {
 
       const fired = nerves.triggerFieldActivate(targetBotId, tension, {
         sourceKey: `horizon:${room.id}`,
-        fingerprint: meta.resurface_at,
+        fingerprint: `${meta.resurface_at}:v${Number(meta.resurface_version) || 1}`,
         triggerType: 'horizon_resurface',
+        extraEventFields: {
+          horizon_at: meta.resurface_at,
+          horizon_version: Number(meta.resurface_version) || 1,
+        },
         bypassGuard: false,
       });
       if (fired) {

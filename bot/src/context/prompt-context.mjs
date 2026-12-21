@@ -109,6 +109,14 @@ export function runtimeFactSignature(text) {
           items: (parsed.items || []).map(t => [t.id, t.revision, t.status]),
         }),
       };
+    case 'active_mandates':
+      return {
+        group: `active_mandates:${parsed.room_id ?? 'global'}`,
+        key: JSON.stringify({
+          type: 'active_mandates',
+          items: (parsed.items || []).map(m => [m.mandate_id, m.version, m.status, m.runs_used, m.minutes_used, m.cost_usd_used]),
+        }),
+      };
     case 'recent_pulse':
       return {
         group: 'recent_pulse',
@@ -626,6 +634,7 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
   }
   let activeTensionsRead = false;
   let activeTensionsEmpty = false;
+  const briefMandateIds = new Set();
   if (isRoomConversation && platform.field) {
     const runRecord = job.inbox?.run?.(job.runId);
     const activeRoutes = (runRecord?.route_ids || [])
@@ -636,6 +645,17 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
       const briefs = activeRoutes.map(r => {
         const ev = job.inbox.event(r.event_id);
         const tension = ev?.tension_id ? platform.field.getTension(ev.tension_id) : null;
+        if (ev?.trigger_type === 'horizon_resurface') {
+          const hMeta = tension?.meta || {};
+          if (!tension || ['resolved', 'dismissed', 'expired'].includes(tension.status)) return null;
+          if (hMeta.resurface_cancelled_at || !hMeta.resurface_at) return null;
+          if (ev.horizon_version != null && hMeta.resurface_version != null && Number(ev.horizon_version) !== Number(hMeta.resurface_version)) {
+            return null;
+          }
+          if (ev.horizon_at && hMeta.resurface_at !== ev.horizon_at) return null;
+        }
+        if (ev?.mandate_id) briefMandateIds.add(ev.mandate_id);
+        if (tension?.meta?.mandate_id) briefMandateIds.add(tension.meta.mandate_id);
         const tensionRoomName = tension?.room_id ? (platform.store.get('rooms', tension.room_id)?.name || '') : '';
         const cleanMeta = tension?.meta && typeof tension.meta === 'object'
           ? (() => {
@@ -644,8 +664,13 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
             })()
           : null;
         return {
-          mode: r.pulse_glance_mode || 'private',
+          mode: r.pulse_glance_mode || ev?.handoff_mode || 'private',
           brief: shortenUuid(r.pulse_glance_brief),
+          ...(ev?.trigger_type ? { trigger_type: ev.trigger_type } : {}),
+          ...(ev?.action_id ? { action_id: ev.action_id } : {}),
+          ...(ev?.decision_id ? { decision_id: ev.decision_id } : {}),
+          ...(ev?.mandate_id ? { mandate_id: ev.mandate_id } : {}),
+          ...(ev?.mandate_version != null ? { mandate_version: ev.mandate_version } : {}),
           ...(tension ? {
             tension: {
               id: tension.id,
@@ -662,19 +687,21 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
             },
           } : {}),
         };
-      });
+      }).filter(Boolean);
       const isPrivateSpace = conversation.space?.kind === 'bot';
-      facts.push({
-        ...textMessage({
-          type: 'activation_brief',
-          mode: isPrivateSpace ? 'private' : 'room',
-          guidance: isPrivateSpace
-            ? '当前处于 Bot 私有后台空间（不会污染任何群聊上下文）。请专注执行 brief 指定的查证、体检、子步贡献或经验沉淀（单项目规矩/避坑用 record_memory({ scope:"room", room:"<群名>", topic, section, text }) 写入项目活规矩板，跨项目本机经验用 record_memory({ scope:"host_experience", topic, section, text })，长手册合并进 knowledge/，不要烂在 platform-ideas；仅确需用户拍板新建专员/重大调整时才 record_idea）；默认无需向群聊发言，仅当完成核实且确有高价值结果需要通知原群（并确认原群未自行解决）时，才显式传 to 发一条极简人话并结案张力。'
-            : '本次唤醒来自平台活体激活（PulseGlance）。请结合原群最新上下文复核新鲜度：若用户或同伴已解决则静默结案张力不打扰；若确需发言，自然简洁地开口并在完成后更新或结案对应张力。',
-          items: briefs,
-        }),
-        view_revision: authorizedView,
-      });
+      if (briefs.length) {
+        facts.push({
+          ...textMessage({
+            type: 'activation_brief',
+            mode: isPrivateSpace ? 'private' : 'room',
+            guidance: isPrivateSpace
+              ? '当前处于 Bot 私有后台空间（不会污染任何群聊上下文）。请专注执行 brief 指定的查证、体检、子步贡献、受托实验或经验沉淀（单项目规矩/避坑用 record_memory({ scope:"room", room:"<群名>", topic, section, text }) 写入项目活规矩板，跨项目本机经验用 record_memory({ scope:"host_experience", topic, section, text })，长手册合并进 knowledge/，不要烂在 platform-ideas；仅确需用户拍板新建专员/重大调整时才 record_idea）；默认无需向群聊发言，仅当完成核实且确有高价值结果需要通知原群（并确认原群未自行解决）时，才显式传 to 发一条极简人话并结案张力。'
+              : '本次唤醒来自平台活体激活（PulseGlance / 自主决策移交）。请结合原群最新上下文复核新鲜度：若用户或同伴已解决则静默结案张力不打扰；若携带 mandate_id 请严格在常驻授权范围内执行；若确需发言，自然简洁地开口并在完成后更新或结案对应张力。',
+            items: briefs,
+          }),
+          view_revision: authorizedView,
+        });
+      }
     }
     const visibleTensions = platform.field.listTensions({
       actor: { kind: 'bot', id: conversation.bot_id },
@@ -707,6 +734,64 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
         }),
         view_revision: authorizedView,
       });
+    }
+    if (platform.cognitionStore?.listMandates) {
+      try {
+        const rawMandates = platform.cognitionStore.listMandates({ status: 'active' }).filter(m => {
+          const allowedRooms = Array.isArray(m.scope?.rooms) && m.scope.rooms.length
+            ? m.scope.rooms
+            : (m.room_id ? [m.room_id] : []);
+          if (!roomId) {
+            // In private bot space, only inject cross-room mandates or mandates explicitly referenced by current activation_brief!
+            return allowedRooms.length === 0 || briefMandateIds.has(m.id);
+          }
+          return !allowedRooms.length || allowedRooms.includes(roomId);
+        });
+        const mandateItems = rawMandates.map(m => ({
+          mandate_id: m.mandate_id || m.id,
+          version: m.version || 1,
+          status: m.status,
+          title: m.title,
+          summary: m.summary,
+          scope: m.scope,
+          allowed_actions: m.allowed_actions || [],
+          forbidden_actions: m.forbidden_actions || [],
+          resources: m.resources || {},
+          frequency_limit: m.frequency_limit || {},
+          duration_limit_minutes: m.duration_limit_minutes || 120,
+          delivery_target: m.delivery_target || 'summon_hub',
+          valid_until: m.valid_until || null,
+          runs_used: m.usage_ledger?.total_runs || 0,
+          minutes_used: m.usage_ledger?.total_minutes || 0,
+          cost_usd_used: m.usage_ledger?.total_cost_usd || 0,
+        }));
+        const mandateSig = JSON.stringify(mandateItems.map(m => [m.mandate_id, m.version, m.runs_used, m.minutes_used, m.cost_usd_used]));
+        if (mandateItems.length === 0) {
+          if (job.lastActiveMandatesSig || hadNonEmptyFactInRun(sameRun, 'active_mandates', 'items')) {
+            job.lastActiveMandatesSig = null;
+            facts.push({
+              ...textMessage({
+                type: 'active_mandates',
+                room_id: roomId || null,
+                items: [],
+                note: '当前已无生效中的常驻委托（可能已暂停、撤销或到期）。',
+              }),
+              view_revision: authorizedView,
+            });
+          }
+        } else if (mandateSig !== (job.lastActiveMandatesSig ?? null)) {
+          job.lastActiveMandatesSig = mandateSig;
+          facts.push({
+            ...textMessage({
+              type: 'active_mandates',
+              room_id: roomId || null,
+              usage: '当前生效的用户常驻委托（Mandate）。在授权范围、允许动作、禁用条款、预算与时长内可直接执行；无人值守隔离实验须先调 manage_field({action:"prepare_experiment", mandate_id, mandate_version, ...}) 再 open_session，完成后调 manage_field({action:"complete_experiment", ...}) 独立评价并结算；需扩大范围时用 manage_field({action:"draft_mandate", ...}) 起草交用户确认，绝不越权。',
+              items: mandateItems,
+            }),
+            view_revision: authorizedView,
+          });
+        }
+      } catch {}
     }
     const roomRec = roomId ? platform.store.get('rooms', roomId) : null;
     const roomPresentation = roomRec?.room_presentation || (roomRec?.id === 'summon-hub' ? 'companion' : 'work');

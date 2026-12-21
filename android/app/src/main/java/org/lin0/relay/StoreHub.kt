@@ -21,6 +21,15 @@ suspend fun SummonStore.dismissFieldTension(id: String, revision: Int?) {
     runCatching { loadFieldOverview() }
 }
 
+suspend fun SummonStore.cancelFieldAction(id: String) {
+    request(
+        "/api/field/actions/${SummonApiClient.component(id)}/cancel",
+        "POST",
+        SummonJson.obj("reason" to SummonJson.Str("cancelled_by_user")),
+    )
+    runCatching { loadFieldOverview() }
+}
+
 suspend fun SummonStore.actOnFieldIdea(id: String, action: String): String? {
     val res = request(
         "/api/field/ideas/${SummonApiClient.component(id)}/action",

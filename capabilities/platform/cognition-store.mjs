@@ -1,14 +1,16 @@
 import { keyOf } from './contract.mjs';
-import { claimRecords, workCaseRecords, openQuestionRecords, decisionRecords, mandateRecords, deliveryResultRecords, subscriptionRecords, cleanShort, buildFtsTokens } from './cognition-evidence.mjs';
+import { claimRecords, workCaseRecords, openQuestionRecords, decisionRecords, mandateRecords, deliveryResultRecords, subscriptionRecords, followUpActionRecords, cursorRecords, discoverySignalRecords, experimentRecords, cleanShort, buildFtsTokens } from './cognition-evidence.mjs';
 import * as workCases from './cognition-work-cases.mjs';
 import * as claims from './cognition-claims.mjs';
 import * as decisions from './cognition-decisions.mjs';
 import * as mandates from './cognition-mandates.mjs';
 import * as results from './cognition-results.mjs';
+import * as actions from './cognition-actions.mjs';
 
 export {
   claimRecords, workCaseRecords, openQuestionRecords, decisionRecords,
   mandateRecords, deliveryResultRecords, subscriptionRecords, gateVerificationCacheRecords,
+  followUpActionRecords, cursorRecords, discoverySignalRecords, experimentRecords,
   CLAIM_TYPES, CLAIM_STATUSES, MANDATE_STATUSES, INDEPENDENT_EVIDENCE_KINDS,
   redactText, cleanShort, buildFtsTokens, normalizeIndependentEvidence,
   decayWeight, computeBayesianPreference,
@@ -33,6 +35,10 @@ export class CognitionStore {
       CREATE INDEX IF NOT EXISTS platform_mandates_status ON records (json_extract(data,'$.status')) WHERE kind='${mandateRecords}';
       CREATE INDEX IF NOT EXISTS delivery_results_room ON records (json_extract(data,'$.room_id'), json_extract(data,'$.result_id')) WHERE kind='${deliveryResultRecords}';
       CREATE INDEX IF NOT EXISTS external_subs_due ON records (json_extract(data,'$.enabled'), json_extract(data,'$.next_check_at')) WHERE kind='${subscriptionRecords}';
+      CREATE INDEX IF NOT EXISTS cognition_actions_status ON records (json_extract(data,'$.status'), json_extract(data,'$.next_run_at')) WHERE kind='${followUpActionRecords}';
+      CREATE INDEX IF NOT EXISTS cognition_actions_target ON records (json_extract(data,'$.target_id'), json_extract(data,'$.decision_id')) WHERE kind='${followUpActionRecords}';
+      CREATE INDEX IF NOT EXISTS discovery_signals_updated ON records (updated_at) WHERE kind='${discoverySignalRecords}';
+      CREATE INDEX IF NOT EXISTS autonomous_experiments_status ON records (json_extract(data,'$.status'), json_extract(data,'$.mandate_id')) WHERE kind='${experimentRecords}';
     `);
     try {
       this.store.db.exec(`
@@ -229,6 +235,10 @@ export class CognitionStore {
     return decisions.resolveOpenQuestion(this, id, options);
   }
 
+  getOpenQuestion(id) {
+    return id ? (this.store.get(openQuestionRecords, id) || null) : null;
+  }
+
   listOpenQuestions(input = {}) {
     return decisions.listOpenQuestions(this, input);
   }
@@ -239,6 +249,14 @@ export class CognitionStore {
 
   recordDecisionOutcome(decisionId, options = {}) {
     return decisions.recordDecisionOutcome(this, decisionId, options);
+  }
+
+  recordDecisionBehavioralFact(decisionId, fact = {}) {
+    return decisions.recordDecisionBehavioralFact(this, decisionId, fact);
+  }
+
+  getDecision(decisionId) {
+    return decisionId ? (this.store.get(decisionRecords, decisionId) || null) : null;
   }
 
   listDecisions(input = {}) {
@@ -275,6 +293,10 @@ export class CognitionStore {
 
   getMandate(id) {
     return mandates.getMandate(this, id);
+  }
+
+  setMandateCardMessage(mandateId, messageId) {
+    return mandates.setMandateCardMessage(this, mandateId, messageId);
   }
 
   listMandates(input = {}) {
@@ -333,8 +355,8 @@ export class CognitionStore {
     return results.upsertSubscription(this, input);
   }
 
-  listDueSubscriptions(nowMs = Date.now()) {
-    return results.listDueSubscriptions(this, nowMs);
+  listDueSubscriptions(nowMs = Date.now(), options = {}) {
+    return results.listDueSubscriptions(this, nowMs, options);
   }
 
   applySubscriptionPoll(subId, items = [], options = {}) {
@@ -343,5 +365,60 @@ export class CognitionStore {
 
   recordSubscriptionFailure(subId, errorMsg, options = {}) {
     return results.recordSubscriptionFailure(this, subId, errorMsg, options);
+  }
+
+  listSubscriptions(input = {}) {
+    return results.listSubscriptions(this, input);
+  }
+
+  removeSubscription(subId) {
+    return results.removeSubscription(this, subId);
+  }
+
+  upsertFollowUpAction(input = {}) {
+    return actions.upsertFollowUpAction(this, input);
+  }
+
+  getFollowUpAction(id) {
+    return actions.getFollowUpAction(this, id);
+  }
+
+  listFollowUpActions(input = {}) {
+    return actions.listFollowUpActions(this, input);
+  }
+
+  claimFollowUpAction(id, ownerId, options = {}) {
+    return actions.claimFollowUpAction(this, id, ownerId, options);
+  }
+
+  updateFollowUpAction(id, patch = {}) {
+    return actions.updateFollowUpAction(this, id, patch);
+  }
+
+  cancelFollowUpActionsFor(input = {}) {
+    return actions.cancelFollowUpActionsFor(this, input);
+  }
+
+  recoverFollowUpActionsOnStartup(options = {}) {
+    return actions.recoverFollowUpActionsOnStartup(this, {
+      getMandate: id => this.getMandate(id),
+      ...options,
+    });
+  }
+
+  getCursor(key) {
+    return actions.getCursor(this, key);
+  }
+
+  saveCursor(key, patch = {}) {
+    return actions.saveCursor(this, key, patch);
+  }
+
+  noteDiscoverySignal(input = {}) {
+    return actions.noteDiscoverySignal(this, input);
+  }
+
+  listDiscoverySignals(input = {}) {
+    return actions.listDiscoverySignals(this, input);
   }
 }

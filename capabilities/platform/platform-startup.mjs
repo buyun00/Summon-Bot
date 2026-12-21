@@ -7,7 +7,8 @@ import { conversationRecords, sessionRecords } from './executions.mjs';
 export class PlatformStartup {
   constructor({
     store, releaseRoot, models, emit, manager, projects, engines, capabilities, knowledge,
-    deliveries, nerves, capabilityProfile, getRoom, getRuntime, getSecrets,
+    deliveries, nerves, capabilityProfile, cognitionStore = null, attentionScheduler = null,
+    getRoom, getRuntime, getSecrets,
   }) {
     this.store = store;
     this.releaseRoot = releaseRoot;
@@ -21,6 +22,8 @@ export class PlatformStartup {
     this.deliveries = deliveries;
     this.nerves = nerves;
     this.capabilityProfile = capabilityProfile;
+    this.cognitionStore = cognitionStore;
+    this.attentionScheduler = attentionScheduler;
     this.getRoom = getRoom;
     this.getRuntime = getRuntime;
     this.getSecrets = getSecrets;
@@ -77,6 +80,34 @@ export class PlatformStartup {
       this.capabilityProfile.probeAll({ write: true, discoveredTools });
       this.nerves?.setupDeclarationWatchers?.();
     } catch {}
+    // Ensure default zero-token capability subscriptions exist (without overriding user-disabled ones) and establish baseline
+    try {
+      if (this.cognitionStore?.upsertSubscription) {
+        const existingSubs = this.cognitionStore.listSubscriptions?.() || [];
+        const hasSource = sourceId => existingSubs.some(s => s.source_id === sourceId);
+        if (!hasSource('host:model_catalog')) {
+          this.cognitionStore.upsertSubscription({
+            source_id: 'host:model_catalog',
+            source_type: 'model_catalog',
+            description: '本机已配置的模型连接与默认模型目录变化监测',
+            watch_tags: ['model_catalog', 'models', 'capability'],
+            interval_minutes: 60,
+            enabled: true,
+          });
+        }
+        if (!hasSource('host:account_availability')) {
+          this.cognitionStore.upsertSubscription({
+            source_id: 'host:account_availability',
+            source_type: 'account_availability',
+            description: '本机已接入工作引擎可用性、登录与能力变动监测',
+            watch_tags: ['account_availability', 'engines', 'capability'],
+            interval_minutes: 60,
+            enabled: true,
+          });
+        }
+        this.attentionScheduler?.pollDueSubscriptions?.(Date.now(), { baselineOnly: true });
+      }
+    } catch {}
     this.rebuildKnowledgeIndex();
     if (changed) this.emit('bot');
   }
@@ -121,7 +152,11 @@ export class PlatformStartup {
   }
 }
 
-export function recoverCalls({ store, calls, manager, deliveries, getExec }) {
+export function recoverCalls({
+  store, calls, manager, deliveries, getExec,
+  cognitionStore = null, resources = null, attentionScheduler = null,
+  activeSessionRecords = null, isRoomArchived = null,
+}) {
   store.transaction(() => {
     for (const row of store.db.prepare(`SELECT data FROM records INDEXED BY platform_unfinished_calls WHERE kind='platform-calls'
       AND json_extract(data,'$.status') IN ('prepared','submitted','unknown') AND (json_extract(data,'$.status')='prepared'
@@ -235,4 +270,14 @@ export function recoverCalls({ store, calls, manager, deliveries, getExec }) {
   }
   getExec()?.recoverInterrupted?.();
   deliveries.purgePausedDeliveries();
+  // Startup reconciliation for persistent budget reservations, durable follow-up actions, and L5 autonomous experiments
+  try {
+    const liveSessions = typeof activeSessionRecords === 'function' ? activeSessionRecords() : [];
+    resources?.reconcileReservationsOnStartup?.(liveSessions);
+    cognitionStore?.recoverFollowUpActionsOnStartup?.({
+      liveStopEpochForRoom: roomId => deliveries.roomStopEpoch?.(roomId) ?? 0,
+      isRoomArchived: typeof isRoomArchived === 'function' ? isRoomArchived : (roomId => Boolean(store.get('rooms', roomId)?.archivedAt)),
+    });
+    attentionScheduler?.reconcileExperimentsOnStartup?.(liveSessions);
+  } catch {}
 }

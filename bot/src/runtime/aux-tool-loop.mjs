@@ -13,7 +13,10 @@ import { terminateTree } from './process-tools.mjs';
 
 const AUX_EXEC_TIMEOUT_MS = 90_000;
 const AUX_ENGINE_WAIT_TIMEOUT_MS = 5 * 60_000;
-const AUX_DEFAULT_MAX_STEPS = 12;
+// Periodic reflection checkpoint instead of a rigid 12-turn business cutoff;
+// physical safety ceiling + real timeout + abort signal still prevent infinite loops.
+const AUX_REFLECTION_CHECKPOINT_INTERVAL = 8;
+const AUX_SAFETY_MAX_STEPS = 48;
 
 const AUX_EXEC_TOOL_SPEC = {
   name: 'exec',
@@ -359,10 +362,11 @@ async function runAuxReadOnlyEngine(platform, { platformArgs, auxExecCtx, signal
   };
 }
 
-function buildAuxToolDefs(runtime, { allowReadOnlyEngine = false } = {}) {
+function buildAuxToolDefs(runtime, { allowReadOnlyEngine = false, shadowMode = false } = {}) {
   const toolSpecs = Array.isArray(runtime?.engine?.toolSpecs) ? runtime.engine.toolSpecs : [];
   const allowedPlatformNames = new Set(['read', 'find', 'web_search']);
-  if (allowReadOnlyEngine) allowedPlatformNames.add('open_session');
+  // Shadow evaluation mode strictly disallows exec & external sessions so zero filesystem/process side effects can occur!
+  if (allowReadOnlyEngine && !shadowMode) allowedPlatformNames.add('open_session');
 
   const specsByName = new Map();
   const declarations = [];
@@ -378,7 +382,9 @@ function buildAuxToolDefs(runtime, { allowReadOnlyEngine = false } = {}) {
       parameters: spec.inputSchema,
     }));
   }
-  declarations.push(toToolDeclaration(AUX_EXEC_TOOL_SPEC));
+  if (!shadowMode) {
+    declarations.push(toToolDeclaration(AUX_EXEC_TOOL_SPEC));
+  }
   return { specsByName, declarations };
 }
 
@@ -410,7 +416,10 @@ export async function runAuxModelWithTools({
   roomId = null,
   actor = null,
   allowReadOnlyEngine = false,
-  maxSteps = AUX_DEFAULT_MAX_STEPS,
+  shadowMode = false,
+  maxSteps = AUX_SAFETY_MAX_STEPS,
+  checkpointInterval = AUX_REFLECTION_CHECKPOINT_INTERVAL,
+  budgetHint = null,
   streamOptions = {},
   enableTools = true,
 } = {}) {
@@ -424,13 +433,15 @@ export async function runAuxModelWithTools({
   const effectiveActor = normalizeAuxPrincipal(actor, runtime);
   const canUseTools = Boolean(enableTools && platform && engine);
   const { specsByName, declarations } = canUseTools
-    ? buildAuxToolDefs(runtime, { allowReadOnlyEngine })
+    ? buildAuxToolDefs(runtime, { allowReadOnlyEngine, shadowMode })
     : { specsByName: new Map(), declarations: [] };
 
   const toolGuidance = canUseTools
-    ? '\n\n[调查取证工具权限] 你默认拥有 read、find、web_search、exec（直挂真实工作区，可自由写并跑排查/检索/验算脚本）'
-      + (allowReadOnlyEngine ? '以及只读 open_session(access:"read")' : '')
-      + '。常规清晰情况直接 1 轮输出最终结果即可，无需多余调用；遇到信息不全、需核对完整文件/记忆/代码/日志或需运行脚本查证时，请直接调用工具取证后再下判断，严禁凭残缺线索猜测。'
+    ? (shadowMode
+      ? '\n\n[影子评估只读工具权限] 当前处于影子评估模式，仅开放严格只读的 read、find、web_search 工具（禁止 exec、文件写入与任何外部副作用）。请按需查阅原件与反例后直接输出评估结果。'
+      : '\n\n[调查取证工具权限] 你默认拥有 read、find、web_search、exec（直挂真实工作区，可自由写并跑排查/检索/验算脚本）'
+        + (allowReadOnlyEngine ? '以及只读 open_session(access:"read")' : '')
+        + '。常规清晰情况直接 1 轮输出最终结果即可，无需多余调用；遇到信息不全、需核对完整文件/记忆/代码/日志或需运行脚本查证时，请直接调用工具取证后再下判断，严禁凭残缺线索猜测。')
     : '';
 
   const messages = [];
@@ -523,7 +534,8 @@ export async function runAuxModelWithTools({
   let toolCallsUsed = 0;
   let totalTokens = 0;
   let hasTokenUsage = false;
-  const maxTurns = Math.max(1, Number(maxSteps) || AUX_DEFAULT_MAX_STEPS);
+  const maxTurns = Math.max(1, Number(maxSteps) || AUX_SAFETY_MAX_STEPS);
+  const reflectEvery = Math.max(4, Number(checkpointInterval) || AUX_REFLECTION_CHECKPOINT_INTERVAL);
 
   const recordUsage = msg => {
     const inp = msg?.generationBudget?.input;
@@ -534,16 +546,38 @@ export async function runAuxModelWithTools({
     }
   };
 
+  const autonomousPurpose = ['reflection', 'discovery', 'investigation', 'pulse_glance', 'reflection_shadow', 'discovery_shadow']
+    .includes(streamOptions?.usageContext?.purpose);
+  const executedToolCallIds = [];
+
   for (let step = 0; step < maxTurns; step++) {
     if (streamOptions.signal?.aborted) {
-      return { text: '', message: lastMessage, toolCallsUsed, totalTokens: hasTokenUsage ? totalTokens : undefined, aborted: true };
+      return { text: '', message: lastMessage, toolCallsUsed, executedToolCallIds, totalTokens: hasTokenUsage ? totalTokens : undefined, aborted: true };
+    }
+    if (step > 0 && autonomousPurpose && platform?.resources?.checkAutonomousBudget) {
+      const settings = platform.nerves?.readProactiveSettings?.() || {};
+      const caps = settings.user_configured_limits || {};
+      if (caps.daily_autonomous_token_limit != null || caps.daily_autonomous_cost_usd != null) {
+        const check = platform.resources.checkAutonomousBudget({ settings, reserveTokens: 2000 });
+        if (!check.allowed && ['user_daily_token_cap', 'user_daily_cost_cap'].includes(check.code)) {
+          return {
+            text: extractTextFromMessage(lastMessage) || '',
+            message: lastMessage,
+            toolCallsUsed,
+            executedToolCallIds,
+            totalTokens: hasTokenUsage ? totalTokens : undefined,
+            aborted: false,
+            budgetStopped: check.code,
+          };
+        }
+      }
     }
     const stream = provider.stream(model, { messages }, streamOptions);
     const result = await stream.result();
     lastMessage = result;
     recordUsage(result);
     if (!result || result.stopReason === 'aborted') {
-      return { text: '', message: result, toolCallsUsed, totalTokens: hasTokenUsage ? totalTokens : undefined, aborted: true };
+      return { text: '', message: result, toolCallsUsed, executedToolCallIds, totalTokens: hasTokenUsage ? totalTokens : undefined, aborted: true };
     }
     const toolCalls = (result.content || []).filter(p => p?.type === 'toolCall');
     if (!toolCalls.length || !canUseTools) {
@@ -551,6 +585,7 @@ export async function runAuxModelWithTools({
         text: extractTextFromMessage(result),
         message: result,
         toolCallsUsed,
+        executedToolCallIds,
         totalTokens: hasTokenUsage ? totalTokens : undefined,
         aborted: false,
       };
@@ -563,6 +598,9 @@ export async function runAuxModelWithTools({
       let obs;
       try {
         if (part.name === 'exec') {
+          if (shadowMode) {
+            throw Object.assign(new Error('exec is disabled in shadow evaluation mode to prevent workspace side effects'), { code: 'shadow_readonly_forbidden', status: 403 });
+          }
           const execRes = await runAuxExec(platform, engine, {
             roomId,
             command: part.arguments?.command,
@@ -579,6 +617,9 @@ export async function runAuxModelWithTools({
           }
           const platformArgs = spec.toPlatformArgs ? spec.toPlatformArgs(part.arguments || {}) : (part.arguments || {});
           if (part.name === 'open_session') {
+            if (shadowMode) {
+              throw Object.assign(new Error('open_session is disabled in shadow evaluation mode'), { code: 'shadow_readonly_forbidden', status: 403 });
+            }
             const reqEngine = String(platformArgs?.engine || '').trim();
             if (reqEngine === 'exec') {
               const rawCmd = typeof platformArgs.input === 'string'
@@ -634,6 +675,10 @@ export async function runAuxModelWithTools({
         });
         obs = toolObservation(callId, errPayload, true, obsLimit, { spillDir });
       }
+      if (!obs?.isError) {
+        if (typeof part.id === 'string' && part.id.trim()) executedToolCallIds.push(part.id.trim());
+        executedToolCallIds.push(callId);
+      }
       messages.push({
         role: 'toolResult',
         toolCallId: part.id,
@@ -641,6 +686,20 @@ export async function runAuxModelWithTools({
         content: obs.content,
         isError: Boolean(obs.isError),
         timestamp: Date.now(),
+      });
+    }
+
+    // Periodic strong reflection checkpoint (Empowerment principle: prompt review instead of cutting off at step 12!)
+    const completedSteps = step + 1;
+    if (completedSteps < maxTurns && completedSteps % reflectEvery === 0) {
+      const budgetNote = budgetHint ? `（当前预算参考：${budgetHint}）` : '';
+      messages.push({
+        role: 'user',
+        timestamp: Date.now(),
+        content: [{
+          type: 'text',
+          text: `[多步调查反思检查点 · 已执行 ${completedSteps} 轮 / ${toolCallsUsed} 次工具调用${hasTokenUsage ? ` / 约 ${totalTokens} tokens` : ''}${budgetNote}] 请认真复核：(1) 最近几步是否产出了足以改变判断的新证据；(2) 若需要深度跨文件调查或联网交叉查证，是否应直接改用只读工作引擎或转交主对话承接；(3) 若证据已足够、继续调查无增益或核心资料仍缺，请立刻停止并输出最终 JSON 结论。若确有必要继续补查关键缺口，可以继续。`,
+        }],
       });
     }
   }
@@ -662,6 +721,7 @@ export async function runAuxModelWithTools({
     text: extractTextFromMessage(lastMessage),
     message: lastMessage,
     toolCallsUsed,
+    executedToolCallIds,
     totalTokens: hasTokenUsage ? totalTokens : undefined,
     aborted: Boolean(streamOptions.signal?.aborted),
   };

@@ -27,6 +27,21 @@ export const attentionActions = {
     }
     return;
   },
+  async 'cancel-field-action'({ element }) {
+    const id = element.dataset.id;
+    if (!id) return;
+    element.disabled = true;
+    try {
+      await api(`/api/field/actions/${encodeURIComponent(id)}/cancel`, 'POST', { reason: '用户手动取消后续动作' });
+      toast('已取消该后续动作');
+      await loadFieldOverview({ silent: true });
+    } catch (error) {
+      toast(error.message || '取消失败', true);
+    } finally {
+      element.disabled = false;
+    }
+    return;
+  },
   async 'field-idea-action'({ element }) {
     const id = element.dataset.id;
     const ideaAction = element.dataset.ideaAction;

@@ -14,13 +14,21 @@ export function authorizeInput(executions, args, context, { target, kind, curren
   let lockedGateAtPrep = null;
   if (target.kind === 'session') {
     if (current.mandate_id) {
+      const exp = current.experiment_id ? executions.platform.attentionScheduler?.getExperiment?.(current.experiment_id) : null;
+      if (current.experiment_id && (!exp || !['prepared', 'running'].includes(exp.status))) {
+        reject('experiment_invalid_state', `关联实验 ${current.experiment_id} 已终止或不可用，禁止继续向会话提交输入。`, 409);
+      }
+      const reserved = executions.resources?.mandateReservedUsage?.(current.mandate_id) || { reserved_cost_usd: 0 };
       const mAuth = executions.platform.cognitionStore?.checkMandateAuthority?.(current.mandate_id, {
         action: 'local_experiment',
-        expectedVersion: current.mandate_version ?? null,
+        expectedVersion: current.mandate_version ?? exp?.mandate_version ?? null,
         engineId: current.work_engine?.id || current.engine,
-        roomId: sessionRoomId,
+        roomId: exp?.room_id || sessionRoomId,
         workspacePath: current.workspace?.path || null,
+        expectedExperimentWorkspace: exp?.isolation?.experiment_workspace || null,
         experimentId: current.experiment_id || null,
+        reservedCostUsd: reserved.reserved_cost_usd || 0,
+        experimentStartedAt: exp?.started_at || null,
       });
       if (mAuth && !mAuth.allowed) {
         reject(mAuth.code || 'mandate_denied', `关联委托已不可用（${mAuth.reason}），禁止继续向会话提交输入。`, 403);
@@ -105,13 +113,21 @@ function assertCurrentSession(executions, latest, { sessionRoomId, callStopEpoch
     }
   }
   if (latest.mandate_id) {
+    const exp = latest.experiment_id ? executions.platform.attentionScheduler?.getExperiment?.(latest.experiment_id) : null;
+    if (latest.experiment_id && (!exp || !['prepared', 'running'].includes(exp.status))) {
+      reject('experiment_invalid_state', `关联实验 ${latest.experiment_id} 已终止或不可用`, 409);
+    }
+    const reserved = executions.resources?.mandateReservedUsage?.(latest.mandate_id) || { reserved_cost_usd: 0 };
     const mAuth = executions.platform.cognitionStore?.checkMandateAuthority?.(latest.mandate_id, {
       action: 'local_experiment',
-      expectedVersion: latest.mandate_version ?? null,
+      expectedVersion: latest.mandate_version ?? exp?.mandate_version ?? null,
       engineId: latest.work_engine?.id || latest.engine,
-      roomId: sessionRoomId,
+      roomId: exp?.room_id || sessionRoomId,
       workspacePath: latest.workspace?.path || null,
+      expectedExperimentWorkspace: exp?.isolation?.experiment_workspace || null,
       experimentId: latest.experiment_id || null,
+      reservedCostUsd: reserved.reserved_cost_usd || 0,
+      experimentStartedAt: exp?.started_at || null,
     });
     if (mAuth && !mAuth.allowed) reject(mAuth.code || 'mandate_denied', mAuth.reason, 403);
   }

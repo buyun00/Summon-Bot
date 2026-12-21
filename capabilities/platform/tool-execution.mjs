@@ -364,7 +364,7 @@ export class ToolExecutor {
           if (pending) await pending.catch(() => {});
           return complete(result);
         }
-        case 'manage_field': return complete(admin.manageField(args, context));
+        case 'manage_field': return complete(await admin.manageField(args, context));
         case 'web_search': return complete(await runWebSearch(admin.search, args, context));
         case 'open_session': case 'send_input': case 'stop_session': {
           const result = await dispatchSession(sessions, name, args, context, record);

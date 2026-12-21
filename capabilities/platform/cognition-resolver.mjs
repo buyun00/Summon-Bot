@@ -1,7 +1,9 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { claimRecords, cleanShort, decayWeight, openQuestionRecords, redactText, workCaseRecords } from './cognition-store.mjs';
+import { readHostProfile, summarizeMemoryCatalog } from '../memory/store.mjs';
+import { claimRecords, cleanShort, decayWeight, decisionRecords, openQuestionRecords, redactText, workCaseRecords } from './cognition-store.mjs';
+import { isSurfaceLifecycleTension } from './attention-surface.mjs';
 import { resolveGoalOrigins } from './cognition-origin.mjs';
 import { reject } from './contract.mjs';
 import { sessionResourcesDir } from './session-work.mjs';
@@ -109,6 +111,8 @@ export class CognitionResolver {
         id: c.id,
         subject: c.subject,
         scope: c.scope,
+        visibility: c.visibility || (c.source_room_id ? 'domain_private' : 'shared_signal'),
+        allowed_reuse: Boolean(c.allowed_reuse || c.visibility === 'shared_signal'),
         proposition: c.proposition,
         estimate: c.bayesian?.unknown ? null : (c.bayesian?.estimate ?? c.confidence ?? null),
         unknown: Boolean(c.bayesian?.unknown || c.confidence == null),
@@ -173,6 +177,8 @@ export class CognitionResolver {
         claim_type: c.claim_type,
         subject: c.subject,
         scope: c.scope,
+        visibility: c.visibility || (c.source_room_id ? 'domain_private' : 'shared_signal'),
+        allowed_reuse: Boolean(c.allowed_reuse || c.visibility === 'shared_signal'),
         proposition: c.proposition,
         confidence: c.confidence,
         auto_apply_paused: Boolean(c.auto_apply_paused),
@@ -272,7 +278,271 @@ export class CognitionResolver {
       claims: fit(selectedClaims),
       counterexamples: fit(selectedCounters),
       related_cases: fit(selectedCases),
+      pagination: {
+        total_claims: scoredClaims.length,
+        total_counterexamples: counterexamples.length,
+        total_cases: scoredCases.length,
+        has_more: scoredClaims.length > selectedClaims.length || counterexamples.length > selectedCounters.length || scoredCases.length > selectedCases.length,
+      },
       as_of: asOf || new Date().toISOString(),
+    };
+  }
+
+  /**
+   * Build a permission-filtered, directory-first catalog for open-ended L4 Discovery sessions (Section 3.3).
+   * Strictly filters by caller & room visibility BEFORE returning any title, path, or summary.
+   * Includes BOTH successful and reworked/failed work cases, low-energy/expired non-dismissed tensions,
+   * recent signals, active mandates, and full-archive handles without silent truncation.
+   */
+  buildDiscoveryDirectory({
+    actor = { kind: 'user', id: 'user' },
+    roomId = null,
+    sinceIso = null,
+    afterId = null,
+    caseOffset = 0,
+    caseLimit = 25,
+    includeLowEnergy = true,
+    allowCrossRoom = true,
+    nowMs = Date.now(),
+  } = {}) {
+    const canReadRoom = rid => (!rid ? true : this.canActorReadRoom(actor, rid));
+    const roomVisible = (rid, vis, allowedReuse = false) => {
+      if (!rid) return true;
+      if (!canReadRoom(rid)) return false;
+      if (roomId && rid !== roomId) {
+        return allowCrossRoom && (vis === 'shared_signal' || allowedReuse === true);
+      }
+      return true;
+    };
+
+    // 1. Recent signals since cursor (ascending oldest-first page of 80 so backlog > 80 is NEVER skipped!)
+    const rawSignalPage = this.cognitionStore.listDiscoverySignals?.({ sinceIso, afterId, roomId, limit: 81 }) || [];
+    const signalsHasMore = rawSignalPage.length > 80;
+    const boundedSignals = signalsHasMore ? rawSignalPage.slice(0, 80) : rawSignalPage;
+    const lastSignal = boundedSignals.length ? boundedSignals[boundedSignals.length - 1] : null;
+    const signalsCursorAt = lastSignal ? (lastSignal.updated_at || lastSignal.observed_at || null) : null;
+    const signalsCursorId = lastSignal ? lastSignal.id : null;
+    const recentSignals = boundedSignals
+      .filter(s => roomVisible(s.room_id, s.visibility, s.visibility === 'shared_signal'))
+      .map(s => ({
+        id: s.id,
+        signal_type: s.signal_type,
+        source_kind: s.source_kind,
+        source_id: s.source_id,
+        ...(s.item_id ? { item_id: s.item_id } : {}),
+        ...(s.room_id ? { room_id: s.room_id } : {}),
+        visibility: s.visibility || (s.room_id ? 'domain_private' : 'shared_signal'),
+        subject: s.subject,
+        summary: s.summary,
+        capability_tags: s.capability_tags || [],
+        object_ref: s.object_ref || null,
+        version: s.version,
+        observed_at: s.observed_at,
+      }));
+
+    // 2. Work cases catalog (BOTH successes & failures/rework; paginated, never hides successful cases!)
+    const allCases = (this.cognitionStore.listWorkCases?.({ room_id: roomId || null, limit: 500 }) || [])
+      .filter(wc => this.canAccessWorkCase(wc, { actor, roomId, allowCrossRoom }));
+    const safeOffset = Math.max(0, Number(caseOffset) || 0);
+    const safeLimit = Math.max(1, Math.min(60, Number(caseLimit) || 25));
+    const workCasesCatalog = allCases.slice(safeOffset, safeOffset + safeLimit).map(wc => {
+      const canSeeRoom = this.canActorReadRoom(actor, wc.room_id);
+      const roomRec = canSeeRoom && wc.room_id ? this.platform.store.get('rooms', wc.room_id) : null;
+      return {
+        id: wc.id,
+        goal_id: wc.goal_id,
+        ...(canSeeRoom && wc.room_id ? { room_id: wc.room_id, room_name: roomRec?.name || wc.room_id.slice(0, 8) } : {}),
+        visibility: wc.visibility || (wc.room_id ? 'domain_private' : 'shared_signal'),
+        title: wc.title,
+        terminal_status: wc.terminal_status || 'active',
+        usability_status: wc.usability_status || 'unknown',
+        first_pass_status: wc.first_pass_status || null,
+        repair_count: wc.repair_count || 0,
+        turn_count: Array.isArray(wc.turns) ? wc.turns.length : 0,
+        capability_tags: wc.capability_tags || [],
+        rejected_version_count: Array.isArray(wc.rejected_versions) ? wc.rejected_versions.length : 0,
+        feedback_count: Array.isArray(wc.user_feedback) ? wc.user_feedback.length : 0,
+        updated_at: wc.updated_at || wc.created_at,
+      };
+    });
+
+    // 3. Open & waiting questions (no score threshold exclusion!)
+    const openQuestions = (this.cognitionStore.listOpenQuestions?.({ status: ['open', 'waiting'], room_id: roomId || null }) || [])
+      .filter(q => roomVisible(q.room_id, q.visibility, q.visibility === 'shared_signal'))
+      .map(q => ({
+        id: q.id,
+        status: q.status,
+        ...(q.room_id ? { room_id: q.room_id } : {}),
+        decision_impact: q.decision_impact,
+        unresolved_reason: q.unresolved_reason,
+        evidence_version: q.evidence_version || 1,
+        evidence_version_processed: q.evidence_version_processed || 0,
+        rework_count: q.rework_count || 0,
+        explicit_correction: Boolean(q.explicit_correction),
+        capability_tags: q.capability_tags || [],
+        wait_reason: q.wait_reason || null,
+        restart_conditions: q.restart_conditions || [],
+        reactivation_sources: q.reactivation_sources || [],
+        pending_reactivation_signals: q.pending_reactivation_signals || [],
+        next_check_at: q.next_check_at || null,
+        updated_at: q.updated_at,
+      }));
+
+    // 4. Tensions catalog (active + low-energy/expired non-dismissed historical items so new capabilities can rediscover old goals!)
+    const rawTensions = this.platform.field?.listTensions?.({
+      actor,
+      platform: this.platform,
+      ...(roomId ? { room_id: roomId } : {}),
+      includeClosed: includeLowEnergy,
+      nowMs,
+    }) || [];
+    const tensionsCatalog = rawTensions
+      .filter(t => {
+        if (!t || isSurfaceLifecycleTension(t)) return false;
+        if (t.meta?.dream_mode || String(t.subject || '').startsWith('dream:')) return false;
+        // User-dismissed items must NEVER be resurfaced under a new name
+        if (t.status === 'dismissed') return false;
+        if (t.status === 'resolved') return false;
+        return true;
+      })
+      .slice(0, 60)
+      .map(t => ({
+        id: t.id,
+        status: t.status,
+        domain: t.domain,
+        tension_type: t.tension_type || 'action',
+        subject: t.subject,
+        summary: t.summary,
+        ...(t.room_id ? { room_id: t.room_id } : {}),
+        visibility: t.visibility || (t.room_id ? 'domain_private' : 'shared_signal'),
+        energy: t.energy,
+        effective_energy: t.effective_energy,
+        evidence_version: t.evidence_version || 1,
+        processed_evidence_version: t.processed_evidence_version || 0,
+        evidence_count: Array.isArray(t.evidence_refs) ? t.evidence_refs.length : 0,
+        wait_reason: t.wait_reason || null,
+        reactivation_conditions: t.reactivation_conditions || [],
+        reactivation_sources: t.reactivation_sources || [],
+        pending_reactivation_signals: t.pending_reactivation_signals || [],
+        next_check_at: t.next_check_at || null,
+        last_evidence_at: t.last_evidence_at,
+      }));
+
+    // 5. Recent claims, counterexamples, and prior decisions with uncalibrated predictions/behavioral facts
+    const claimsList = (this.cognitionStore.listClaims?.({ status: 'active', room_id: roomId || null }) || [])
+      .filter(c => this.canAccessClaim(c, { actor, roomId, allowCrossRoom }))
+      .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')))
+      .slice(0, 60)
+      .map(c => ({
+        id: c.id,
+        claim_type: c.claim_type,
+        subject: c.subject,
+        scope: c.scope,
+        visibility: c.visibility || (c.source_room_id ? 'domain_private' : 'shared_signal'),
+        allowed_reuse: Boolean(c.allowed_reuse || c.visibility === 'shared_signal'),
+        proposition: c.proposition,
+        confidence: c.confidence,
+        capability_tags: c.capability_tags || [],
+        independent_evidence_count: [...(c.positive_evidence || []), ...(c.negative_evidence || [])].filter(e => e.independent !== false).length,
+        derived_only: [...(c.positive_evidence || []), ...(c.negative_evidence || [])].every(e => e.independent === false),
+        updated_at: c.updated_at,
+      }));
+
+    const priorDecisions = (this.cognitionStore.listDecisions?.({ room_id: roomId || null, limit: 30 }) || [])
+      .filter(d => !d.shadow && d.decision_type !== 'l4_shadow')
+      .map(d => ({
+        id: d.id,
+        decision_type: d.decision_type,
+        chosen_option: d.chosen_option,
+        stop_reason: d.stop_reason,
+        rationale: d.rationale,
+        prediction: d.prediction || null,
+        behavioral_facts: d.behavioral_facts || [],
+        outcomes: d.outcomes || [],
+        calibrated_confidence: d.calibrated_confidence,
+        created_at: d.created_at,
+      }));
+
+    // 6. Active standing mandates
+    const activeMandates = (this.cognitionStore.listMandates?.({ status: 'active', room_id: roomId || null }) || [])
+      .map(m => ({
+        id: m.id,
+        version: m.version,
+        title: m.title,
+        summary: m.summary,
+        room_id: m.room_id,
+        scope: m.scope,
+        allowed_actions: m.allowed_actions,
+        forbidden_actions: m.forbidden_actions,
+        resources: m.resources,
+        frequency_limit: m.frequency_limit,
+        duration_limit_minutes: m.duration_limit_minutes,
+        delivery_target: m.delivery_target,
+        valid_until: m.valid_until,
+        usage_ledger: m.usage_ledger,
+      }));
+
+    // 7. Directory-first memory & knowledge handles (respecting visibility!)
+    const hostProfileSnap = this.platform.dataRoot ? readHostProfile(this.platform.dataRoot) : null;
+    const hostExpCatalog = this.platform.dataRoot ? summarizeMemoryCatalog(this.platform.dataRoot, 'host_experience') : null;
+    const roomPlaybookHandles = [];
+    if (this.platform.dataRoot && this.platform.store) {
+      const candidateRooms = roomId
+        ? [this.platform.store.get('rooms', roomId)].filter(Boolean)
+        : (this.platform.store.list('rooms') || []).filter(r => r && !r.archivedAt && canReadRoom(r.id));
+      for (const r of candidateRooms.slice(0, 20)) {
+        if (!roomVisible(r.id, 'domain_private', false) && roomId && r.id !== roomId) continue;
+        const cat = summarizeMemoryCatalog(this.platform.dataRoot, 'room', { roomId: r.id });
+        if (cat?.exists) {
+          roomPlaybookHandles.push({
+            room_id: r.id,
+            room_name: r.name || r.id.slice(0, 8),
+            read_handle: { ref: { kind: 'room', id: r.id }, path: 'playbook.md' },
+            file_path: cat.file_path,
+            entry_count: cat.entry_count,
+            sections: cat.sections,
+          });
+        }
+      }
+    }
+
+    return {
+      as_of: new Date(nowMs).toISOString(),
+      recent_signals: recentSignals,
+      signals_has_more: signalsHasMore,
+      signals_cursor_at: signalsCursorAt,
+      signals_cursor_id: signalsCursorId,
+      work_cases_catalog: {
+        total: allCases.length,
+        offset: safeOffset,
+        limit: safeLimit,
+        has_more: safeOffset + safeLimit < allCases.length,
+        next_offset: safeOffset + safeLimit < allCases.length ? safeOffset + safeLimit : null,
+        items: workCasesCatalog,
+      },
+      open_questions: openQuestions,
+      tensions_catalog: tensionsCatalog,
+      claims_and_counterexamples: claimsList,
+      prior_decisions_with_predictions: priorDecisions,
+      active_mandates: activeMandates,
+      memory_handles: {
+        ...(hostProfileSnap?.content ? {
+          host_profile: {
+            content: hostProfileSnap.content,
+            file_path: hostProfileSnap.file_path,
+            read_handle: { ref: { kind: 'user', id: 'user' }, path: 'host-profile.md' },
+          },
+        } : {}),
+        ...(hostExpCatalog?.exists ? {
+          host_experience_catalog: {
+            file_path: hostExpCatalog.file_path,
+            read_handle: { ref: { kind: 'user', id: 'user' }, path: 'host-experience.md' },
+            entry_count: hostExpCatalog.entry_count,
+            sections: hostExpCatalog.sections,
+          },
+        } : {}),
+        room_playbooks: roomPlaybookHandles,
+      },
     };
   }
 

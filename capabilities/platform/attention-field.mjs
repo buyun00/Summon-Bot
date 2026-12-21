@@ -52,12 +52,13 @@ const MAX_PULSE_ITEMS = 10;
 const PULSE_TTL_MS = 24 * 60 * 60 * 1000;
 const BACKOFF_MINUTES = [20, 45, 90, 180];
 
-function cleanStr(value, maxLen = 300) {
+function cleanStr(value, maxLen = null) {
   if (typeof value !== 'string') return '';
-  return value.replace(/\s+/g, ' ').trim().slice(0, maxLen);
+  const normalized = value.replace(/\s+/g, ' ').trim();
+  return Number.isSafeInteger(maxLen) && maxLen > 0 ? normalized.slice(0, maxLen) : normalized;
 }
 
-function scrubSignalText(raw, maxLen = 140) {
+function scrubSignalText(raw, maxLen = null) {
   return cleanStr(redactText(String(raw || '')), maxLen);
 }
 
@@ -73,20 +74,23 @@ function normalizeEvidenceRefs(raw, nowIso) {
   const seen = new Set();
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
-    const kind = typeof item.kind === 'string' ? item.kind.trim() : '';
-    const id = typeof item.id === 'string' ? item.id.trim().slice(0, 200) : '';
+    const rawKind = typeof item.kind === 'string' ? item.kind : (typeof item.source_kind === 'string' ? item.source_kind : '');
+    const rawId = typeof item.id === 'string' ? item.id : (typeof item.source_id === 'string' ? item.source_id : '');
+    const kind = rawKind.trim();
+    const id = rawId.trim();
     // Strictly accept only original evidence kinds; bot messages/paraphrases never count.
     if (!EVIDENCE_KINDS.includes(kind) || !id) continue;
     const k = `${kind}:${id}`;
     if (seen.has(k)) continue;
     seen.add(k);
+    const rawAt = typeof item.at === 'string' ? item.at : (typeof item.observed_at === 'string' ? item.observed_at : '');
     out.push({
       kind,
       id,
-      at: typeof item.at === 'string' && Number.isFinite(Date.parse(item.at)) ? item.at : nowIso,
+      at: rawAt && Number.isFinite(Date.parse(rawAt)) ? rawAt : nowIso,
     });
   }
-  return out.slice(-30);
+  return out;
 }
 
 function mergeEvidenceRefs(existing = [], incoming = []) {
@@ -102,16 +106,16 @@ function mergeEvidenceRefs(existing = [], incoming = []) {
       added++;
     }
   }
-  return { merged: [...map.values()].slice(-30), added };
+  return { merged: [...map.values()], added };
 }
 
 function normalizeArtifactRefs(raw) {
   if (!Array.isArray(raw)) return [];
   const out = [];
-  for (const item of raw.slice(0, 20)) {
+  for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
-    const kind = cleanStr(item.kind, 40);
-    const id = cleanStr(item.id, 240);
+    const kind = cleanStr(item.kind, 64);
+    const id = cleanStr(item.id);
     if (kind && id) out.push({ kind, id });
   }
   return out;
@@ -225,13 +229,31 @@ export class AttentionField {
     };
   }
 
+  getTensionEvidence(id, { offset = 0, limit = 50 } = {}) {
+    const current = this.getTension(id);
+    if (!current) return null;
+    const all = Array.isArray(current.evidence_refs) ? current.evidence_refs : [];
+    const safeOffset = Math.max(0, Number(offset) || 0);
+    const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));
+    return {
+      tension_id: current.id,
+      evidence_version: current.evidence_version || 1,
+      total: all.length,
+      offset: safeOffset,
+      limit: safeLimit,
+      has_more: safeOffset + safeLimit < all.length,
+      next_offset: safeOffset + safeLimit < all.length ? safeOffset + safeLimit : null,
+      items: all.slice(safeOffset, safeOffset + safeLimit),
+    };
+  }
+
   postTension(input, actor = { kind: 'platform', id: 'platform' }) {
     const domain = typeof input.domain === 'string' && TENSION_DOMAINS.includes(input.domain.trim())
       ? input.domain.trim()
       : reject('invalid_tension', `domain must be one of: ${TENSION_DOMAINS.join(', ')}`);
-    const subject = cleanStr(input.subject, 160);
+    const subject = cleanStr(input.subject, 240);
     if (!subject) reject('invalid_tension', 'subject is required as an unambiguous object anchor');
-    const summary = cleanStr(input.summary, 600);
+    const summary = cleanStr(redactText(String(input.summary || '')));
     if (!summary) reject('invalid_tension', 'summary is required');
 
     const nowMs = Number.isFinite(Number(input.now_ms)) ? Number(input.now_ms) : Date.now();
@@ -243,18 +265,21 @@ export class AttentionField {
     const defaultVisibility = (domain === 'personal.rhythm' || roomId) ? 'domain_private' : 'shared_signal';
     const visibility = TENSION_VISIBILITIES.includes(input.visibility) ? input.visibility : defaultVisibility;
     const incomingEvidence = normalizeEvidenceRefs(input.evidence_refs, nowIso);
-    const deliverable = input.deliverable !== undefined ? (cleanStr(input.deliverable, 320) || null) : undefined;
+    const deliverable = input.deliverable !== undefined ? (cleanStr(redactText(String(input.deliverable || ''))) || null) : undefined;
     const needsExternalCheck = input.needs_external_check === true;
-    const checkHint = input.check_hint !== undefined ? (cleanStr(input.check_hint, 320) || null) : undefined;
+    const checkHint = input.check_hint !== undefined ? (cleanStr(redactText(String(input.check_hint || ''))) || null) : undefined;
     const ownerHint = typeof input.owner_hint === 'string' && input.owner_hint.trim() ? input.owner_hint.trim() : null;
     const originMessageId = typeof input.origin_message_id === 'string' && input.origin_message_id.trim()
       ? input.origin_message_id.trim() : null;
     const taskId = typeof input.task_id === 'string' && input.task_id.trim() ? input.task_id.trim() : null;
     const goalId = typeof input.goal_id === 'string' && input.goal_id.trim() ? input.goal_id.trim() : taskId;
     const goalRevision = Number.isSafeInteger(Number(input.goal_revision)) ? Number(input.goal_revision) : null;
-    const waitReason = input.wait_reason !== undefined ? (cleanStr(input.wait_reason, 260) || null) : undefined;
+    const waitReason = input.wait_reason !== undefined ? (cleanStr(redactText(String(input.wait_reason || ''))) || null) : undefined;
     const reactivationConditions = Array.isArray(input.reactivation_conditions)
-      ? input.reactivation_conditions.map(c => cleanStr(String(c), 160)).filter(Boolean).slice(0, 12)
+      ? input.reactivation_conditions.map(c => cleanStr(redactText(String(c)))).filter(Boolean)
+      : undefined;
+    const reactivationSources = Array.isArray(input.reactivation_sources)
+      ? input.reactivation_sources.filter(Boolean)
       : undefined;
     const expiresInHours = Number.isFinite(Number(input.expires_in_hours))
       ? Math.max(0.5, Math.min(24 * 30, Number(input.expires_in_hours)))
@@ -267,6 +292,25 @@ export class AttentionField {
       : (domain === 'external.watch' ? 8 : domain === 'host.onboarding' ? 48 : 12);
 
     const saved = this.store.transaction(() => {
+      // Respect explicit user dismissal on the exact same subject + room unless caller explicitly allows reopening (e.g. user action)
+      if (actor?.kind !== 'user' && input.allow_reopen_dismissed !== true) {
+        const userDismissed = this.store.list(tensionRecords).find(item =>
+          item.status === 'dismissed'
+          && item.dismiss_source === 'user'
+          && item.domain === domain
+          && item.subject === subject
+          && (item.room_id || null) === roomId
+          && (item.tension_type || 'action') === tensionType,
+        );
+        if (userDismissed) {
+          const prevEvSig = (userDismissed.evidence_refs || []).map(e => `${e.kind}:${e.id}`).sort().join('|');
+          const inEvSig = incomingEvidence.map(e => `${e.kind}:${e.id}`).sort().join('|');
+          if (!inEvSig || prevEvSig === inEvSig) {
+            return userDismissed;
+          }
+        }
+      }
+
       const existing = this.store.list(tensionRecords).find(item => {
         if (!ACTIVE_STATUSES.has(item.status) || item.domain !== domain || item.subject !== subject || (item.room_id || null) !== roomId) {
           return false;
@@ -287,12 +331,29 @@ export class AttentionField {
           : existing.energy;
         const nextEvidenceAt = shouldBoost ? nowIso : (existing.last_evidence_at || existing.created_at || nowIso);
         const nextEvidenceVersion = added > 0 ? ((existing.evidence_version || 1) + 1) : (existing.evidence_version || 1);
-        const nextCheckAt = needsExternalCheck
-          ? (input.next_check_at
-            || existing.next_check_at
-            || existing.check_state?.next_check_at
-            || new Date(nowMs + backoffMinutesFor(0) * 60_000).toISOString())
-          : (input.next_check_at !== undefined ? input.next_check_at : (existing.next_check_at ?? existing.check_state?.next_check_at ?? null));
+        const prevCheck = existing.check_state || { last_checked_at: null, next_check_at: null, no_progress_count: 0, last_fingerprint: null };
+        // P0.1 / Section 4.4: Brand-new independent evidence resets stale no-progress backoff & technical failure block for the new version!
+        const nextCheckState = added > 0
+          ? {
+              ...prevCheck,
+              no_progress_count: 0,
+              no_progress_evidence_version: nextEvidenceVersion,
+              technical_failure_count: 0,
+              last_error: null,
+              wait_kind: null,
+            }
+          : { ...prevCheck };
+        const nextCheckAt = added > 0 && needsExternalCheck && !input.next_check_at
+          ? nowIso
+          : (needsExternalCheck
+            ? (input.next_check_at
+              || existing.next_check_at
+              || existing.check_state?.next_check_at
+              || new Date(nowMs + backoffMinutesFor(0) * 60_000).toISOString())
+            : (input.next_check_at !== undefined ? input.next_check_at : (existing.next_check_at ?? existing.check_state?.next_check_at ?? null)));
+        if (needsExternalCheck || input.next_check_at !== undefined || added > 0) {
+          nextCheckState.next_check_at = nextCheckAt;
+        }
         return this.store.save(tensionRecords, {
           id: existing.id,
           tension_type: tensionType,
@@ -309,13 +370,11 @@ export class AttentionField {
           ...(originMessageId && !existing.origin_message_id ? { origin_message_id: originMessageId } : {}),
           ...(waitReason !== undefined ? { wait_reason: waitReason } : {}),
           ...(reactivationConditions !== undefined ? { reactivation_conditions: reactivationConditions } : {}),
+          ...(reactivationSources !== undefined ? { reactivation_sources: reactivationSources } : {}),
           needs_external_check: input.needs_external_check !== undefined ? needsExternalCheck : existing.needs_external_check,
           ...(checkHint !== undefined ? { check_hint: checkHint } : {}),
           next_check_at: nextCheckAt,
-          check_state: {
-            ...(existing.check_state || { last_checked_at: null, next_check_at: null, no_progress_count: 0, last_fingerprint: null }),
-            ...(needsExternalCheck || input.next_check_at !== undefined ? { next_check_at: nextCheckAt } : {}),
-          },
+          check_state: nextCheckState,
           energy: nextEnergy,
           ...(input.decay_half_life_hours !== undefined ? { decay_half_life_hours: decayHalfLife } : {}),
           expires_at: expiresAt > (existing.expires_at || '') ? expiresAt : existing.expires_at,
@@ -344,7 +403,9 @@ export class AttentionField {
         origin_message_id: originMessageId,
         evidence_refs: incomingEvidence,
         evidence_version: 1,
-        processed_evidence_version: 0,
+        processed_evidence_version: Number.isSafeInteger(Number(input.processed_evidence_version))
+          ? Math.max(0, Number(input.processed_evidence_version))
+          : 0,
         delivery_owner: null,
         cognitive_owner: null,
         cognitive_lease_until: null,
@@ -354,6 +415,8 @@ export class AttentionField {
         goal_revision: goalRevision,
         wait_reason: waitReason ?? null,
         reactivation_conditions: reactivationConditions ?? [],
+        reactivation_sources: reactivationSources ?? [],
+        pending_reactivation_signals: [],
         contributions: [],
         needs_external_check: needsExternalCheck,
         check_hint: checkHint ?? null,
@@ -365,6 +428,10 @@ export class AttentionField {
           last_checked_at: null,
           next_check_at: nextCheckAt,
           no_progress_count: 0,
+          no_progress_evidence_version: 1,
+          technical_failure_count: 0,
+          last_error: null,
+          wait_kind: null,
           last_fingerprint: null,
         },
         energy: clampEnergy(input.energy, domain === 'host.onboarding' ? 0.95 : 0.75),
@@ -588,6 +655,7 @@ export class AttentionField {
 
   dismissTension(id, revision, actor, reason = '') {
     const nowIso = new Date().toISOString();
+    const dismissSource = (!actor || actor.kind === 'user') ? 'user' : 'system';
     const saved = this.store.transaction(() => {
       const current = this.getTension(id);
       if (!current) reject('tension_not_found', `Tension not found: ${id}`, 404);
@@ -596,7 +664,8 @@ export class AttentionField {
       return this.store.save(tensionRecords, {
         id: current.id,
         status: 'dismissed',
-        resolution: cleanStr(reason, 400) || null,
+        dismiss_source: dismissSource,
+        resolution: cleanStr(redactText(String(reason || ''))) || null,
         resolved_by: actor || { kind: 'user', id: 'user' },
         resolved_at: nowIso,
         needs_external_check: false,
@@ -635,7 +704,7 @@ export class AttentionField {
     return this.projectTension(saved, nowMs);
   }
 
-  markConsidered(id, { processedEvidenceVersion = null, waitReason = undefined, reactivationConditions = undefined, nextCheckAt = undefined, releaseCognitiveOwner = true, nowMs = Date.now() } = {}) {
+  markConsidered(id, { processedEvidenceVersion = null, waitReason = undefined, reactivationConditions = undefined, reactivationSources = undefined, nextCheckAt = undefined, clearPendingSignals = true, releaseCognitiveOwner = true, nowMs = Date.now() } = {}) {
     const current = this.getTension(id);
     if (!current || !ACTIVE_STATUSES.has(current.status)) return null;
     const nowIso = new Date(nowMs).toISOString();
@@ -645,8 +714,10 @@ export class AttentionField {
       id: current.id,
       last_considered_at: nowIso,
       processed_evidence_version: processedEvidenceVersion ?? current.evidence_version ?? 1,
-      ...(waitReason !== undefined ? { wait_reason: waitReason ? cleanStr(waitReason, 260) : null } : {}),
+      ...(waitReason !== undefined ? { wait_reason: waitReason ? cleanStr(redactText(String(waitReason))) : null } : {}),
       ...(reactivationConditions !== undefined ? { reactivation_conditions: Array.isArray(reactivationConditions) ? reactivationConditions : [] } : {}),
+      ...(reactivationSources !== undefined ? { reactivation_sources: Array.isArray(reactivationSources) ? reactivationSources : [] } : {}),
+      ...(clearPendingSignals ? { pending_reactivation_signals: [] } : {}),
       ...(releaseCognitiveOwner ? { cognitive_owner: null, cognitive_lease_until: null } : {}),
       next_check_at: resolvedNextCheck,
       check_state: { ...prevCheck, next_check_at: resolvedNextCheck },
@@ -657,14 +728,70 @@ export class AttentionField {
     return this.projectTension(saved, nowMs);
   }
 
+  attachReactivationSignal(id, signal, { nowMs = Date.now() } = {}) {
+    const current = this.getTension(id);
+    if (!current || current.status === 'dismissed' || current.status === 'resolved') return null;
+    const nowIso = new Date(nowMs).toISOString();
+    const prevSignals = Array.isArray(current.pending_reactivation_signals) ? current.pending_reactivation_signals : [];
+    const sigKey = `${signal?.source_kind || ''}:${signal?.source_id || ''}:${signal?.version || ''}`;
+    if (prevSignals.some(s => `${s.source_kind || ''}:${s.source_id || ''}:${s.version || ''}` === sigKey)) {
+      return this.projectTension(current, nowMs);
+    }
+    const nextEvidenceVersion = (current.evidence_version || 1) + 1;
+    const prevCheck = current.check_state || { last_checked_at: null, next_check_at: null, no_progress_count: 0 };
+    const saved = this.store.save(tensionRecords, {
+      id: current.id,
+      // Re-open expired (non-dismissed, non-resolved) tension when a matching reactivation signal arrives!
+      status: current.status === 'expired' ? 'open' : current.status,
+      evidence_version: nextEvidenceVersion,
+      pending_reactivation_signals: [...prevSignals, { ...signal, matched_at: nowIso }],
+      check_state: {
+        ...prevCheck,
+        no_progress_count: 0,
+        no_progress_evidence_version: nextEvidenceVersion,
+        technical_failure_count: 0,
+        last_error: null,
+        wait_kind: null,
+      },
+      // Do not inflate heat if merely matching a technical signal; keep original last_evidence_at unless independent evidence arrives.
+      revision: (current.revision || 1) + 1,
+      updated_at: nowIso,
+    });
+    this.emit('field', { action: 'reactivation_signal', id: saved.id });
+    return this.projectTension(saved, nowMs);
+  }
+
   updateCheckState(id, patch = {}, nowMs = Date.now()) {
     const current = this.getTension(id);
     if (!current || !ACTIVE_STATUSES.has(current.status)) return null;
     const nowIso = new Date(nowMs).toISOString();
-    const prev = current.check_state || { last_checked_at: null, next_check_at: null, no_progress_count: 0, last_fingerprint: null };
-    const nextState = { ...prev, ...patch };
-    const decayFlag = patch.decay_energy === true;
-    delete nextState.decay_energy;
+    const prev = current.check_state || { last_checked_at: null, next_check_at: null, no_progress_count: 0, no_progress_evidence_version: current.evidence_version || 1, technical_failure_count: 0, last_error: null, wait_kind: null, last_fingerprint: null };
+    const {
+      decay_energy: decayFlag,
+      check_outcome: checkOutcome,
+      wait_reason: waitReasonPatch,
+      reactivation_conditions: reactivationConditionsPatch,
+      reactivation_sources: reactivationSourcesPatch,
+      ...restPatch
+    } = patch;
+    const nextState = { ...prev, ...restPatch };
+    if (checkOutcome === 'technical_failure') {
+      nextState.technical_failure_count = (prev.technical_failure_count || 0) + 1;
+      nextState.wait_kind = 'technical_failure';
+    } else if (checkOutcome === 'active_wait') {
+      nextState.wait_kind = 'active_wait';
+      nextState.technical_failure_count = 0;
+      nextState.last_error = null;
+    } else if (checkOutcome === 'no_change') {
+      nextState.wait_kind = 'no_change';
+      nextState.no_progress_evidence_version = current.evidence_version || 1;
+    } else if (checkOutcome === 'progressed') {
+      nextState.no_progress_count = 0;
+      nextState.no_progress_evidence_version = current.evidence_version || 1;
+      nextState.technical_failure_count = 0;
+      nextState.last_error = null;
+      nextState.wait_kind = null;
+    }
     // Updating check_state / next_check_at NEVER updates last_evidence_at and NEVER resets energy decay!
     const saved = this.store.save(tensionRecords, {
       id: current.id,
@@ -672,7 +799,12 @@ export class AttentionField {
       next_check_at: nextState.next_check_at ?? current.next_check_at ?? null,
       last_considered_at: nextState.last_checked_at || nowIso,
       last_evidence_at: current.last_evidence_at || current.created_at || nowIso,
-      ...(decayFlag ? { energy: clampEnergy((current.energy ?? 0.5) * 0.85, 0.2) } : {}),
+      ...(waitReasonPatch !== undefined ? { wait_reason: waitReasonPatch ? cleanStr(redactText(String(waitReasonPatch))) : null } : {}),
+      ...(reactivationConditionsPatch !== undefined ? { reactivation_conditions: Array.isArray(reactivationConditionsPatch) ? reactivationConditionsPatch : [] } : {}),
+      ...(reactivationSourcesPatch !== undefined ? { reactivation_sources: Array.isArray(reactivationSourcesPatch) ? reactivationSourcesPatch : [] } : {}),
+      ...(decayFlag === true && checkOutcome !== 'active_wait' && checkOutcome !== 'technical_failure'
+        ? { energy: clampEnergy((current.energy ?? 0.5) * 0.85, 0.2) }
+        : {}),
       updated_at: nowIso,
     });
     return this.projectTension(saved, nowMs);
@@ -825,7 +957,7 @@ export class AttentionField {
     return { ...saved, kind: 'idea' };
   }
 
-  actOnIdea(id, action, { snoozeHours = 24, dispatchedRoomId = null, dispatchedMessageId = null, linkedGoalId = null, mandateRef = null } = {}) {
+  actOnIdea(id, action, { snoozeHours = 24, dispatchedRoomId = null, dispatchedMessageId = null, linkedGoalId = null, mandateRef = null, reason = null, actor = null, archivedBySystem = false } = {}) {
     const current = this.getIdea(id);
     if (!current) reject('idea_not_found', `Idea not found: ${id}`, 404);
     const cleanAction = String(action || '').trim().toLowerCase();
@@ -838,6 +970,7 @@ export class AttentionField {
         status: 'adopted',
         snoozed_until: null,
         acted_at: nowIso,
+        acted_by: actor || { kind: 'user', id: 'user' },
         updated_at: nowIso,
         ...(dispatchedRoomId ? { dispatched_room_id: dispatchedRoomId } : {}),
         ...(dispatchedMessageId ? { dispatched_message_id: dispatchedMessageId } : {}),
@@ -845,17 +978,28 @@ export class AttentionField {
         ...(mandateRef ? { mandate_ref: mandateRef } : {}),
       };
     } else if (cleanAction === 'dismiss' || cleanAction === 'dismissed') {
-      patch = { id: current.id, status: 'dismissed', snoozed_until: null, acted_at: nowIso, updated_at: nowIso };
+      const dismissSource = archivedBySystem || (actor && actor.kind !== 'user') ? 'system_cleanup' : 'user';
+      patch = {
+        id: current.id,
+        status: 'dismissed',
+        dismiss_source: dismissSource,
+        ...(reason ? { dismiss_reason: cleanStr(redactText(String(reason))) } : {}),
+        acted_by: actor || (dismissSource === 'system_cleanup' ? { kind: 'platform', id: 'platform' } : { kind: 'user', id: 'user' }),
+        snoozed_until: null,
+        acted_at: nowIso,
+        updated_at: nowIso,
+      };
     } else if (cleanAction === 'snooze' || cleanAction === 'snoozed') {
       const hours = Math.max(1, Math.min(24 * 14, Number(snoozeHours) || 24));
       patch = {
         id: current.id,
         status: 'snoozed',
         snoozed_until: new Date(nowMs + hours * 3_600_000).toISOString(),
+        acted_by: actor || { kind: 'user', id: 'user' },
         updated_at: nowIso,
       };
     } else if (cleanAction === 'reopen' || cleanAction === 'open') {
-      patch = { id: current.id, status: 'open', snoozed_until: null, updated_at: nowIso };
+      patch = { id: current.id, status: 'open', snoozed_until: null, dismiss_source: null, dismiss_reason: null, updated_at: nowIso };
     } else {
       reject('invalid_arguments', 'action must be adopt, dismiss, snooze, or reopen');
     }

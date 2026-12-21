@@ -1,13 +1,11 @@
 package org.lin0.relay
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -104,15 +102,25 @@ internal fun FieldOverviewScreen(
         val tensions = overview["tensions"].array.orEmpty()
         val mandates = overview["mandates"].array.orEmpty()
         val ideas = overview["ideas"].array.orEmpty()
+        val followUpActions = overview["follow_up_actions"].array.orEmpty()
+        val activeExperiments = overview["active_experiments"].array.orEmpty()
+        val subscriptions = overview["subscriptions"].array.orEmpty()
+        val recentDecisions = overview["recent_decisions"].array.orEmpty()
+        val cogSummary = overview["cognition_summary"]
+        val budgetLedger = overview["budget_ledger"]
         val pulse = overview["recent_pulse"].array.orEmpty()
         val wakeStats = overview["wake_stats"]
         val proactive = if (overview["proactive_settings"].obj != null) overview["proactive_settings"] else store.proactiveSettings
         SummonDetailsPage("后台运行诊断", onBack, embedded = embedded) {
             form.error?.let { SummonError(it) }
-            Preferences(wakeStats, proactive)
-            Tensions(tensions)
+            Preferences(wakeStats, cogSummary, budgetLedger, proactive)
+            Experiments(activeExperiments)
+            FollowUpActions(followUpActions)
             Mandates(mandates)
+            Tensions(tensions)
             Ideas(ideas)
+            Subscriptions(subscriptions)
+            RecentDecisions(recentDecisions)
             if (pulse.isNotEmpty()) {
                 Text("脱敏跨群状态信号", style = MaterialTheme.typography.titleMedium)
                 pulse.forEach { item ->
@@ -128,13 +136,21 @@ internal fun FieldOverviewScreen(
 }
 
 @Composable
-private fun FieldOverview.Preferences(wakeStats: SummonJson, proactive: SummonJson) {
+private fun FieldOverview.Preferences(
+    wakeStats: SummonJson,
+    cogSummary: SummonJson,
+    budgetLedger: SummonJson,
+    proactive: SummonJson,
+) {
     with(form) {
         val implicitEnabled = proactive["implicit_proactive_enabled"].bool != false
         val l4ShadowEnabled = proactive["l4_shadow_enabled"].bool == true
         val quietEnabled = proactive["quiet_hours"]["enabled"].bool != false
         val quietStart = proactive["quiet_hours"]["start"].string ?: "23:00"
         val quietEnd = proactive["quiet_hours"]["end"].string ?: "08:00"
+        val todayCalls = budgetLedger["today"]["calls"].int ?: 0
+        val todayTokens = (budgetLedger["today"]["measured_tokens"].int ?: 0) + (budgetLedger["today"]["estimated_tokens"].int ?: 0)
+        val activeRes = budgetLedger["active_autonomous_reservations"].int ?: 0
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = palette.surfaceElevated,
@@ -148,8 +164,18 @@ private fun FieldOverview.Preferences(wakeStats: SummonJson, proactive: SummonJs
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.textSecondary,
                 )
+                Text(
+                    "外部事件 ${cogSummary["external_event_tensions"].int ?: 0} · 任务跟进 ${cogSummary["followup_tensions"].int ?: 0} · 自主发现 ${cogSummary["autonomous_discoveries"].int ?: 0} · 影子 ${cogSummary["shadow_decisions"].int ?: 0}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary,
+                )
+                Text(
+                    "今日自主调用 $todayCalls 次 · 消耗 $todayTokens tok · 在途预留 $activeRes 项",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary,
+                )
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("允许后台隐式主动提醒", style = MaterialTheme.typography.bodyMedium)
+                    Text("允许后台隐式发现与主动提醒", style = MaterialTheme.typography.bodyMedium)
                     Switch(checked = implicitEnabled, onCheckedChange = { checked ->
                         scope.launch {
                             runCatching {
@@ -159,7 +185,7 @@ private fun FieldOverview.Preferences(wakeStats: SummonJson, proactive: SummonJs
                     })
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("L4 影子评估（仅记录不触发）", style = MaterialTheme.typography.bodyMedium)
+                    Text("L4 影子评估（严格只读，仅记录不执行）", style = MaterialTheme.typography.bodyMedium)
                     Switch(checked = l4ShadowEnabled, onCheckedChange = { checked ->
                         scope.launch {
                             runCatching {
@@ -230,6 +256,9 @@ private fun FieldOverview.Tensions(tensions: List<SummonJson>) {
                             }) { Text("不再盯") }
                         }
                         Text(summary, style = MaterialTheme.typography.bodyMedium)
+                        item["wait_reason"].string?.takeIf { it.isNotBlank() }?.let { waitReason ->
+                            Text("等待条件：$waitReason", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                        }
                         roomId?.let { rid -> store.room(rid) }?.let { targetRoom ->
                             TextButton(onClick = { onBack(); onOpenRoom(targetRoom.id) }) {
                                 Text("群：${targetRoom.name}")
@@ -253,8 +282,19 @@ private fun FieldOverview.Mandates(mandates: List<SummonJson>) {
             val version = item["version"].int
             val status = item["status"].string.orEmpty()
             val title = item["title"].string ?: id
-            val summary = item["goal_summary"].string ?: item["scope_summary"].string.orEmpty()
+            val summary = item["summary"].string ?: item["goal_summary"].string ?: item["scope_summary"].string.orEmpty()
             val runs = item["usage_ledger"]["total_runs"].int ?: 0
+            val minutes = item["usage_ledger"]["total_minutes"].double?.toInt() ?: 0
+            val durLimit = item["duration_limit_minutes"].int ?: 120
+            val maxCost = item["resources"]["max_cost_usd"].double ?: 0.0
+            val allowedList = item["allowed_actions"].array.orEmpty().mapNotNull { it.string }
+            val forbiddenList = item["forbidden_actions"].array.orEmpty().mapNotNull { it.string }
+            val deliveryTarget = item["delivery_target"].string.orEmpty()
+            val termsSummary = listOf(
+                if (allowedList.isNotEmpty()) "允许：${allowedList.joinToString("、")}" else "",
+                if (forbiddenList.isNotEmpty()) "禁止：${forbiddenList.joinToString("、")}" else "",
+                if (deliveryTarget.isNotBlank()) "交付至：$deliveryTarget" else "",
+            ).filter { it.isNotBlank() }.joinToString(" · ")
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = palette.surfaceElevated,
@@ -267,7 +307,12 @@ private fun FieldOverview.Mandates(mandates: List<SummonJson>) {
                         Text("${mandateStatusLabel(status)} · v${version ?: 1}", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
                     }
                     if (summary.isNotBlank()) Text(summary, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
-                    Text("已执行 $runs 次", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                    if (termsSummary.isNotBlank()) Text(termsSummary, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                    Text(
+                        "已执行 $runs 次 · $minutes 分钟 · 单次≤${durLimit}m · ${if (maxCost > 0.0) String.format("预算上限 $%.2f", maxCost) else "禁止额外付费"}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
+                    )
                     MandateActions(id, version, status)
                 }
             }
@@ -386,6 +431,124 @@ private fun FieldOverview.Ideas(ideas: List<SummonJson>) {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FieldOverview.Experiments(experiments: List<SummonJson>) {
+    if (experiments.isEmpty()) return
+    Text("L5 受托实验 · Experiments（${experiments.size}）", style = MaterialTheme.typography.titleMedium)
+    experiments.forEach { item ->
+        val title = item["title"].string ?: item["experiment_id"].string.orEmpty()
+        val status = item["status"].string.orEmpty()
+        val verdict = item["evaluation_verdict"].string.orEmpty()
+        val objective = item["objective"].string.orEmpty()
+        val observed = item["observed_result"].string.orEmpty()
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = palette.surfaceElevated,
+            border = BorderStroke(0.8.dp, palette.bubbleStroke),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                    Text(if (verdict.isNotBlank()) "$status · $verdict" else status, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                }
+                if (objective.isNotBlank()) Text(objective, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                if (observed.isNotBlank()) Text("实测：$observed", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FieldOverview.FollowUpActions(actions: List<SummonJson>) {
+    if (actions.isEmpty()) return
+    with(form) {
+        Text("可恢复后续动作（${actions.size}）", style = MaterialTheme.typography.titleMedium)
+        actions.forEach { item ->
+            val id = item["id"].string.orEmpty()
+            val kind = item["action_kind"].string ?: "action"
+            val status = item["status"].string.orEmpty()
+            val summary = item["summary"].string ?: item["target_id"].string.orEmpty()
+            val retryReason = item["retry_reason"].string.orEmpty()
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = palette.surfaceElevated,
+                border = BorderStroke(0.8.dp, palette.bubbleStroke),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("$kind · $status", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                        if (id.isNotBlank()) {
+                            TextButton(enabled = busyId != id, onClick = {
+                                busyId = id
+                                scope.launch {
+                                    runCatching { store.cancelFieldAction(id) }
+                                        .onFailure { error = it.localizedMessage }
+                                    busyId = null
+                                }
+                            }) { Text("取消") }
+                        }
+                    }
+                    if (summary.isNotBlank()) Text(summary, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                    if (retryReason.isNotBlank()) Text("说明：$retryReason", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FieldOverview.Subscriptions(subscriptions: List<SummonJson>) {
+    if (subscriptions.isEmpty()) return
+    Text("外部来源订阅（${subscriptions.size}）", style = MaterialTheme.typography.titleMedium)
+    subscriptions.forEach { item ->
+        val sourceId = item["source_id"].string.orEmpty()
+        val sourceType = item["source_type"].string.orEmpty()
+        val desc = item["description"].string.orEmpty()
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = palette.surfaceElevated,
+            border = BorderStroke(0.8.dp, palette.bubbleStroke),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(sourceId, style = MaterialTheme.typography.titleSmall)
+                    Text(if (item["enabled"].bool == false) "已停用" else sourceType, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                }
+                if (desc.isNotBlank()) Text(desc, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FieldOverview.RecentDecisions(decisions: List<SummonJson>) {
+    if (decisions.isEmpty()) return
+    Text("近期认知决策与校正（${minOf(decisions.size, 10)}）", style = MaterialTheme.typography.titleMedium)
+    decisions.take(10).forEach { item ->
+        val isShadow = item["shadow"].bool == true
+        val dType = item["decision_type"].string ?: "reflection"
+        val rationale = item["rationale"].string ?: item["abandon_reason"].string ?: item["ai_introduced_choice"].string.orEmpty()
+        val outcomes = item["outcomes"].array?.size ?: 0
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = palette.surfaceElevated,
+            border = BorderStroke(0.8.dp, palette.bubbleStroke),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("${if (isShadow) "影子" else "正式"} · $dType", style = MaterialTheme.typography.labelMedium)
+                    if (outcomes > 0) Text("已校正 $outcomes", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                }
+                if (rationale.isNotBlank()) Text(rationale, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
             }
         }
     }

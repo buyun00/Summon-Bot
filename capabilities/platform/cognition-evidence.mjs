@@ -6,6 +6,10 @@ export const mandateRecords = 'platform-mandates';
 export const deliveryResultRecords = 'delivery-results';
 export const subscriptionRecords = 'external-subscriptions';
 export const gateVerificationCacheRecords = 'gate-release-cache';
+export const followUpActionRecords = 'cognition-actions';
+export const cursorRecords = 'cognition-cursors';
+export const discoverySignalRecords = 'discovery-signals';
+export const experimentRecords = 'autonomous-experiments';
 
 export const CLAIM_TYPES = Object.freeze(['instruction', 'fact', 'preference', 'hypothesis', 'counterexample']);
 export const CLAIM_STATUSES = Object.freeze(['active', 'superseded', 'revoked', 'expired']);

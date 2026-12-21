@@ -308,12 +308,18 @@ export class Executions {
     const target = { kind: 'session', id: session.id };
     let facts;
     let proposalNotices = [];
+    let started = false;
     try {
-      let started = false;
       const beforeSubmit = () => {
         const notices = opening.assertCanStart(this, target, context);
         if (Array.isArray(notices) && notices.length) proposalNotices = notices;
         if (started) return;
+        if (session.experiment_id) {
+          const attached = this.platform.attentionScheduler?.attachPendingSession?.(session.experiment_id, session.id);
+          if (attached && attached.ok === false) {
+            reject('experiment_not_active', `自主实验 ${session.experiment_id} 已失效（${attached.reason || attached.status}），取消本次启动`, 409);
+          }
+        }
         this.bindSubmission(call.id, session, context);
         started = true;
       };
@@ -332,19 +338,34 @@ export class Executions {
       } else if (session.engine === 'exec' && (args.env !== undefined || args.api_grants !== undefined)) {
         execInput = opening.shellInput(args, execInput);
       }
-      if (session.experiment_id) {
-        this.platform.attentionScheduler?.registerExperimentSession?.(session.experiment_id, session.id);
-      }
       const options = { session, call: this.calls.get(call.id), input: execInput, beforeSubmit, signal: context.signal };
       const result = session.engine === 'pi' ? await this.platform.runtime.pi.start(options) : await this.platform.exec.open(options);
-      // #06: Only commit delivered_goal_revision AFTER the engine actually accepted & started cleanly!
+      // #06: Only commit delivered_goal_revision AND transition experiment prepared -> running AFTER engine accepted start!
       const acceptedStart = result && !['failed', 'not_submitted', 'unknown', 'stopped'].includes(result.status);
+      if (session.experiment_id) {
+        if (acceptedStart) {
+          this.platform.attentionScheduler?.markExperimentRunning?.(session.experiment_id, session.id);
+        } else if (result?.status === 'unknown') {
+          // Preserve reservation on unknown submission outcome — NEVER release prematurely!
+          this.platform.attentionScheduler?.markExperimentUnknown?.(session.experiment_id, session.id, result?.error || 'open_unknown');
+        } else {
+          this.platform.attentionScheduler?.releasePreparedExperiment?.(session.experiment_id, result?.error || result?.status || 'open_rejected');
+        }
+      }
       const enrichedResult = acceptedStart && preparedGoalRevision != null
         ? { ...result, delivered_goal_revision: preparedGoalRevision }
         : result;
       facts = this.applyResponse(session, call.id, enrichedResult);
     } catch (error) {
       this.platform.cognitionResolver?.revokeSessionQueryTokens?.(session.id);
+      if (session.experiment_id) {
+        const definiteBeforeSubmit = !started || error?.beforeSubmit === true || error?.definiteFailure === true;
+        if (definiteBeforeSubmit) {
+          this.platform.attentionScheduler?.releasePreparedExperiment?.(session.experiment_id, error?.message || 'open_failed');
+        } else {
+          this.platform.attentionScheduler?.markExperimentUnknown?.(session.experiment_id, session.id, error?.message || 'open_uncertain');
+        }
+      }
       this.failedSubmission(session, call.id, error);
       throw error;
     }

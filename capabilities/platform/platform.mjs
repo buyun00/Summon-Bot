@@ -24,7 +24,7 @@ export class SummonPlatform {
     Object.assign(this, { store, dataRoot, releaseRoot, models, attachments, emit, redact });
     indexActiveSessions(store.db);
     this.draining = false;
-    this.resources = new HostResources();
+    this.resources = new HostResources({ store });
     this.manager = new BotManager({ store, dataRoot, releaseRoot, models, canUseModel: (actor, id) => this.canUseModel(actor, id) });
     this.engines = new EngineManager({ store, dataRoot, releaseRoot });
     this.capabilities = new CapabilityManager({ dataRoot, releaseRoot });
@@ -289,10 +289,13 @@ export class SummonPlatform {
   }
 
   manageField(args, context) {
-    const { store, nerves, field, cognitionStore, manager, tasks, deliveries, room, runtime, executions } = this;
+    const { store, nerves, field, cognitionStore, manager, tasks, deliveries, room, runtime, executions, attentionSurface, attentionScheduler } = this;
     return fieldActions.manageField({
       store, nerves, field, cognitionStore, manager, tasks, deliveries, room, runtime, executions,
+      attentionSurface, attentionScheduler,
       roomMembers: id => this.roomMembers(id),
+      roomWorkspaces: id => this.roomWorkspaces(id),
+      surfaceToSummon: input => this.surfaceToSummon(input),
     }, args, context);
   }
 
@@ -313,9 +316,9 @@ export class SummonPlatform {
   }
 
   prepareSession(args, context, call, options) {
-    const { store, room, emit, calls, draining, deliveries, tasks, roomWork, models, cognitionStore } = this;
+    const { store, room, emit, calls, draining, deliveries, tasks, roomWork, models, cognitionStore, resources, attentionScheduler } = this;
     return prepareSession({
-      store, room, emit, calls, draining, deliveries, tasks, roomWork, models, cognitionStore,
+      store, room, emit, calls, draining, deliveries, tasks, roomWork, models, cognitionStore, resources, attentionScheduler,
       getBot: id => this.getBot(id),
       canUseModel: (actor, id) => this.canUseModel(actor, id),
       canReadReference: (ref, ctx) => this.canReadReference(ref, ctx),
@@ -475,7 +478,11 @@ export class SummonPlatform {
 
   recoverCalls() {
     return recoverCalls({
-      store: this.store, calls: this.calls, manager: this.manager, deliveries: this.deliveries, getExec: () => this.exec,
+      store: this.store, calls: this.calls, manager: this.manager, deliveries: this.deliveries,
+      cognitionStore: this.cognitionStore, resources: this.resources, attentionScheduler: this.attentionScheduler,
+      activeSessionRecords: () => this.activeSessionRecords(),
+      isRoomArchived: id => this.isRoomArchived(id),
+      getExec: () => this.exec,
     });
   }
 }

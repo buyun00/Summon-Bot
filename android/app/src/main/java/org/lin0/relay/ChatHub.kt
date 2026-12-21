@@ -169,6 +169,10 @@ private fun HubCardHeading(
             Surface(shape = CircleShape, color = Color(0xFFB67D2E).copy(alpha = 0.14f)) {
                 Text("提醒", style = MaterialTheme.typography.labelSmall, color = Color(0xFFB67D2E), modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
             }
+        } else if (kind == "mandate") {
+            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)) {
+                Text("委托草案", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+            }
         } else if (isUrgent) {
             Surface(shape = CircleShape, color = Color(0xFFD96B38).copy(alpha = 0.15f)) {
                 Text(card["badge"].string ?: "告警", style = MaterialTheme.typography.labelSmall, color = Color(0xFFD96B38), modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
@@ -215,7 +219,7 @@ private fun HubCardBody(
         border = BorderStroke(0.7.dp, if (isUrgent) Color(0xFFD96B38).copy(alpha = 0.42f) else palette.bubbleStroke),
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (kind == "relay") {
+            if (kind == "relay" || kind == "mandate") {
                 card["title"].string?.takeIf { it.isNotBlank() && it != sourceLabel }?.let {
                     Text(it, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
                 }
@@ -260,6 +264,20 @@ private fun HubCardBody(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                         OutlinedButton(enabled = !busy, onClick = { runAction("snooze_reminder") }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) { Text("1 小时后") }
                         Button(enabled = !busy, onClick = { runAction("ack") }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp)) { Text("知道了") }
+                    }
+                } else {
+                    card["status_label"].string?.takeIf { it.isNotBlank() }?.let { label ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            Text(label, style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
+                        }
+                    }
+                }
+            } else if (kind == "mandate") {
+                if (!isActed) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                        TextButton(enabled = !busy, onClick = { runAction("revoke_mandate") }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) { Text("撤销") }
+                        OutlinedButton(enabled = !busy, onClick = { runAction("pause_mandate") }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) { Text("暂停") }
+                        Button(enabled = !busy, onClick = { runAction("confirm_mandate") }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp)) { Text("确认授权") }
                     }
                 } else {
                     card["status_label"].string?.takeIf { it.isNotBlank() }?.let { label ->

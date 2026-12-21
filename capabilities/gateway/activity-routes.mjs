@@ -127,9 +127,11 @@ async function stopAll(platform, room) {
     if (roomItem.archived_at) continue;
     try {
       await platform.stopRoom(roomItem.id, user, { pauseWakeups: false });
+      try { platform.cognitionStore?.cancelFollowUpActionsFor?.({ room_id: roomItem.id, reason: 'stop_all' }); } catch {}
       stoppedRoomIds.push(roomItem.id);
     } catch {}
   }
+  try { platform.runtime?.reflection?.abortAutonomous?.({ reason: 'stop_all' }); } catch {}
   return { stopped: true, room_ids: stoppedRoomIds };
 }
 
@@ -140,12 +142,17 @@ export function routeRuntime({ method, path, userContext }, { platform, room }) 
 
 function cognitionOverview(platform, params) {
   const roomFilter = params.get('room') || null;
+  const settings = platform.nerves?.readProactiveSettings?.() || {};
   return {
     claims: platform.cognitionStore.listClaims({ room_id: roomFilter }).slice(0, 80),
     work_cases: platform.cognitionStore.listWorkCases({ room_id: roomFilter, limit: 40 }),
     open_questions: platform.cognitionStore.listOpenQuestions({ room_id: roomFilter }).slice(0, 40),
     decisions: platform.cognitionStore.listDecisions({ room_id: roomFilter, limit: 40 }),
     mandates: platform.cognitionStore.listMandates({ room_id: roomFilter }),
+    follow_up_actions: platform.cognitionStore.listFollowUpActions?.({ room_id: roomFilter }).slice(0, 40) || [],
+    subscriptions: platform.cognitionStore.listSubscriptions?.({ room_id: roomFilter }) || [],
+    experiments: platform.attentionScheduler?.listExperiments?.({ roomId: roomFilter }).slice(0, 30) || [],
+    budget_ledger: platform.resources?.autonomousBudgetSnapshot?.({ settings }) || null,
     undisplayed_results: platform.cognitionStore.listUndisplayedResults({ user_id: user.id, room_id: roomFilter }),
   };
 }
@@ -153,21 +160,58 @@ function cognitionOverview(platform, params) {
 function fieldOverview(platform, params) {
   const roomFilter = params.get('room') || null;
   const includeClosed = params.get('include_closed') === '1';
+  const tensions = (platform.field.listTensions({ actor: user, platform, room_id: roomFilter, includeClosed }) || []).filter(t => !isSurfaceLifecycleTension(t));
   const mandates = platform.cognitionStore.listMandates({ room_id: roomFilter });
   const decisions = platform.cognitionStore.listDecisions({ room_id: roomFilter, limit: 100 });
+  const followUpActions = platform.cognitionStore.listFollowUpActions?.({
+    room_id: roomFilter,
+    status: ['pending', 'claimed', 'running', 'waiting_receipt', 'failed_retryable'],
+  }) || [];
+  const subscriptions = platform.cognitionStore.listSubscriptions?.({ room_id: roomFilter }) || [];
+  const allExperiments = platform.attentionScheduler?.listExperiments?.({ roomId: roomFilter }) || [];
+  const experiments = allExperiments.slice(0, 20);
+  const proactiveSettings = platform.nerves.readProactiveSettings();
+  const externalEventTensions = tensions.filter(t =>
+    t.domain === 'external.watch' || Boolean(t.meta?.webhook_id) || Boolean(t.meta?.subscription_source_id),
+  ).length;
+  const followupTensions = tensions.filter(t =>
+    Boolean(t.task_id) || (t.domain === 'room.work' && !t.meta?.autonomous_discovery_handoff),
+  ).length;
+  const discoveryBatches = decisions.filter(d => !d.shadow && d.decision_type === 'discovery').length;
+  const autonomousDiscoveries = decisions.filter(d =>
+    !d.shadow
+    && d.decision_type === 'discovery'
+    && Array.isArray(d.chosen_actions)
+    && d.chosen_actions.some(a => a?.kind && !['silent', 'abandon'].includes(a.kind)),
+  ).length;
+  const calibratedDecisions = decisions.filter(d => Array.isArray(d.outcomes) && d.outcomes.length > 0).length;
+
   return {
-    tensions: (platform.field.listTensions({ actor: user, platform, room_id: roomFilter, includeClosed }) || []).filter(t => !isSurfaceLifecycleTension(t)),
+    tensions,
     ideas: platform.field.listIdeas({ room_id: roomFilter, includeClosed }),
     mandates,
+    follow_up_actions: followUpActions.slice(0, 40),
+    subscriptions,
+    active_experiments: experiments,
+    recent_decisions: decisions.slice(0, 25),
+    budget_ledger: platform.resources?.autonomousBudgetSnapshot?.({ settings: proactiveSettings }) || null,
     cognition_summary: {
       work_cases: platform.cognitionStore.listWorkCases({ room_id: roomFilter, limit: 200 }).length,
       open_questions: platform.cognitionStore.listOpenQuestions({ room_id: roomFilter }).length,
+      external_event_tensions: externalEventTensions,
+      followup_tensions: followupTensions,
+      autonomous_discoveries: autonomousDiscoveries,
+      discovery_batches: discoveryBatches,
       shadow_decisions: decisions.filter(d => d.shadow === true).length,
+      calibrated_decisions: calibratedDecisions,
+      pending_actions: followUpActions.length,
+      active_experiments: allExperiments.filter(e => ['prepared', 'running', 'preempting', 'unknown_start'].includes(e.status)).length,
+      subscriptions: subscriptions.filter(s => s.enabled !== false).length,
       active_mandates: mandates.filter(m => m.status === 'active').length,
     },
     recent_pulse: platform.field.readRecentPulse(),
     wake_stats: platform.deliveries.autonomousWakeStats(),
-    proactive_settings: platform.nerves.readProactiveSettings(),
+    proactive_settings: proactiveSettings,
     active_devices: platform.nerves.activeDeviceSummary(),
   };
 }
@@ -247,7 +291,38 @@ export function routeActivity({ method, path, params, args, clientId }, { platfo
   if (path === '/api/field/overview' && method === 'GET') return fieldOverview(platform, params);
   if ((match = path.match(/^\/api\/field\/tensions\/([^/]+)\/dismiss$/)) && method === 'POST') {
     const id = decodeURIComponent(match[1]);
-    return platform.field.dismissTension(id, args.revision, user, args.reason || '用户已取消关注');
+    return (async () => {
+      const res = platform.field.dismissTension(id, args.revision, user, args.reason || '用户已取消关注');
+      try {
+        const cancelledActions = platform.cognitionStore?.cancelFollowUpActionsFor?.({ target_id: id, reason: 'tension_dismissed_by_user' }) || [];
+        for (const act of cancelledActions) {
+          if (!act?.id) continue;
+          try { platform.runtime?.reflection?.abortAction?.(act.id, 'tension_dismissed_by_user'); } catch {}
+          try { await platform.attentionScheduler?.cancelExperimentsForAction?.(act.id, { reason: 'tension_dismissed_by_user' }); } catch {}
+        }
+      } catch {}
+      return res;
+    })();
+  }
+  if ((match = path.match(/^\/api\/field\/actions\/([^/]+)\/cancel$/)) && method === 'POST') {
+    const id = decodeURIComponent(match[1]);
+    const cancelReason = args.reason || 'cancelled_by_user';
+    return (async () => {
+      try { platform.runtime?.reflection?.abortAction?.(id, cancelReason); } catch {}
+      const updated = platform.cognitionStore?.updateFollowUpAction?.(id, {
+        status: 'cancelled',
+        retry_reason: cancelReason,
+      });
+      let stoppedExperiments = [];
+      try {
+        const stopRes = await platform.attentionScheduler?.cancelExperimentsForAction?.(id, { reason: cancelReason });
+        stoppedExperiments = stopRes?.stopped_experiments || [];
+      } catch {}
+      return {
+        ...(updated || { id, status: 'cancelled' }),
+        ...(stoppedExperiments.length ? { stopped_experiments: stoppedExperiments } : {}),
+      };
+    })();
   }
   if ((match = path.match(/^\/api\/field\/ideas\/([^/]+)\/action$/)) && method === 'POST') {
     return runIdeaAction({ platform, room, mutation, clientId }, decodeURIComponent(match[1]), args);

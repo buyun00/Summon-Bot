@@ -3,8 +3,8 @@ import { reject } from './contract.mjs';
 import { claimRecords, openQuestionRecords, decisionRecords, INDEPENDENT_EVIDENCE_KINDS, redactText, cleanShort, normalizeIndependentEvidence, mergeEvidenceLists } from './cognition-evidence.mjs';
 
 export function upsertOpenQuestion(cognition, input = {}) {
-  const decisionImpact = cleanShort(input.decision_impact || '', 260);
-  const unresolvedReason = cleanShort(input.unresolved_reason || '', 300);
+  const decisionImpact = cleanShort(input.decision_impact || '');
+  const unresolvedReason = cleanShort(input.unresolved_reason || '');
   if (!decisionImpact) reject('invalid_question', 'decision_impact is required');
   const nowIso = new Date().toISOString();
   const saved = cognition.store.transaction(() => {
@@ -17,9 +17,24 @@ export function upsertOpenQuestion(cognition, input = {}) {
     const relatedCases = [...new Set([...(existing?.related_case_ids || []), ...(input.related_case_ids || [])])];
     const counterexamples = [...new Set([...(existing?.counterexample_ids || []), ...(input.counterexample_ids || [])])];
     const tags = [...new Set([...(existing?.capability_tags || []), ...(input.capability_tags || [])])];
-    const evidenceVersion = input.bump_evidence === true
+    const incomingEvidence = normalizeIndependentEvidence(input.evidence_refs || [], nowIso);
+    const mergedEvidence = mergeEvidenceLists(existing?.evidence_refs || [], incomingEvidence);
+    const evidenceVersion = (input.bump_evidence === true || mergedEvidence.addedIndependent > 0)
       ? ((existing?.evidence_version || 1) + 1)
       : (input.evidence_version ?? existing?.evidence_version ?? 1);
+    const prevSignals = Array.isArray(existing?.pending_reactivation_signals) ? existing.pending_reactivation_signals : [];
+    const nextSignals = Array.isArray(input.pending_reactivation_signals)
+      ? input.pending_reactivation_signals
+      : (input.add_reactivation_signal
+        ? (() => {
+            const sig = input.add_reactivation_signal;
+            const sigKey = `${sig.source_kind || ''}:${sig.source_id || ''}:${sig.version || ''}`;
+            if (prevSignals.some(p => `${p.source_kind || ''}:${p.source_id || ''}:${p.version || ''}` === sigKey)) {
+              return prevSignals;
+            }
+            return [...prevSignals, sig];
+          })()
+        : prevSignals);
     const rec = cognition.store.save(openQuestionRecords, {
       id: existing?.id || `oq_${randomUUID().slice(0, 12)}`,
       decision_impact: decisionImpact,
@@ -27,12 +42,17 @@ export function upsertOpenQuestion(cognition, input = {}) {
       related_case_ids: relatedCases,
       counterexample_ids: counterexamples,
       capability_tags: tags,
+      evidence_refs: mergedEvidence.merged,
       evidence_version: evidenceVersion,
       evidence_version_processed: input.evidence_version_processed ?? existing?.evidence_version_processed ?? 0,
+      wait_reason: input.wait_reason !== undefined ? (input.wait_reason ? cleanShort(input.wait_reason) : null) : (existing?.wait_reason ?? null),
       restart_conditions: Array.isArray(input.restart_conditions) ? input.restart_conditions : (existing?.restart_conditions || []),
+      reactivation_sources: Array.isArray(input.reactivation_sources) ? input.reactivation_sources : (existing?.reactivation_sources || []),
+      pending_reactivation_signals: nextSignals,
       abandon_conditions: Array.isArray(input.abandon_conditions) ? input.abandon_conditions : (existing?.abandon_conditions || []),
       linked_idea_id: input.linked_idea_id ?? existing?.linked_idea_id ?? null,
       linked_tension_id: input.linked_tension_id ?? existing?.linked_tension_id ?? null,
+      last_decision_id: input.last_decision_id ?? existing?.last_decision_id ?? null,
       room_id: input.room_id ?? existing?.room_id ?? null,
       visibility: input.visibility || existing?.visibility || 'domain_private',
       explicit_correction: Boolean(input.explicit_correction || existing?.explicit_correction),
@@ -81,9 +101,9 @@ export function listOpenQuestions(cognition, { status = null, room_id = null } =
 export function recordDecision(cognition, input = {}) {
   const nowIso = new Date().toISOString();
   const prediction = input.prediction && typeof input.prediction === 'object' ? {
-    applicable_when: cleanShort(input.prediction.applicable_when || '', 260),
-    expected_observable: cleanShort(input.prediction.expected_observable || '', 300),
-    falsifier: cleanShort(input.prediction.falsifier || '', 260),
+    applicable_when: cleanShort(input.prediction.applicable_when || ''),
+    expected_observable: cleanShort(input.prediction.expected_observable || ''),
+    falsifier: cleanShort(input.prediction.falsifier || ''),
     review_at: input.prediction.review_at || null,
     confidence: Number.isFinite(Number(input.prediction.confidence))
       ? Math.max(0.05, Math.min(0.99, Number(input.prediction.confidence)))
@@ -93,24 +113,34 @@ export function recordDecision(cognition, input = {}) {
 
   const rec = cognition.store.save(decisionRecords, {
     id: input.id || `dec_${randomUUID().slice(0, 12)}`,
-    decision_type: input.decision_type || 'action', // cognition | action | interaction | l4_shadow
+    decision_type: input.decision_type || 'action', // cognition | discovery | investigation | action | interaction | l4_shadow
     shadow: Boolean(input.shadow || input.decision_type === 'l4_shadow'),
     actor: input.actor || { kind: 'platform', id: 'platform' },
     room_id: input.room_id || null,
     goal_id: input.goal_id || null,
     goal_revision: input.goal_revision ?? null,
     mandate_id: input.mandate_id || null,
+    mandate_version: Number.isSafeInteger(Number(input.mandate_version)) ? Number(input.mandate_version) : null,
     question_id: input.question_id || null,
     tension_id: input.tension_id || null,
+    parent_decision_id: input.parent_decision_id || null,
+    batch_id: input.batch_id || null,
     evidence_version: Number.isSafeInteger(Number(input.evidence_version)) ? Number(input.evidence_version) : null,
+    target_version: Number.isSafeInteger(Number(input.target_version)) ? Number(input.target_version) : null,
     allowed_options: Array.isArray(input.allowed_options) ? input.allowed_options : [],
-    chosen_option: cleanShort(input.chosen_option || 'wait', 120),
-    stop_reason: input.stop_reason ? cleanShort(input.stop_reason, 220) : null,
-    rationale: redactText(input.rationale || '', 800),
+    chosen_option: cleanShort(input.chosen_option || 'wait'),
+    chosen_actions: Array.isArray(input.chosen_actions) ? input.chosen_actions : [],
+    action_ids: Array.isArray(input.action_ids) ? input.action_ids : [],
+    required_authority: input.required_authority ? cleanShort(String(input.required_authority)) : null,
+    expected_gain: input.expected_gain ? redactText(String(input.expected_gain)) : null,
+    abandon_reason: input.abandon_reason ? redactText(String(input.abandon_reason)) : null,
+    stop_reason: input.stop_reason ? cleanShort(input.stop_reason) : null,
+    rationale: redactText(input.rationale || ''),
     evidence_refs: normalizeIndependentEvidence(input.evidence_refs || [], nowIso),
     budget_reserved: input.budget_reserved || null,
     actual_cost: input.actual_cost || null,
     prediction, // Immutable after creation!
+    behavioral_facts: [], // Pure behavioral observations (e.g. adopt/snooze/dismiss clicks), separated from calibrated outcomes
     outcomes: [],
     calibrated_confidence: prediction?.confidence ?? null,
     outcome_ref: input.outcome_ref || null,
@@ -119,6 +149,51 @@ export function recordDecision(cognition, input = {}) {
   });
   cognition.emit('cognition', { action: 'decision_recorded', id: rec.id, decision_type: rec.decision_type });
   return rec;
+}
+
+/**
+ * Append an objective user/system behavioral fact (e.g. idea adopted/snoozed/dismissed, delivery shown)
+ * WITHOUT prematurely mutating prediction calibration or conflating silence/dismissal with failure.
+ */
+export function recordDecisionBehavioralFact(cognition, decisionId, {
+  fact_kind = 'user_action',
+  aspect = 'general',
+  actor_kind = 'user',
+  actor_id = 'user',
+  source_kind = 'user_action',
+  source_id = null,
+  summary = '',
+  reason = null,
+  observed_at = new Date().toISOString(),
+} = {}) {
+  if (!decisionId) return null;
+  const nowIso = new Date().toISOString();
+  return cognition.store.transaction(() => {
+    const current = cognition.store.get(decisionRecords, decisionId);
+    if (!current) return null;
+    const facts = Array.isArray(current.behavioral_facts) ? [...current.behavioral_facts] : [];
+    if (source_id && facts.some(f => f.fact_kind === fact_kind && f.source_id === source_id)) {
+      return current;
+    }
+    facts.push({
+      id: `bf_${randomUUID().slice(0, 8)}`,
+      fact_kind: cleanShort(String(fact_kind || 'user_action')),
+      aspect: cleanShort(String(aspect || 'general')),
+      actor_kind: cleanShort(String(actor_kind || 'user')),
+      actor_id: actor_id ? cleanShort(String(actor_id)) : null,
+      source_kind: cleanShort(String(source_kind || 'user_action')),
+      source_id: source_id || null,
+      summary: redactText(String(summary || '')),
+      ...(reason ? { reason: redactText(String(reason)) } : {}),
+      observed_at,
+      recorded_at: nowIso,
+    });
+    return cognition.store.save(decisionRecords, {
+      id: current.id,
+      behavioral_facts: facts,
+      updated_at: nowIso,
+    });
+  });
 }
 
 /**
@@ -217,7 +292,7 @@ export function hasCompletedShadow(cognition, problemId, evidenceVersion = 1) {
   const ev = Number.isSafeInteger(Number(evidenceVersion)) ? Number(evidenceVersion) : 1;
   return cognition.store.list(decisionRecords).some(d =>
     (d.shadow === true || d.decision_type === 'l4_shadow')
-    && (d.question_id === problemId || d.tension_id === problemId)
+    && (d.question_id === problemId || d.tension_id === problemId || d.batch_id === problemId)
     && (d.evidence_version ?? 1) >= ev
     && d.stop_reason !== 'reflection_model_unavailable'
   );

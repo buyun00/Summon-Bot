@@ -42,6 +42,8 @@ function sessionWorkspaceInfo(session) {
 }
 
 function collectExtraWorkspaceDirs(session, cwd) {
+  // Isolated autonomous experiments NEVER receive prod/room extra writable roots!
+  if (session?.experiment_isolated === true || session?.experiment_id) return [];
   const norm = p => {
     if (typeof p !== 'string' || !p.trim()) return '';
     const abs = resolve(p.trim());
@@ -51,7 +53,7 @@ function collectExtraWorkspaceDirs(session, cwd) {
   const seen = new Set(cwdKey ? [cwdKey] : []);
   const dirs = [];
   for (const item of (Array.isArray(session?.mounted_workspaces) ? session.mounted_workspaces : [])) {
-    if (!item?.path || !existsSync(item.path)) continue;
+    if (!item?.path || item.write === false || !existsSync(item.path)) continue;
     const abs = resolve(item.path);
     const key = norm(abs);
     if (!key || seen.has(key)) continue;

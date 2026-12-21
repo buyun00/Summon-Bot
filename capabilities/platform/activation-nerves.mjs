@@ -22,6 +22,7 @@ const PROMOTE_SILENCE_BUFFER_MS = 3 * 60_000;
 
 const DEFAULT_PROACTIVE_SETTINGS = Object.freeze({
   implicit_proactive_enabled: true,
+  discovery_enabled: true,
   l4_shadow_enabled: false,
   quiet_hours: {
     enabled: false,
@@ -29,8 +30,13 @@ const DEFAULT_PROACTIVE_SETTINGS = Object.freeze({
     end: '08:00',
     timezone: 'Asia/Shanghai',
   },
-  hourly_glance_limit: 20,
-  hourly_private_main_limit: 6,
+  // Legacy preset values are only treated as display hints unless explicitly configured by the user.
+  hourly_glance_limit: null,
+  hourly_private_main_limit: null,
+  daily_autonomous_call_limit: null,
+  daily_autonomous_token_limit: null,
+  daily_autonomous_cost_usd: null,
+  max_concurrent_autonomous: null,
 });
 
 function normalizeKey(value) {
@@ -131,8 +137,43 @@ export class ActivationNerves {
   readProactiveSettings() {
     const saved = this.platform.store.get('platform-settings', SETTINGS_KEY) || {};
     const qh = saved.quiet_hours && typeof saved.quiet_hours === 'object' ? saved.quiet_hours : {};
+    const savedLimits = saved.user_configured_limits && typeof saved.user_configured_limits === 'object'
+      ? saved.user_configured_limits
+      : {};
+    // Preserve explicit user-saved limits (including pre-migration non-default hourly limits) without reviving rigid platform defaults
+    const userGlance = Number.isSafeInteger(savedLimits.hourly_glance_limit) && savedLimits.hourly_glance_limit >= 1
+      ? savedLimits.hourly_glance_limit
+      : (Number.isSafeInteger(saved.hourly_glance_limit) && saved.hourly_glance_limit >= 1 && saved.hourly_glance_limit !== 20
+        ? saved.hourly_glance_limit
+        : null);
+    const userPrivateMain = Number.isSafeInteger(savedLimits.hourly_private_main_limit) && savedLimits.hourly_private_main_limit >= 1
+      ? savedLimits.hourly_private_main_limit
+      : (Number.isSafeInteger(saved.hourly_private_main_limit) && saved.hourly_private_main_limit >= 1 && saved.hourly_private_main_limit !== 6
+        ? saved.hourly_private_main_limit
+        : null);
+    const userDailyCalls = Number.isSafeInteger(savedLimits.daily_autonomous_call_limit) && savedLimits.daily_autonomous_call_limit >= 1
+      ? savedLimits.daily_autonomous_call_limit
+      : null;
+    const userDailyTokens = Number.isSafeInteger(savedLimits.daily_autonomous_token_limit) && savedLimits.daily_autonomous_token_limit >= 1000
+      ? savedLimits.daily_autonomous_token_limit
+      : null;
+    const userDailyCostUsd = Number.isFinite(Number(savedLimits.daily_autonomous_cost_usd)) && Number(savedLimits.daily_autonomous_cost_usd) >= 0
+      ? Number(savedLimits.daily_autonomous_cost_usd)
+      : null;
+    const userMaxConc = Number.isSafeInteger(savedLimits.max_concurrent_autonomous) && savedLimits.max_concurrent_autonomous >= 1
+      ? savedLimits.max_concurrent_autonomous
+      : null;
+    const userConfiguredLimits = {
+      ...(userGlance != null ? { hourly_glance_limit: userGlance } : {}),
+      ...(userPrivateMain != null ? { hourly_private_main_limit: userPrivateMain } : {}),
+      ...(userDailyCalls != null ? { daily_autonomous_call_limit: userDailyCalls } : {}),
+      ...(userDailyTokens != null ? { daily_autonomous_token_limit: userDailyTokens } : {}),
+      ...(userDailyCostUsd != null ? { daily_autonomous_cost_usd: userDailyCostUsd } : {}),
+      ...(userMaxConc != null ? { max_concurrent_autonomous: userMaxConc } : {}),
+    };
     return {
       implicit_proactive_enabled: saved.implicit_proactive_enabled !== false,
+      discovery_enabled: saved.discovery_enabled !== false,
       l4_shadow_enabled: saved.l4_shadow_enabled === true,
       quiet_hours: {
         enabled: qh.enabled === true,
@@ -140,10 +181,13 @@ export class ActivationNerves {
         end: parseClockMinutes(qh.end) != null ? String(qh.end).trim() : DEFAULT_PROACTIVE_SETTINGS.quiet_hours.end,
         timezone: typeof qh.timezone === 'string' && qh.timezone.trim() ? qh.timezone.trim() : DEFAULT_PROACTIVE_SETTINGS.quiet_hours.timezone,
       },
-      hourly_glance_limit: Number.isSafeInteger(saved.hourly_glance_limit) && saved.hourly_glance_limit >= 1
-        ? saved.hourly_glance_limit : DEFAULT_PROACTIVE_SETTINGS.hourly_glance_limit,
-      hourly_private_main_limit: Number.isSafeInteger(saved.hourly_private_main_limit) && saved.hourly_private_main_limit >= 1
-        ? saved.hourly_private_main_limit : DEFAULT_PROACTIVE_SETTINGS.hourly_private_main_limit,
+      hourly_glance_limit: userGlance,
+      hourly_private_main_limit: userPrivateMain,
+      daily_autonomous_call_limit: userDailyCalls,
+      daily_autonomous_token_limit: userDailyTokens,
+      daily_autonomous_cost_usd: userDailyCostUsd,
+      max_concurrent_autonomous: userMaxConc,
+      user_configured_limits: userConfiguredLimits,
       updated_at: saved.updated_at || null,
     };
   }
@@ -168,23 +212,47 @@ export class ActivationNerves {
         nextQh.timezone = input.quiet_hours.timezone.trim().slice(0, 64);
       }
     }
-    const clampLimit = (val, fallback, max) => {
+    const parseOptionalInt = (val, fallback, min, max, label) => {
       if (val === undefined) return fallback;
+      if (val === null || val === '') return null;
       const n = Math.round(Number(val));
-      if (!Number.isFinite(n) || n < 1 || n > max) reject('invalid_arguments', `频控上限必须在 1 至 ${max} 之间`);
+      if (!Number.isFinite(n) || n < min || n > max) reject('invalid_arguments', `${label}必须在 ${min} 至 ${max} 之间`);
       return n;
     };
+    const parseOptionalCost = (val, fallback) => {
+      if (val === undefined) return fallback;
+      if (val === null || val === '') return null;
+      const n = Number(val);
+      if (!Number.isFinite(n) || n < 0 || n > 10000) reject('invalid_arguments', '每日自主费用上限必须在 0 至 10000 USD 之间');
+      return Number(n.toFixed(4));
+    };
+    const nextLimits = { ...(current.user_configured_limits || {}) };
+    const assignLimit = (key, val) => {
+      if (val === null) delete nextLimits[key];
+      else if (val !== undefined) nextLimits[key] = val;
+    };
+    assignLimit('hourly_glance_limit', parseOptionalInt(input.hourly_glance_limit, current.hourly_glance_limit, 1, 200, '每小时轻判上限'));
+    assignLimit('hourly_private_main_limit', parseOptionalInt(input.hourly_private_main_limit, current.hourly_private_main_limit, 1, 60, '每小时后台主运行上限'));
+    assignLimit('daily_autonomous_call_limit', parseOptionalInt(input.daily_autonomous_call_limit, current.daily_autonomous_call_limit, 1, 500, '每日自主调用上限'));
+    assignLimit('daily_autonomous_token_limit', parseOptionalInt(input.daily_autonomous_token_limit, current.daily_autonomous_token_limit, 1000, 50_000_000, '每日自主 Token 上限'));
+    assignLimit('daily_autonomous_cost_usd', parseOptionalCost(input.daily_autonomous_cost_usd, current.daily_autonomous_cost_usd));
+    assignLimit('max_concurrent_autonomous', parseOptionalInt(input.max_concurrent_autonomous, current.max_concurrent_autonomous, 1, 12, '最大并发自主任务数'));
+
     const saved = this.platform.store.save('platform-settings', {
       id: SETTINGS_KEY,
       implicit_proactive_enabled: input.implicit_proactive_enabled !== undefined
         ? Boolean(input.implicit_proactive_enabled)
         : current.implicit_proactive_enabled,
+      discovery_enabled: input.discovery_enabled !== undefined
+        ? Boolean(input.discovery_enabled)
+        : current.discovery_enabled,
       l4_shadow_enabled: input.l4_shadow_enabled !== undefined
         ? Boolean(input.l4_shadow_enabled)
         : current.l4_shadow_enabled,
       quiet_hours: nextQh,
-      hourly_glance_limit: clampLimit(input.hourly_glance_limit, current.hourly_glance_limit, 200),
-      hourly_private_main_limit: clampLimit(input.hourly_private_main_limit, current.hourly_private_main_limit, 60),
+      hourly_glance_limit: nextLimits.hourly_glance_limit ?? null,
+      hourly_private_main_limit: nextLimits.hourly_private_main_limit ?? null,
+      user_configured_limits: nextLimits,
       updated_at: new Date().toISOString(),
     });
     this.platform.emit('field', { action: 'proactive_settings' });
@@ -340,6 +408,16 @@ export class ActivationNerves {
         fingerprint: nextFp,
         triggerType: 'env_declaration_change',
       });
+      const sig = {
+        signal_type: 'env_declaration_change',
+        source_id: `fs:${watchKey}`,
+        source_type: 'capability',
+        version: nextFp || String(Date.now()),
+        summary: `本机能力声明目录变动（${watchKey}${rel ? ` / ${rel}` : ''}）`,
+        capability_tags: ['capability', watchKey],
+      };
+      this.platform.cognitionStore?.noteDiscoverySignal?.(sig);
+      this.platform.attentionScheduler?.propagateSignalToDormantItems?.(sig);
     } catch {}
   }
 
@@ -398,6 +476,20 @@ export class ActivationNerves {
       fingerprint: `${engineId}:${reason}`,
       triggerType: 'engine_changed',
     });
+    try {
+      this.platform.attentionScheduler?.pollDueSubscriptions?.(Date.now(), { forceSourceTypes: ['account_availability'] });
+      const sig = {
+        signal_type: 'engine_changed',
+        source_id: `engine:${engineId}`,
+        source_type: 'account_availability',
+        item_id: engineId,
+        version: `${engineId}:${reason}:${Date.now()}`,
+        summary: `工作引擎 ${engineId} 发生配置变动（${reason}）`,
+        capability_tags: ['account_availability', 'engines', engineId],
+      };
+      this.platform.cognitionStore?.noteDiscoverySignal?.(sig);
+      this.platform.attentionScheduler?.propagateSignalToDormantItems?.(sig);
+    } catch {}
     return tension;
   }
 
@@ -406,6 +498,20 @@ export class ActivationNerves {
     this.suppressSelfWrite(`connection:${connectionId}`, 15_000);
     try { this.platform.capabilityProfile?.invalidateConnection?.(connectionId, { write: true }); } catch {}
     try { this.platform.rebuildKnowledgeIndex?.(); } catch {}
+    try {
+      this.platform.attentionScheduler?.pollDueSubscriptions?.(Date.now(), { forceSourceTypes: ['model_catalog'] });
+      const sig = {
+        signal_type: 'connection_changed',
+        source_id: `connection:${connectionId}`,
+        source_type: 'model_catalog',
+        item_id: connectionId,
+        version: `${connectionId}:${reason}:${Date.now()}`,
+        summary: `模型连接 ${connectionId} 配置变动（${reason}）`,
+        capability_tags: ['model_catalog', 'models', connectionId],
+      };
+      this.platform.cognitionStore?.noteDiscoverySignal?.(sig);
+      this.platform.attentionScheduler?.propagateSignalToDormantItems?.(sig);
+    } catch {}
     return { connection_id: connectionId, reason };
   }
 
@@ -607,6 +713,19 @@ export class ActivationNerves {
       expires_in_hours: 24,
       meta: { webhook_id: webhook.id, webhook_name: webhook.name },
     }, { kind: 'platform', id: 'platform' });
+    try {
+      const sig = {
+        signal_type: 'webhook_signal',
+        source_id: `webhook:${webhook.short_id || webhook.id}`,
+        source_type: 'webhook',
+        room_id: webhook.room_id || null,
+        version: event?.id || String(Date.now()),
+        summary: `Webhook「${webhook.name}」信号：${preview}`,
+        capability_tags: ['webhook', webhook.short_id || webhook.id, webhook.name].filter(Boolean),
+      };
+      this.platform.cognitionStore?.noteDiscoverySignal?.(sig);
+      this.platform.attentionScheduler?.propagateSignalToDormantItems?.(sig);
+    } catch {}
     return tension;
   }
 
@@ -797,11 +916,20 @@ export class ActivationNerves {
     }).filter(t => {
       if (t.meta?.dream_mode || String(t.subject || '').startsWith('dream:')) return false;
       if (t.meta?.attention_surface === true || String(t.subject || '').startsWith('room:lifecycle:')) return false;
-      if (t.effective_energy < 0.25) return false;
+      const hasFreshEvidence = (t.evidence_version || 1) > (t.processed_evidence_version || 0);
+      const hasReactivation = Array.isArray(t.pending_reactivation_signals) && t.pending_reactivation_signals.length > 0;
+      const nextMs = t.next_check_at ? Date.parse(t.next_check_at) : 0;
+      const dueCheck = Number.isFinite(nextMs) && nextMs > 0 && nextMs <= nowMs;
+      // Only let low-energy quiet items sleep when they have NO new evidence, NO reactivation signal, and are NOT due
+      if (t.effective_energy < 0.25 && !hasFreshEvidence && !hasReactivation && !dueCheck) return false;
       if (type === 'room_entered' && eventRoomId) {
         return t.room_id === eventRoomId;
       }
-      return ['host.onboarding', 'personal.rhythm', 'team.reflect', 'room.work', 'capability'].includes(t.domain);
+      return ['host.onboarding', 'personal.rhythm', 'team.reflect', 'room.work', 'capability', 'external.watch'].includes(t.domain);
+    }).sort((a, b) => {
+      const aUrg = ((a.pending_reactivation_signals?.length || 0) > 0 || (a.evidence_version || 1) > (a.processed_evidence_version || 0)) ? 1 : 0;
+      const bUrg = ((b.pending_reactivation_signals?.length || 0) > 0 || (b.evidence_version || 1) > (b.processed_evidence_version || 0)) ? 1 : 0;
+      return (bUrg - aUrg) || ((b.effective_energy || 0) - (a.effective_energy || 0));
     }).slice(0, maxWake);
 
     if (!candidates.length) {
@@ -846,13 +974,18 @@ export class ActivationNerves {
     let dispatched = 0;
     for (const tension of due) {
       if (dispatched >= 2) break;
-      const noProgress = tension.check_state?.no_progress_count || 0;
+      const evVer = tension.evidence_version || 1;
+      const noProgressVer = tension.check_state?.no_progress_evidence_version || 0;
+      const isActiveWait = tension.check_state?.wait_kind === 'active_wait';
+      // New evidence resets stale no_progress_count; active_wait due re-checks are never blocked by old no_progress!
+      const noProgress = (evVer > noProgressVer || isActiveWait) ? 0 : (tension.check_state?.no_progress_count || 0);
       if (noProgress >= MAX_EXTERNAL_CHECK_RETRIES) {
-        // Exhausted retries: back off to 6h until natural expiry, never loop.
+        // Exhausted retries on the SAME evidence version: back off to 6h until new evidence arrives or natural expiry.
         this.platform.field.updateCheckState(tension.id, {
           last_checked_at: new Date(nowMs).toISOString(),
           next_check_at: new Date(nowMs + 6 * 3_600_000).toISOString(),
-        });
+          no_progress_evidence_version: evVer,
+        }, nowMs);
         continue;
       }
       const targetBotId = this.resolveTargetBotForTension(tension);
@@ -861,11 +994,13 @@ export class ActivationNerves {
       this.platform.field.updateCheckState(tension.id, {
         last_checked_at: new Date(nowMs).toISOString(),
         next_check_at: new Date(nowMs + nextMinutes * 60_000).toISOString(),
-      });
+        no_progress_evidence_version: evVer,
+        ...(isActiveWait ? { check_outcome: 'active_wait' } : {}),
+      }, nowMs);
       const ok = this.triggerFieldActivate(targetBotId, tension, {
         sourceKey: `external:${tension.id}`,
-        fingerprint: `${tension.revision}:${noProgress}`,
-        triggerType: 'adaptive_breath',
+        fingerprint: `ev${evVer}:${tension.revision}:${noProgress}`,
+        triggerType: isActiveWait ? 'scheduled_wait_due' : 'adaptive_breath',
       });
       if (ok) dispatched++;
     }
@@ -1075,6 +1210,23 @@ export class ActivationNerves {
         evidenceRefs: [{ kind: 'tool_result', id: `task:${task.id}:promote`, at: nowIso }],
       });
     }
+    // Always record task delivery (including clean single successes!) for L4 open-ended discovery & reactivation
+    try {
+      const sig = {
+        signal_type: 'task_delivered',
+        source_id: `task:${task.id}`,
+        source_type: 'work_case',
+        room_id: task.room_id,
+        version: `g${task.goal_revision || 1}`,
+        summary: `任务「${String(task.title || task.id)}」已交付（返修 ${repairCount} 次${hasExplicitCorrection ? '，含用户纠偏' : ''}）`,
+        capability_tags: Array.isArray(workCase?.capability_tags) ? workCase.capability_tags : [],
+        observed_at: nowIso,
+      };
+      this.platform.cognitionStore?.noteDiscoverySignal?.(sig);
+      if (sig.capability_tags.length) {
+        this.platform.attentionScheduler?.propagateSignalToDormantItems?.(sig, nowMs);
+      }
+    } catch {}
   }
 
   // --- Dispatching field.activate onto Lane 2 (guarded by autonomous-wake-guard) ---
@@ -1095,10 +1247,6 @@ export class ActivationNerves {
       const hinted = usable(tension.owner_hint);
       if (hinted) return hinted;
     }
-    if (tension.domain === 'team.reflect') {
-      const lead = usable(botMaintenanceLeadId);
-      if (lead) return lead;
-    }
     if (tension.domain === 'host.onboarding' || tension.domain === 'capability') {
       const lead = usable(botMaintenanceLeadId);
       if (lead) return lead;
@@ -1114,10 +1262,14 @@ export class ActivationNerves {
         }
       }
     }
+    if (tension.domain === 'team.reflect') {
+      const lead = usable(botMaintenanceLeadId);
+      if (lead) return lead;
+    }
     return usable(botMaintenanceLeadId);
   }
 
-  triggerFieldActivate(botId, tension, { sourceKey, fingerprint = '', triggerType = 'field', bypassGuard = false } = {}) {
+  triggerFieldActivate(botId, tension, { sourceKey, fingerprint = '', triggerType = 'field', bypassGuard = false, extraEventFields = null } = {}) {
     if (!botId || !tension || this.closed || this.platform.draining) return false;
     const bot = this.platform.store.get('platform-bots', botId);
     if (!bot || bot.enabled === false || bot.archivedAt) return false;
@@ -1132,11 +1284,12 @@ export class ActivationNerves {
     }
     const sKey = sourceKey || `tension:${tension.id}`;
     if (!bypassGuard && this.platform.deliveries?.checkAutonomousWakeGuard) {
+      const userLimits = settings.user_configured_limits || {};
       const guard = this.platform.deliveries.checkAutonomousWakeGuard(botId, sKey, fingerprint, {
         mode: 'glance',
         limits: {
-          hourlyGlanceLimit: settings.hourly_glance_limit,
-          hourlyPrivateMainLimit: settings.hourly_private_main_limit,
+          ...(userLimits.hourly_glance_limit != null ? { hourlyGlanceLimit: userLimits.hourly_glance_limit } : {}),
+          ...(userLimits.hourly_private_main_limit != null ? { hourlyPrivateMainLimit: userLimits.hourly_private_main_limit } : {}),
         },
       });
       if (!guard.allowed) return false;
@@ -1148,7 +1301,11 @@ export class ActivationNerves {
       ? { kind: 'room', id: tension.room_id }
       : { kind: 'bot', id: botId };
 
+    const safeExtras = extraEventFields && typeof extraEventFields === 'object' && !Array.isArray(extraEventFields)
+      ? extraEventFields
+      : {};
     const event = this.platform.store.save('platform-events', {
+      ...safeExtras,
       id: keyOf('field.activate', tension.id, botId, randomUUID().slice(0, 8)),
       kind: 'event',
       type: 'field.activate',

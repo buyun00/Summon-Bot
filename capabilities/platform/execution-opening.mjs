@@ -10,13 +10,21 @@ export function assertCanStart(executions, target, context) {
   }
   executions.platform.assertCanSubmit(context, liveSession);
   if (liveSession?.mandate_id) {
+    const exp = liveSession.experiment_id ? executions.platform.attentionScheduler?.getExperiment?.(liveSession.experiment_id) : null;
+    if (liveSession.experiment_id && (!exp || !['prepared', 'running'].includes(exp.status))) {
+      reject('experiment_invalid_state', `关联实验 ${liveSession.experiment_id} 当前状态不可启动`, 409);
+    }
+    const reserved = executions.resources?.mandateReservedUsage?.(liveSession.mandate_id) || { reserved_cost_usd: 0 };
     const mAuth = executions.platform.cognitionStore?.checkMandateAuthority?.(liveSession.mandate_id, {
       action: 'local_experiment',
-      expectedVersion: liveSession.mandate_version ?? null,
+      expectedVersion: liveSession.mandate_version ?? exp?.mandate_version ?? null,
       engineId: liveSession.work_engine?.id || liveSession.engine,
-      roomId: liveSession.origin_room?.id || null,
+      roomId: exp?.room_id || liveSession.origin_room?.id || null,
       workspacePath: liveSession.workspace?.path || null,
+      expectedExperimentWorkspace: exp?.isolation?.experiment_workspace || null,
       experimentId: liveSession.experiment_id || null,
+      reservedCostUsd: reserved.reserved_cost_usd || 0,
+      experimentStartedAt: exp?.started_at || null,
     });
     if (mAuth && !mAuth.allowed) reject(mAuth.code || 'mandate_denied', mAuth.reason, 403);
   }

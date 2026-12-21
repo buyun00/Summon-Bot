@@ -153,7 +153,7 @@ async function runBridge(startPayload) {
     ? [...new Set(startPayload.extra_dirs.filter(d => typeof d === 'string' && d.trim()))]
     : [];
   const effectiveSandbox = startPayload.sandbox || 'danger-full-access';
-  const workspaceWritePolicy = effectiveSandbox === 'workspace-write' && extraWritableDirs.length
+  const workspaceWritePolicy = effectiveSandbox === 'workspace-write'
     ? { type: 'workspaceWrite', writableRoots: [...new Set([process.cwd(), ...extraWritableDirs])] }
     : null;
 

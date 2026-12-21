@@ -89,6 +89,7 @@ export function createWorkServices(host) {
       get room() { return host.room; },
       get files() { return host.files; },
       get attachments() { return host.attachments; },
+      get field() { return host.field; },
     },
   });
   return { executions, roomWork, tasks, cognitionStore, cognitionResolver, inferenceSpeed };
@@ -104,6 +105,8 @@ export function createAttentionServices(host) {
     get draining() { return host.draining; },
     get capabilityProfile() { return capabilityProfile; },
     get inferenceSpeed() { return host.inferenceSpeed; },
+    get attentionScheduler() { return attentionScheduler; },
+    get attentionSurface() { return attentionSurface; },
     roomMembers: id => host.roomMembers(id),
     surfaceToSummon: input => host.surfaceToSummon(input),
     canUseModel: (actor, id) => host.canUseModel(actor, id),
@@ -125,6 +128,12 @@ export function createAttentionServices(host) {
     cognitionStore, cognitionResolver,
     platform: {
       store, dataRoot, models, engines, calls, resources, executions, nerves, field, attentionSurface, isActiveSession,
+      deliveries,
+      tasks: host.tasks,
+      roomWorkspaces: id => host.roomWorkspaces(id),
+      surfaceToSummon: input => host.surfaceToSummon(input),
+      get capabilityProfile() { return capabilityProfile; },
+      get room() { return host.room; },
       get runtime() { return host.runtime; },
       get draining() { return host.draining; },
     },
@@ -176,12 +185,13 @@ export function createRoomServices(host) {
 
 export function createHostSettings(host) {
   const { store, dataRoot, releaseRoot, models, emit, manager, projects, engines, capabilities,
-    knowledge, deliveries, nerves, capabilityProfile, selfUpdate } = host;
+    knowledge, deliveries, nerves, capabilityProfile, selfUpdate, cognitionStore, attentionScheduler } = host;
   const getRuntime = () => host.runtime;
   const getSecrets = () => host.secrets;
   const startup = new PlatformStartup({
     store, releaseRoot, models, emit, manager, projects, engines, capabilities, knowledge,
-    deliveries, nerves, capabilityProfile, getRoom: () => host.room, getRuntime, getSecrets,
+    deliveries, nerves, capabilityProfile, cognitionStore, attentionScheduler,
+    getRoom: () => host.room, getRuntime, getSecrets,
   });
   const hostSettings = new HostSettings({
     store, dataRoot, models, emit, engines, deliveries, capabilityProfile, nerves, selfUpdate, startup, knowledge,

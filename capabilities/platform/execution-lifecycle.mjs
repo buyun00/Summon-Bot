@@ -217,6 +217,7 @@ export class ExecutionLifecycle {
     // Stop new work and clear stale deliveries synchronously before the first await.
     const stopEpoch = this.deliveries.bumpRoomStopEpoch(room.id);
     try { this.cognitionResolver?.revokeTokensForRoom?.(room.id); } catch {}
+    try { this.cognitionStore?.cancelFollowUpActionsFor?.({ room_id: room.id, reason: 'room_stopped_by_user' }); } catch {}
     // Cancel any update-blocked pending dispatches for this room so stopped work never revives later (P0.5)
     try {
       const nowIso = new Date().toISOString();

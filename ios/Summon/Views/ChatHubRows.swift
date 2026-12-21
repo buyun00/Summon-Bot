@@ -128,6 +128,12 @@ struct HubCardRow: View {
                     .padding(.horizontal, 6).padding(.vertical, 2)
                     .background(Color(red: 0.71, green: 0.49, blue: 0.18).opacity(0.15), in: Capsule())
                     .foregroundStyle(Color(red: 0.71, green: 0.49, blue: 0.18))
+            } else if kind == "mandate" {
+                Text("委托草案")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+                    .foregroundStyle(Color.accentColor)
             } else if isUrgent {
                 Text(card["badge"].string ?? "告警")
                     .font(.system(size: 10.5, weight: .semibold))
@@ -163,7 +169,7 @@ struct HubCardRow: View {
     @ViewBuilder
     private var notificationBubble: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if kind == "relay", let cardTitle = card["title"].string, !cardTitle.isEmpty, cardTitle != sourceLabel {
+            if (kind == "relay" || kind == "mandate"), let cardTitle = card["title"].string, !cardTitle.isEmpty, cardTitle != sourceLabel {
                 Text(cardTitle)
                     .summonFont(.subheadline, weight: .semibold)
                     .foregroundStyle(.primary)
@@ -227,6 +233,31 @@ struct HubCardRow: View {
                         .controlSize(.small)
                         .disabled(busy)
                     Button("知道了") { runAction("ack") }
+                        .summonFont(.caption, weight: .medium)
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(busy)
+                }
+            } else if let label = card["status_label"].string, !label.isEmpty {
+                HStack {
+                    Spacer()
+                    Text(label).summonFont(.caption2).foregroundStyle(.tertiary)
+                }
+            }
+        } else if kind == "mandate" {
+            if !isActed {
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button("撤销") { runAction("revoke_mandate") }
+                        .summonFont(.caption)
+                        .foregroundStyle(.secondary)
+                        .disabled(busy)
+                    Button("暂停") { runAction("pause_mandate") }
+                        .summonFont(.caption, weight: .medium)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(busy)
+                    Button("确认授权") { runAction("confirm_mandate") }
                         .summonFont(.caption, weight: .medium)
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)

@@ -3,8 +3,9 @@ import { roomChainRecords, autonomousWakeGuardRecords, BOT_TEXT_CHAIN_FUSE } fro
 
 const AUTONOMOUS_GLOBAL_KEY = '__global__';
 const AUTONOMOUS_WINDOW_MS = 60 * 60_000;
-const AUTONOMOUS_DEFAULT_GLANCE_LIMIT = 20;
-const AUTONOMOUS_DEFAULT_PRIVATE_MAIN_LIMIT = 6;
+// Safety-only runaway anomaly circuit breaker (NOT a small business quota when user has not set explicit limits)
+const AUTONOMOUS_RUNAWAY_GLANCE_FUSE = 180;
+const AUTONOMOUS_RUNAWAY_PRIVATE_MAIN_FUSE = 60;
 const AUTONOMOUS_SAME_FINGERPRINT_COOLDOWN_MS = 15 * 60_000;
 const AUTONOMOUS_MAX_NO_PROGRESS = 4;
 const AUTONOMOUS_NO_PROGRESS_COOLDOWN_MS = 90 * 60_000;
@@ -56,11 +57,14 @@ export class DeliveryGuards {
 
   // Independent background autonomous-wake fuse: NEVER reset by noteRoomActivity('tool_progress'),
   // and NEVER consulted for registered platform-waits / call.receipt deliveries.
+  // Enforces explicit user limits when configured, plus runaway loop & same-fingerprint fuses.
   checkAutonomousWakeGuard(botId, sourceKey, fingerprint = '', { mode = 'glance', limits = {}, nowMs = Date.now() } = {}) {
-    const glanceLimit = Number.isSafeInteger(limits.hourlyGlanceLimit) && limits.hourlyGlanceLimit >= 1
-      ? limits.hourlyGlanceLimit : AUTONOMOUS_DEFAULT_GLANCE_LIMIT;
-    const privateMainLimit = Number.isSafeInteger(limits.hourlyPrivateMainLimit) && limits.hourlyPrivateMainLimit >= 1
-      ? limits.hourlyPrivateMainLimit : AUTONOMOUS_DEFAULT_PRIVATE_MAIN_LIMIT;
+    const userGlanceCap = Number.isSafeInteger(limits.hourlyGlanceLimit) && limits.hourlyGlanceLimit >= 1
+      ? limits.hourlyGlanceLimit : null;
+    const userPrivateMainCap = Number.isSafeInteger(limits.hourlyPrivateMainLimit) && limits.hourlyPrivateMainLimit >= 1
+      ? limits.hourlyPrivateMainLimit : null;
+    const glanceLimit = userGlanceCap ?? AUTONOMOUS_RUNAWAY_GLANCE_FUSE;
+    const privateMainLimit = userPrivateMainCap ?? AUTONOMOUS_RUNAWAY_PRIVATE_MAIN_FUSE;
 
     const globalState = this.store.get(autonomousWakeGuardRecords, AUTONOMOUS_GLOBAL_KEY) || {
       id: AUTONOMOUS_GLOBAL_KEY,
@@ -82,10 +86,12 @@ export class DeliveryGuards {
         glance_timestamps: recentGlances,
         private_main_timestamps: recentPrivates,
         tripped_until: trippedUntil,
-        tripped_reason: `后台私有主运行已达小时上限（${privateMainLimit}/h）`,
+        tripped_reason: userPrivateMainCap
+          ? `后台私有主运行已达用户设定小时上限（${privateMainLimit}/h）`
+          : `触发后台异常循环保护熔断（${privateMainLimit}/h）`,
         updated_at: new Date(nowMs).toISOString(),
       });
-      return { allowed: false, reason: 'hourly_private_main_limit', tripped_until: trippedUntil };
+      return { allowed: false, reason: userPrivateMainCap ? 'hourly_private_main_limit' : 'runaway_private_main_fuse', tripped_until: trippedUntil };
     }
     if (mode !== 'private_main' && recentGlances.length >= glanceLimit) {
       const oldest = recentGlances[0] || nowMs;
@@ -96,17 +102,21 @@ export class DeliveryGuards {
         glance_timestamps: recentGlances,
         private_main_timestamps: recentPrivates,
         tripped_until: trippedUntil,
-        tripped_reason: `后台自主睁眼已达小时上限（${glanceLimit}/h）`,
+        tripped_reason: userGlanceCap
+          ? `后台自主轻判已达用户设定小时上限（${glanceLimit}/h）`
+          : `触发后台异常循环保护熔断（${glanceLimit}/h）`,
         updated_at: new Date(nowMs).toISOString(),
       });
-      return { allowed: false, reason: 'hourly_glance_limit', tripped_until: trippedUntil };
+      return { allowed: false, reason: userGlanceCap ? 'hourly_glance_limit' : 'runaway_glance_fuse', tripped_until: trippedUntil };
     }
 
     const perKeyId = keyOf(botId, sourceKey);
     const entry = this.store.get(autonomousWakeGuardRecords, perKeyId);
     if (entry) {
+      const isNewFingerprint = Boolean(fingerprint && entry.last_fingerprint && fingerprint !== entry.last_fingerprint);
+      // Brand-new evidence fingerprint clears stale same-evidence no-progress cooldown (Section 2.2 / 4.4)!
       const cooldownUntilMs = entry.cooldown_until ? Date.parse(entry.cooldown_until) : 0;
-      if (cooldownUntilMs > nowMs) {
+      if (!isNewFingerprint && cooldownUntilMs > nowMs) {
         return { allowed: false, reason: 'source_cooldown', cooldown_until: entry.cooldown_until };
       }
       if (fingerprint && entry.last_fingerprint === fingerprint) {

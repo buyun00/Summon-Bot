@@ -165,9 +165,11 @@ export function renderHubNotificationBubble(message, roomId) {
 
   const tagHtml = kind === 'reminder'
     ? '<span class="bubble-inline-tag is-reminder">提醒</span>'
-    : card.urgent
-      ? `<span class="bubble-inline-tag is-urgent">${esc(card.badge || '告警')}</span>`
-      : '';
+    : kind === 'mandate'
+      ? `<span class="bubble-inline-tag is-reminder">${esc(card.badge || '委托草案')}</span>`
+      : card.urgent
+        ? `<span class="bubble-inline-tag is-urgent">${esc(card.badge || '告警')}</span>`
+        : '';
   const createdHint = kind === 'reminder' && card.created_from_at
     ? `<span class="bubble-submeta">设于 ${esc(formatTime(card.created_from_at, true))}</span>`
     : '';
@@ -175,7 +177,7 @@ export function renderHubNotificationBubble(message, roomId) {
 
   const bodyText = card.summary || message.content || '';
   const foldedItems = Array.isArray(card.items) && card.items.length > 1 ? card.items : null;
-  const titleLine = kind === 'relay' && card.title && card.title !== senderLabel
+  const titleLine = (kind === 'relay' || kind === 'mandate') && card.title && card.title !== senderLabel
     ? `<div class="bubble-card-title">${esc(card.title)}</div>`
     : '';
   const foldHtml = renderNotificationFold(card, foldedItems, canJumpSource);

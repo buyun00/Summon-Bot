@@ -32,6 +32,15 @@ extension SummonStore {
         _ = try? await loadFieldOverview()
     }
 
+    func cancelFieldAction(id: String) async throws {
+        _ = try await request(
+            path: "/api/field/actions/\(SummonAPIClient.component(id))/cancel",
+            method: "POST",
+            body: .object(["reason": .string("cancelled_by_user")])
+        )
+        _ = try? await loadFieldOverview()
+    }
+
     func sendCrossRoomReply(roomID: String, text: String, replyTo: String? = nil, taskID: String? = nil, senderID: String? = nil) async throws {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }

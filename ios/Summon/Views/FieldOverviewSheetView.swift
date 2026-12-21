@@ -13,6 +13,12 @@ struct FieldOverviewSheetView: View {
     private var tensions: [SummonJSONValue] { overview["tensions"].array ?? [] }
     private var mandates: [SummonJSONValue] { overview["mandates"].array ?? [] }
     private var ideas: [SummonJSONValue] { overview["ideas"].array ?? [] }
+    private var followUpActions: [SummonJSONValue] { overview["follow_up_actions"].array ?? [] }
+    private var activeExperiments: [SummonJSONValue] { overview["active_experiments"].array ?? [] }
+    private var subscriptions: [SummonJSONValue] { overview["subscriptions"].array ?? [] }
+    private var recentDecisions: [SummonJSONValue] { overview["recent_decisions"].array ?? [] }
+    private var cognitionSummary: SummonJSONValue { overview["cognition_summary"] }
+    private var budgetLedger: SummonJSONValue { overview["budget_ledger"] }
     private var pulse: [SummonJSONValue] { overview["recent_pulse"].array ?? [] }
     private var wakeStats: SummonJSONValue { overview["wake_stats"] }
     private var proactive: SummonJSONValue {
@@ -72,9 +78,13 @@ struct FieldOverviewSheetView: View {
                 Section { InlineError(message: error) }
             }
             proactiveControls
-            tensionsSection
+            experimentsSection
+            followUpActionsSection
             mandatesSection
+            tensionsSection
             ideasSection
+            subscriptionsSection
+            decisionsSection
             if !pulse.isEmpty {
                 Section("脱敏跨群状态信号") {
                     ForEach(Array(pulse.enumerated()), id: \.offset) { _, item in
@@ -120,7 +130,24 @@ struct FieldOverviewSheetView: View {
                 Text(wakeStats["tripped"].bool == true ? "冷却中" : "正常")
                     .foregroundStyle(wakeStats["tripped"].bool == true ? .orange : .secondary)
             }
-            Toggle("允许后台隐式主动提醒", isOn: Binding(
+            HStack {
+                Text("分类统计")
+                Spacer()
+                Text("外部事件 \(cognitionSummary["external_event_tensions"].int ?? 0) · 跟进 \(cognitionSummary["followup_tensions"].int ?? 0) · 发现 \(cognitionSummary["autonomous_discoveries"].int ?? 0) · 影子 \(cognitionSummary["shadow_decisions"].int ?? 0)")
+                    .summonFont(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            let todayCalls = budgetLedger["today"]["calls"].int ?? 0
+            let todayTokens = (budgetLedger["today"]["measured_tokens"].int ?? 0) + (budgetLedger["today"]["estimated_tokens"].int ?? 0)
+            let activeRes = budgetLedger["active_autonomous_reservations"].int ?? 0
+            HStack {
+                Text("今日自主消耗")
+                Spacer()
+                Text("\(todayCalls) 次 · \(todayTokens) tok · 预留 \(activeRes)")
+                    .summonFont(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Toggle("允许后台隐式发现与主动提醒", isOn: Binding(
                 get: { implicitEnabled },
                 set: { value in
                     Task {
@@ -129,7 +156,7 @@ struct FieldOverviewSheetView: View {
                     }
                 }
             ))
-            Toggle("L4 影子评估（仅记录不触发）", isOn: Binding(
+            Toggle("L4 影子评估（严格只读，仅记录不执行不发言）", isOn: Binding(
                 get: { l4ShadowEnabled },
                 set: { value in
                     Task {
@@ -197,6 +224,11 @@ struct FieldOverviewSheetView: View {
                             .disabled(busyID == id)
                         }
                         Text(summary).summonFont(.subheadline)
+                        if let waitReason = item["wait_reason"].string, !waitReason.isEmpty {
+                            Text("等待条件：\(waitReason)")
+                                .summonFont(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                         if let roomID, let room = store.room(id: roomID), let onOpenRoom {
                             Button("群：\(room.name)") {
                                 dismiss()
@@ -224,8 +256,19 @@ struct FieldOverviewSheetView: View {
                     let version = item["version"].int
                     let status = item["status"].string ?? ""
                     let title = item["title"].string ?? id
-                    let summary = item["goal_summary"].string ?? item["scope_summary"].string ?? ""
+                    let summary = item["summary"].string ?? item["goal_summary"].string ?? item["scope_summary"].string ?? ""
                     let runs = item["usage_ledger"]["total_runs"].int ?? 0
+                    let minutes = Int(item["usage_ledger"]["total_minutes"].double ?? 0)
+                    let maxCost = item["resources"]["max_cost_usd"].double ?? 0
+                    let durLimit = item["duration_limit_minutes"].int ?? 120
+                    let allowedList = (item["allowed_actions"].array ?? []).compactMap { $0.string }
+                    let forbiddenList = (item["forbidden_actions"].array ?? []).compactMap { $0.string }
+                    let deliveryTarget = item["delivery_target"].string ?? ""
+                    let termsSummary = [
+                        allowedList.isEmpty ? "" : "允许：\(allowedList.joined(separator: "、"))",
+                        forbiddenList.isEmpty ? "" : "禁止：\(forbiddenList.joined(separator: "、"))",
+                        deliveryTarget.isEmpty ? "" : "交付至：\(deliveryTarget)",
+                    ].filter { !$0.isEmpty }.joined(separator: " · ")
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Text(title).summonFont(.subheadline, weight: .semibold)
@@ -237,7 +280,12 @@ struct FieldOverviewSheetView: View {
                         if !summary.isEmpty {
                             Text(summary).summonFont(.footnote).foregroundStyle(.secondary)
                         }
-                        Text("已执行 \(runs) 次").summonFont(.caption2).foregroundStyle(.secondary)
+                        if !termsSummary.isEmpty {
+                            Text(termsSummary).summonFont(.caption2).foregroundStyle(.secondary)
+                        }
+                        Text("已执行 \(runs) 次 · \(minutes) 分钟 · 单次≤\(durLimit)m · \(maxCost > 0 ? String(format: "预算上限 $%.2f", maxCost) : "禁止额外付费")")
+                            .summonFont(.caption2)
+                            .foregroundStyle(.secondary)
                         mandateActions(id: id, status: status, version: version)
                     }
                     .padding(.vertical, 4)
@@ -374,6 +422,122 @@ struct FieldOverviewSheetView: View {
                         .padding(.top, 2)
                     }
                     .padding(.vertical, 4)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var experimentsSection: some View {
+        if !activeExperiments.isEmpty {
+            Section("L5 受托实验 · Experiments（\(activeExperiments.count)）") {
+                ForEach(Array(activeExperiments.enumerated()), id: \.offset) { _, item in
+                    let title = item["title"].string ?? item["experiment_id"].string ?? "实验"
+                    let status = item["status"].string ?? ""
+                    let verdict = item["evaluation_verdict"].string ?? ""
+                    let objective = item["objective"].string ?? ""
+                    let observed = item["observed_result"].string ?? ""
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(title).summonFont(.subheadline, weight: .semibold)
+                            Spacer()
+                            Text(verdict.isEmpty ? status : "\(status) · \(verdict)")
+                                .summonFont(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        if !objective.isEmpty { Text(objective).summonFont(.footnote).foregroundStyle(.secondary) }
+                        if !observed.isEmpty { Text("实测：\(observed)").summonFont(.caption).foregroundStyle(.secondary) }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var followUpActionsSection: some View {
+        if !followUpActions.isEmpty {
+            Section("可恢复后续动作（\(followUpActions.count)）") {
+                ForEach(Array(followUpActions.enumerated()), id: \.offset) { _, item in
+                    let id = item["id"].string ?? ""
+                    let kind = item["action_kind"].string ?? "action"
+                    let status = item["status"].string ?? ""
+                    let summary = item["summary"].string ?? item["target_id"].string ?? ""
+                    let retryReason = item["retry_reason"].string ?? ""
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(kind).summonFont(.caption, weight: .semibold)
+                            Text(status).summonFont(.caption2).foregroundStyle(.secondary)
+                            Spacer()
+                            if !id.isEmpty {
+                                Button("取消") {
+                                    busyID = id
+                                    Task {
+                                        defer { busyID = nil }
+                                        do { try await store.cancelFieldAction(id: id) }
+                                        catch { self.error = error.localizedDescription }
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .disabled(busyID == id)
+                            }
+                        }
+                        if !summary.isEmpty { Text(summary).summonFont(.footnote).foregroundStyle(.secondary) }
+                        if !retryReason.isEmpty { Text("说明：\(retryReason)").summonFont(.caption2).foregroundStyle(.secondary) }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var subscriptionsSection: some View {
+        if !subscriptions.isEmpty {
+            Section("外部来源订阅（\(subscriptions.count)）") {
+                ForEach(Array(subscriptions.enumerated()), id: \.offset) { _, item in
+                    let sourceId = item["source_id"].string ?? ""
+                    let sourceType = item["source_type"].string ?? ""
+                    let desc = item["description"].string ?? ""
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(sourceId).summonFont(.subheadline, weight: .medium)
+                            Spacer()
+                            Text(item["enabled"].bool == false ? "已停用" : sourceType)
+                                .summonFont(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        if !desc.isEmpty { Text(desc).summonFont(.caption).foregroundStyle(.secondary) }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var decisionsSection: some View {
+        if !recentDecisions.isEmpty {
+            Section("近期认知决策与校正（\(min(recentDecisions.count, 10))）") {
+                ForEach(Array(recentDecisions.prefix(10).enumerated()), id: \.offset) { _, item in
+                    let isShadow = item["shadow"].bool == true
+                    let dType = item["decision_type"].string ?? "reflection"
+                    let rationale = item["rationale"].string ?? item["abandon_reason"].string ?? item["ai_introduced_choice"].string ?? ""
+                    let outcomes = item["outcomes"].array?.count ?? 0
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("\(isShadow ? "影子" : "正式") · \(dType)").summonFont(.caption, weight: .semibold)
+                            Spacer()
+                            if outcomes > 0 {
+                                Text("已校正 \(outcomes)").summonFont(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                        if !rationale.isEmpty {
+                            Text(rationale).summonFont(.footnote).foregroundStyle(.secondary).lineLimit(3)
+                        }
+                    }
+                    .padding(.vertical, 2)
                 }
             }
         }

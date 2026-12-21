@@ -66,9 +66,10 @@ function foldRelay({ room, cognitionStore }, result, { foldKey, nowIso, sourceMe
 function sendCard(room, {
   kind, title, cleanSummary, badge, urgent, sourceRoomId, roomLabel, sourceMessageId,
   sourceBotId, botLabel, foldKey, ideaId, suggestedAction, wakeupId, createdFromAt,
-  deliveryMeta, webhookNotify,
+  deliveryMeta, webhookNotify, extraCard = null,
 }) {
   const card = {
+    ...(extraCard && typeof extraCard === 'object' ? extraCard : {}),
     kind,
     status: 'open',
     ...(title ? { title: String(title).trim().slice(0, 140) } : {}),
@@ -95,7 +96,7 @@ function sendCard(room, {
     skipDelivery: true,
     excludeFromContext: true,
     webhookNotify: Boolean(webhookNotify),
-    senderName: title || roomLabel || botLabel || (kind === 'idea' ? 'Summon 建议' : kind === 'reminder' ? '提醒' : '系统动态'),
+    senderName: title || roomLabel || botLabel || (kind === 'idea' ? 'Summon 建议' : kind === 'mandate' ? '常驻委托' : kind === 'reminder' ? '提醒' : '系统动态'),
   });
 }
 
@@ -123,6 +124,7 @@ export function surfaceToSummon({ room, store, nerves, cognitionStore }, {
   goalRevision = null,
   unverifiedItems = [],
   bundledResults = null,
+  card = null,
 } = {}) {
   const cleanSummary = String(summary || '').replace(/\r\n/g, '\n').trim();
   if (!cleanSummary) return { surfaced: false, reason: 'empty_summary' };
@@ -165,7 +167,7 @@ export function surfaceToSummon({ room, store, nerves, cognitionStore }, {
   const receipt = sendCard(room, {
     kind, title, cleanSummary, badge, urgent, sourceRoomId, roomLabel, sourceMessageId,
     sourceBotId, botLabel, foldKey, ideaId, suggestedAction, wakeupId, createdFromAt,
-    deliveryMeta, webhookNotify,
+    deliveryMeta, webhookNotify, extraCard: card,
   });
   if (resolvedResultId) registerDelivery(cognitionStore, result, receipt.message?.id || null, bundledResults);
   return { surfaced: true, folded: false, message: receipt.message, delivery_meta: deliveryMeta };
