@@ -46,7 +46,7 @@ export function buildHubIdeaVirtual(idea) {
 export function collectHubLiveItems() {
   const items = [];
   const exitingKeys = new Set(ui.exitingHubItems.keys());
-  for (const r of (state.rooms || [])) {
+  for (const r of [...(state.rooms || []), ...(state.shelvedRooms || [])]) {
     if (!r?.id || isArchivedRoom(r) || isSummonHubRoom(r)) continue;
     const list = Array.isArray(r.pending_prompts) ? r.pending_prompts : (r.pending_prompt ? [r.pending_prompt] : []);
     for (const pending of list) {
@@ -126,6 +126,19 @@ function renderNotificationActions(message, { card, kind, canJumpSource, sourceR
 export function renderHubNotificationBubble(message, roomId) {
   const card = message.card;
   const kind = card.kind || 'relay';
+  if (kind === 'focus_handoff') {
+    const targetRoom = card.target_room_id ? roomById(card.target_room_id) : null;
+    const label = targetRoom?.name || card.title || '轻量主题';
+    const disabled = !targetRoom;
+    const text = disabled ? `已展开「${label}」· 已删除` : `已单独展开「${label}」`;
+    return `<div data-message-id="${esc(message.id)}" data-motion-key="message:${esc(message.clientId || message.id)}" class="focus-handoff-divider">
+      <button type="button" class="focus-handoff-pill ${disabled ? 'is-deleted' : ''}" ${disabled ? 'disabled' : `data-action="jump-card-source" data-room="${esc(card.target_room_id)}"`} title="${disabled ? esc(text) : `进入「${esc(label)}」`}">
+        <span class="focus-handoff-dot" aria-hidden="true"></span>
+        <span>${esc(text)}</span>
+        ${disabled ? '' : '<span class="focus-handoff-arrow" aria-hidden="true">›</span>'}
+      </button>
+    </div>`;
+  }
   const status = card.status || 'open';
   const isActed = status !== 'open';
   const hubRoom = roomById(roomId);

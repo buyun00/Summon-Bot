@@ -32,6 +32,7 @@ private fun SummonStore.loadSnapshot(snapshot: SummonJson) {
     historyEpoch = snapshot["historyEpoch"].string
     bots = (bots + snapshot["bots"].array.orEmpty().map(SummonBot::parse)).associateBy { it.id }.values.toList()
     rooms = (rooms + snapshot["rooms"].array.orEmpty().map { SummonRoom.parse(it, stored = true) }).associateBy { it.id }.values.toList()
+    shelvedRooms = (shelvedRooms + snapshot["shelvedRooms"].array.orEmpty().map { SummonRoom.parse(it, stored = true) }).associateBy { it.id }.values.toList()
     messageHistory = messageHistory + snapshot["messageHistory"].obj.orEmpty().mapValues { (_, list) ->
         list.array.orEmpty().map { SummonMessage.parse(it, stored = true) }
     }
@@ -98,6 +99,7 @@ internal fun SummonStore.persistNow() {
     val snapshot = SummonJson.obj(
         "endpoint" to SummonJson.Str(settings.storageKey), "nodeId" to activeNodeID.strOrNull(), "historyEpoch" to historyEpoch.strOrNull(),
         "bots" to SummonJson.Arr(bots.map(SummonBot::toJson)), "rooms" to SummonJson.Arr(rooms.map(SummonRoom::toJson)),
+        "shelvedRooms" to SummonJson.Arr(shelvedRooms.map(SummonRoom::toJson)),
         "messageHistory" to SummonJson.Obj(cachedMessages),
         "summaries" to SummonJson.Obj(cachedSummaries),
         "savedAt" to SummonJson.Num((lastSyncAt ?: System.currentTimeMillis()).toDouble()),

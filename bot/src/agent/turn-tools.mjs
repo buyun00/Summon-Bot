@@ -1,3 +1,5 @@
+import { groupLeadRole, summonHubRoomId } from '../../../capabilities/bot-management/roles.mjs';
+
 const MAIN_EXEC_REFLECT_EVERY = 3;
 const PI_STEP_REFLECT_START = 10;
 const PI_STEP_REFLECT_EVERY = 6;
@@ -241,10 +243,16 @@ export function createTurnTools(engine, job, model, { isPiSession, isRoomConvers
   const { inbox, conversation, runId } = job;
   const piWatch = isPiSession ? engine.getPiWatch(conversation.session_id) : null;
   let cycleExecCount = 0;
-  const piDisallowedTools = new Set(['send', 'configure_session', 'create_bot', 'create_room', 'configure_room', 'configure_bot', 'set_wakeup', 'record_memory', 'manage_settings', 'manage_update', 'manage_hub', 'manage_webhooks']);
+  const piDisallowedTools = new Set(['send', 'configure_session', 'create_bot', 'create_room', 'detach_to_focus', 'configure_room', 'configure_bot', 'set_wakeup', 'record_memory', 'manage_settings', 'manage_update', 'manage_hub', 'manage_webhooks']);
   const eggbotAllowedTools = new Set(['find', 'read', 'send', 'create_bot', 'configure_bot', 'create_room', 'configure_room', 'save_file', 'record_memory', 'manage_field', 'manage_settings']);
   // #09: Scope internal work conversations by work_kind so research/progress/team_management cannot bypass main conversation authority!
   const workKind = conversation?.work_kind || null;
+  const canDetachToFocus = Boolean(
+    isRoomConversation && !isPiSession && !isEggBot && !workKind
+    && conversation?.space?.kind === 'room'
+    && conversation.space.id === summonHubRoomId
+    && job.binding?.built_in_role?.id === groupLeadRole,
+  );
   const workKindAllowedTools = {
     team_management: new Set(['find', 'read', 'send', 'web_search', 'open_session', 'create_bot', 'configure_bot', 'create_room', 'configure_room', 'save_file', 'record_memory', 'manage_field', 'manage_settings']),
     progress: new Set(['find', 'read', 'send', 'update_task', 'manage_field', 'set_wakeup', 'web_search', 'open_session']),
@@ -255,13 +263,16 @@ export function createTurnTools(engine, job, model, { isPiSession, isRoomConvers
     progress: new Set(['post', 'signal', 'claim_step', 'contribute_step', 'resolve', 'dismiss']),
     research: new Set(['register_watch', 'clear_watch', 'record_idea', 'object_decision', 'signal']),
   };
-  const specs = isPiSession
+  const baseSpecs = isPiSession
     ? engine.toolSpecs.filter(spec => !piDisallowedTools.has(spec.name))
     : (workKind && workKindAllowedTools[workKind])
       ? engine.toolSpecs.filter(spec => workKindAllowedTools[workKind].has(spec.name))
       : (isRoomConversation && isEggBot)
         ? engine.toolSpecs.filter(spec => eggbotAllowedTools.has(spec.name))
         : engine.toolSpecs;
+  const specs = canDetachToFocus
+    ? baseSpecs
+    : baseSpecs.filter(spec => spec.name !== 'detach_to_focus');
   const tools = specs.map(({ name, description, inputSchema, toPlatformArgs }) => ({ name, label: name, description, parameters: inputSchema,
     execute: async (modelId, args, toolSignal) => {
       const platformArgs = toPlatformArgs ? toPlatformArgs(args) : args;

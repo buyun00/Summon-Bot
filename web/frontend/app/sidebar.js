@@ -1,7 +1,7 @@
 import { avatar, groupAvatar } from './avatars.js';
 import {
-  buildHomeEntries, hubCardSpeech, renderContactTime, renderHomeEntryRow, renderHomePinnedTile,
-  unreadRoomBadge,
+  buildHomeEntries, hubCardSpeech, renderContactTime, renderFocusDropdownRow, renderHomeEntryRow,
+  renderHomePinnedTile, unreadRoomBadge,
 } from './conversation-list.js';
 import { $, esc, icon } from './dom.js';
 import { ownerIdentity } from './identity.js';
@@ -47,30 +47,65 @@ function mountSidebar(sidebar) {
   }
 }
 
+function sortFocusEntries(entries) {
+  return [...entries].sort((a, b) => {
+    const rank = e => (e.room?.pending_prompt || e.hasWaitingInput ? 3 : e.running ? 2 : 1);
+    const diff = rank(b) - rank(a);
+    if (diff !== 0) return diff;
+    const eA = Number(a.room?.attention?.energy ?? 0);
+    const eB = Number(b.room?.attention?.energy ?? 0);
+    if (eB !== eA) return eB - eA;
+    return String(b.sortDate).localeCompare(String(a.sortDate));
+  });
+}
+
 function collectSidebarEntries() {
   const query = ui.roomQuery.trim().toLowerCase();
   const hub = window.SummonHub;
   const useMixed = Boolean(hub?.state?.initialized && hub.onlineNodes().length);
   const sourceVisible = useMixed ? hub.mixedRooms(state.rooms) : state.rooms;
-  const sourceArchived = useMixed ? hub.mixedRooms(state.archivedRooms || [], { includeArchived: true, activeArchived: state.archivedRooms || [] }) : (state.archivedRooms || []);
+  const sourceShelved = useMixed
+    ? hub.mixedRooms(state.shelvedRooms || [], { includeShelved: true, activeShelved: state.shelvedRooms || [] })
+    : (state.shelvedRooms || []);
+  const sourceArchived = useMixed
+    ? hub.mixedRooms(state.archivedRooms || [], { includeArchived: true, activeArchived: state.archivedRooms || [] })
+    : (state.archivedRooms || []);
   const visibleEntries = buildHomeEntries(sourceVisible);
+  const shelvedEntries = buildHomeEntries(sourceShelved);
   const archivedEntries = buildHomeEntries(sourceArchived);
-  const allSearchEntries = [...visibleEntries, ...archivedEntries];
+  const assistantEntries = [...shelvedEntries, ...archivedEntries].sort(
+    (a, b) => String(b.sortDate).localeCompare(String(a.sortDate)) || a.title.localeCompare(b.title, 'zh-Hans-CN'),
+  );
+  const allSearchEntries = [...visibleEntries, ...shelvedEntries, ...archivedEntries];
   const filteredEntries = query
     ? allSearchEntries.filter(entry => entry.title.toLowerCase().includes(query) || entry.preview.toLowerCase().includes(query))
     : visibleEntries;
   const byKey = new Map(visibleEntries.map(entry => [entry.key, entry]));
-  const hubEntry = visibleEntries.find(entry => entry.isHub) || null;
-  const nonHubVisible = hubEntry ? visibleEntries.filter(entry => entry.key !== hubEntry.key) : visibleEntries;
-  const pinnedEntries = query ? [] : homeOrg.pinnedKeys.map(key => byKey.get(key)).filter(entry => entry && !entry.isHub);
-  const pinnedSet = new Set(pinnedEntries.map(entry => entry.key));
-  const unpinnedEntries = query ? filteredEntries : nonHubVisible.filter(entry => !pinnedSet.has(entry.key));
+  const activeNodeId = hub?.state?.activeNodeId || '';
+  const hubEntry = visibleEntries.find(entry => entry.isHub && (!activeNodeId || entry.nodeId === activeNodeId))
+    || visibleEntries.find(entry => entry.isHub)
+    || null;
+  const focusEntries = query
+    ? []
+    : sortFocusEntries(visibleEntries.filter(entry => entry.isFocus && (!hubEntry?.nodeId || !entry.nodeId || entry.nodeId === hubEntry.nodeId)));
+  const nonHubProjectVisible = visibleEntries.filter(entry => !entry.isHub && !entry.isFocus);
+  const serverPinnedKeys = new Set(nonHubProjectVisible.filter(entry => !entry.isSystem && entry.shelfPolicy === 'pinned').map(entry => entry.key));
+  const pinnedByLocalOrder = query
+    ? []
+    : homeOrg.pinnedKeys
+        .map(key => byKey.get(key))
+        .filter(entry => entry && !entry.isHub && !entry.isFocus && (entry.isSystem || serverPinnedKeys.has(entry.key)));
+  const pinnedSet = new Set(pinnedByLocalOrder.map(entry => entry.key));
+  const serverPinnedExtra = query ? [] : nonHubProjectVisible.filter(entry => !entry.isSystem && entry.shelfPolicy === 'pinned' && !pinnedSet.has(entry.key));
+  const pinnedEntries = [...pinnedByLocalOrder, ...serverPinnedExtra];
+  for (const extra of serverPinnedExtra) pinnedSet.add(extra.key);
+  const unpinnedEntries = query ? filteredEntries : nonHubProjectVisible.filter(entry => !pinnedSet.has(entry.key));
   const assignedKeys = new Set(homeOrg.folders.flatMap(f => f.keys || []));
   const defaultEntries = unpinnedEntries.filter(entry => !assignedKeys.has(entry.key) && !entry.isSystem);
   const systemEntries = unpinnedEntries.filter(entry => !assignedKeys.has(entry.key) && entry.isSystem);
   return {
-    query, hub, archivedEntries, filteredEntries, hubEntry,
-    pinnedEntries, unpinnedEntries, defaultEntries, systemEntries,
+    query, hub, focusEntries, shelvedEntries, archivedEntries, assistantEntries,
+    filteredEntries, hubEntry, pinnedEntries, unpinnedEntries, defaultEntries, systemEntries,
   };
 }
 
@@ -107,7 +142,7 @@ function folderSection(key, sectionClass, headerHtml, rowItems, emptyHtml) {
   return { key, sectionClass, headerHtml, rowItems, emptyHtml, kind: 'folder' };
 }
 
-function hubSection(hubEntry) {
+function hubSection(hubEntry, focusEntries = []) {
   const speech = hubCardSpeech(hubEntry);
   const pp = hubEntry.room?.pending_prompt;
   const pendingTag = pp
@@ -115,47 +150,67 @@ function hubSection(hubEntry) {
         ? '<span class="contact-pending-tag is-confirm">待确认</span>'
         : '<span class="contact-pending-tag is-reply">等你回复</span>')
     : '';
-  const hubHtml = `<section class="sidebar-section summon-hub-anchor-section">
-        <div class="summon-hub-card-wrap ${hubEntry.selected ? 'selected' : ''}">
+  const hasFocus = focusEntries.length > 0;
+  const anyFocusRunning = focusEntries.some(e => e.running);
+  const expanded = ui.focusDropdownOpen !== false;
+  const toggleBtn = hasFocus
+    ? `<button type="button" class="hub-focus-toggle ${anyFocusRunning ? 'is-live' : ''}" data-action="toggle-focus-dropdown" aria-expanded="${expanded}" title="${expanded ? '收起轻量关注主题' : '展开轻量关注主题'}">${anyFocusRunning ? '<i class="hub-focus-toggle-dot" aria-hidden="true"></i>' : ''}<span>${focusEntries.length}</span><i class="hub-focus-chevron" aria-hidden="true">${expanded ? '▾' : '▸'}</i></button>`
+    : '';
+  const dropdownHtml = hasFocus && expanded
+    ? `<div class="hub-focus-dropdown" role="list" aria-label="当前关注主题">${focusEntries.map(renderFocusDropdownRow).join('')}</div>`
+    : '';
+  const hubHtml = `<section class="sidebar-section summon-hub-anchor-section ${hasFocus ? 'has-focus-items' : ''}">
+        <div class="summon-hub-card-wrap ${hubEntry.selected ? 'selected' : ''} ${hasFocus ? 'has-focus-toggle' : ''}">
           <button class="contact-row summon-hub-row ${hubEntry.selected ? 'selected' : ''} ${hubEntry.running ? 'is-working' : ''} ${pp ? 'has-pending-action' : ''}" data-action="select-room" data-id="${esc(hubEntry.id)}" data-node-id="${esc(hubEntry.nodeId || '')}" data-home-key="${esc(hubEntry.key)}" ${hubEntry.selected ? 'aria-current="page"' : ''} title="${esc(hubEntry.title)}">
             <span class="contact-avatar-wrap summon-hub-avatar-wrap">${groupAvatar(hubEntry.room, 48, `sidebar:hub:${hubEntry.nodeId || ''}:${hubEntry.id}`)}${hubEntry.running ? '<i class="presence-dot running" aria-hidden="true"></i>' : ''}</span>
-            <span class="contact-copy summon-hub-copy"><span class="contact-heading"><strong>${esc(hubEntry.title)}</strong>${pendingTag}${renderContactTime(hubEntry.room)}</span><span class="contact-preview ${hubEntry.running ? 'is-working' : ''}">${esc(speech.text)}</span></span>
+            <span class="contact-copy summon-hub-copy"><span class="contact-heading"><strong>${esc(hubEntry.title)}</strong>${pendingTag}${hasFocus ? '' : renderContactTime(hubEntry.room)}</span><span class="contact-preview ${hubEntry.running ? 'is-working' : ''}">${esc(speech.text)}</span></span>
             ${unreadRoomBadge(hubEntry.room)}
           </button>
+          ${toggleBtn}
         </div>
+        ${dropdownHtml}
       </section>`;
-  return { key: 'sec:hub', kind: 'static', sig: hubHtml, renderHtml: () => hubHtml };
+  const sig = hubHtml.replace(/(data-live-timer[^>]*>)[^<]*/g, '$1');
+  return { key: 'sec:hub', kind: 'static', sig, renderHtml: () => hubHtml };
 }
 
-function archiveRow(archivedEntries) {
-  const previewNames = archivedEntries.slice(0, 3).map(e => e.title).join('、')
-    + (archivedEntries.length > 3 ? ` 等 ${archivedEntries.length} 个群` : '');
-  const hasSelectedArchived = archivedEntries.some(e => e.selected);
-  const archHtml = `<button type="button" class="contact-row archive-assistant-row ${hasSelectedArchived ? 'selected' : ''}" data-action="open-archive-assistant" title="归档群助手（${archivedEntries.length} 个已归档群聊）">
-            <span class="contact-avatar-wrap"><span class="archive-assistant-avatar" aria-hidden="true">${icon('archive', 20)}</span></span>
-            <span class="contact-copy"><span class="contact-heading"><strong>归档群助手</strong><span class="archive-assistant-count">${archivedEntries.length}</span></span><span class="contact-preview">${esc(previewNames)}</span></span>
+function archiveRow(assistantEntries) {
+  const previewNames = assistantEntries.slice(0, 3).map(e => e.title).join('、')
+    + (assistantEntries.length > 3 ? ` 等 ${assistantEntries.length} 个` : '');
+  const hasSelected = assistantEntries.some(e => e.selected);
+  const hasRunning = assistantEntries.some(e => !e.archived && e.running);
+  const archHtml = `<button type="button" class="contact-row archive-assistant-row ${hasSelected ? 'selected' : ''}" data-action="open-archive-assistant" title="群助手（${assistantEntries.length} 个已收纳会话）">
+            <span class="contact-avatar-wrap"><span class="archive-assistant-avatar" aria-hidden="true">${icon('archive', 20)}</span>${hasRunning ? '<i class="presence-dot running" aria-hidden="true"></i>' : ''}</span>
+            <span class="contact-copy"><span class="contact-heading"><strong>群助手</strong><span class="archive-assistant-count">${assistantEntries.length}</span></span><span class="contact-preview">${esc(previewNames)}</span></span>
           </button>`;
   return { key: 'row:__archive_assistant__', sig: archHtml, renderHtml: () => archHtml };
 }
 
 function buildSidebarSections(entries, creatingActive, claimListActions) {
-  const { query, archivedEntries, hubEntry, filteredEntries, pinnedEntries } = entries;
-  if (ui.archiveDrawerOpen && archivedEntries.length && !query) {
+  const { query, focusEntries, assistantEntries, hubEntry, filteredEntries, pinnedEntries } = entries;
+  if (ui.archiveDrawerOpen && assistantEntries.length) {
+    const filteredAssistant = query
+      ? assistantEntries.filter(entry => entry.title.toLowerCase().includes(query) || entry.preview.toLowerCase().includes(query))
+      : assistantEntries;
     const headerHtml = `<div class="archive-assistant-header">
         <button type="button" class="archive-assistant-back" data-action="close-archive-assistant" aria-label="返回群聊列表">${icon('chevronBack', 16)}<span>返回</span></button>
-        <strong>归档群助手</strong>
-        <span class="archive-assistant-count">${archivedEntries.length}</span>
+        <strong>群助手</strong>
+        <span class="archive-assistant-count">${assistantEntries.length}</span>
       </div>`;
-    return [folderSection('sec:archive-panel', 'sidebar-section archive-assistant-panel', headerHtml, makeRowItems(archivedEntries), '')];
+    return [
+      folderSection('sec:archive-head', 'sidebar-section archive-assistant-head', headerHtml, [], ''),
+      { key: 'sec:archive-search', kind: 'search', creatingActive, placeholder: '搜索群助手内的会话', hideCreate: true, hideClose: !query },
+      folderSection('sec:archive-panel', 'sidebar-section archive-assistant-panel', '', makeRowItems(filteredAssistant, { showArchivedBadge: true }), '<p class="sidebar-empty">没有匹配的已收纳会话</p>'),
+    ];
   }
 
   const sections = [];
-  if (hubEntry) sections.push(hubSection(hubEntry));
+  if (hubEntry) sections.push(hubSection(hubEntry, focusEntries));
   if (ui.searchOpen) {
     sections.push({ key: 'sec:search', kind: 'search', creatingActive });
   }
   if (query) {
-    sections.push(folderSection('sec:query', 'sidebar-section', '', makeRowItems(filteredEntries, { showArchivedBadge: true }), '<p class="sidebar-empty">没有匹配的群聊</p>'));
+    sections.push(folderSection('sec:query', 'sidebar-section', '', makeRowItems(filteredEntries, { showArchivedBadge: true, showShelfBadge: true }), '<p class="sidebar-empty">没有匹配的群聊</p>'));
     return sections;
   }
 
@@ -171,13 +226,13 @@ function buildSidebarSections(entries, creatingActive, claimListActions) {
 }
 
 function buildFolderSections(entries, claimListActions) {
-  const { defaultEntries, archivedEntries, unpinnedEntries, systemEntries } = entries;
+  const { defaultEntries, assistantEntries, unpinnedEntries, systemEntries } = entries;
   const sections = [];
-  if (defaultEntries.length || archivedEntries.length || !homeOrg.folders.length) {
+  if (defaultEntries.length || assistantEntries.length || !homeOrg.folders.length) {
     const collapsed = isFolderCollapsed(DEFAULT_FOLDER_ID);
     const rows = makeRowItems(defaultEntries);
-    if (archivedEntries.length) rows.push(archiveRow(archivedEntries));
-    const headerHtml = `<div class="folder-header-row"><button type="button" class="folder-header ${collapsed ? 'collapsed' : ''}" data-action="toggle-folder" data-id="${DEFAULT_FOLDER_ID}"><span class="folder-header-label"><span>群聊</span>${icon('chevronDown', 13)}</span><span class="folder-count">${defaultEntries.length + archivedEntries.length}</span></button>${claimListActions()}</div>`;
+    if (assistantEntries.length) rows.push(archiveRow(assistantEntries));
+    const headerHtml = `<div class="folder-header-row"><button type="button" class="folder-header ${collapsed ? 'collapsed' : ''}" data-action="toggle-folder" data-id="${DEFAULT_FOLDER_ID}"><span class="folder-header-label"><span>群聊</span>${icon('chevronDown', 13)}</span><span class="folder-count">${defaultEntries.length + assistantEntries.length}</span></button>${claimListActions()}</div>`;
     sections.push(folderSection('sec:default', `sidebar-section folder-section ${collapsed ? 'is-collapsed' : ''}`, headerHtml, rows, '<p class="sidebar-empty">点右侧 + 开始建一个新群</p>'));
   }
   for (const folder of homeOrg.folders) {
@@ -197,22 +252,28 @@ function buildFolderSections(entries, claimListActions) {
 
 function reconcileSearch(secMap, spec) {
   let rec = secMap.get(spec.key);
+  const placeholder = spec.placeholder || '搜索群聊';
   if (!rec) {
     const el = parseSingleElement(`<section class="sidebar-section sidebar-search-section">
           <div class="sidebar-search-row">
             <div class="sidebar-search-bar">
               <span class="sidebar-search-icon" aria-hidden="true">${icon('search', 15)}</span>
-              <input id="room-search" value="${esc(ui.roomQuery)}" placeholder="搜索群聊" aria-label="搜索群聊">
-              <button type="button" class="sidebar-search-close" data-action="toggle-search" title="关闭搜索" aria-label="关闭搜索">${icon('close', 14)}</button>
+              <input id="room-search" value="${esc(ui.roomQuery)}" placeholder="${esc(placeholder)}" aria-label="${esc(placeholder)}">
+              <button type="button" class="sidebar-search-close" data-action="toggle-search" title="关闭搜索" aria-label="关闭搜索" ${spec.hideClose ? 'hidden' : ''}>${icon('close', 14)}</button>
             </div>
-            <button type="button" class="folder-action-btn is-create ${spec.creatingActive ? 'selected' : ''}" data-action="new-room" title="新建群聊" aria-label="新建群聊" aria-pressed="${spec.creatingActive}">${icon('plus', 17)}</button>
+            ${spec.hideCreate ? '' : `<button type="button" class="folder-action-btn is-create ${spec.creatingActive ? 'selected' : ''}" data-action="new-room" title="新建群聊" aria-label="新建群聊" aria-pressed="${spec.creatingActive}">${icon('plus', 17)}</button>`}
           </div>
         </section>`);
     rec = { el };
     secMap.set(spec.key, rec);
   } else {
     const input = $('#room-search', rec.el);
-    if (input && input !== document.activeElement && input.value !== ui.roomQuery) input.value = ui.roomQuery;
+    if (input) {
+      if (input !== document.activeElement && input.value !== ui.roomQuery) input.value = ui.roomQuery;
+      if (input.placeholder !== placeholder) { input.placeholder = placeholder; input.setAttribute('aria-label', placeholder); }
+    }
+    const closeBtn = $('.sidebar-search-close', rec.el);
+    if (closeBtn) closeBtn.hidden = Boolean(spec.hideClose);
     const createBtn = $('.is-create', rec.el);
     if (createBtn) {
       createBtn.classList.toggle('selected', spec.creatingActive);

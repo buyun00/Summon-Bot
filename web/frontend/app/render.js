@@ -80,7 +80,7 @@ export function render() {
 }
 
 function syncDocumentTitle() {
-  const allRooms = [...(state.rooms || [])];
+  const allRooms = [...(state.rooms || []), ...(state.shelvedRooms || [])];
   const hasConfirm = allRooms.some(r => !isArchivedRoom(r) && ['confirm', 'permission', 'secret'].includes(r.pending_prompt?.kind));
   const hasReply = !hasConfirm && allRooms.some(r => !isArchivedRoom(r) && Boolean(r.pending_prompt));
   const next = hasConfirm ? '[待你确认] Summon Bot' : hasReply ? '[等你回复] Summon Bot' : 'Summon Bot';

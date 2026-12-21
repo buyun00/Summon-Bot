@@ -4,7 +4,7 @@ import { $ } from './dom.js';
 import { queueLocalMessage, sendLocalMessage } from './outbox.js';
 import { recordRoomOpenedPresence } from './presence.js';
 import { loadRoomMessages, restoreRoomMessages } from './room-data.js';
-import { DRAFT_ROOM_ID, botById, composerKey, roomById, state, ui } from './state.js';
+import { DRAFT_ROOM_ID, botById, composerKey, isFocusRoom, roomById, state, ui } from './state.js';
 
 export async function navigate(view) {
   if (view === 'models') return openSettingsModal('models');
@@ -113,7 +113,8 @@ export function resetNodeView(nodeId) {
   ui.creatingRoomBusy = false;
   window.SummonSecretInput?.close();
   const snap = window.SummonHub?.state.nodeSnapshots.get(nodeId);
-  state.rooms = snap?.rooms || []; state.archivedRooms = snap?.archivedRooms || []; state.bots = snap?.bots || [];
+  state.rooms = snap?.rooms || []; state.shelvedRooms = snap?.shelvedRooms || []; state.archivedRooms = snap?.archivedRooms || []; state.bots = snap?.bots || [];
+  ui.lastSentHubMessageId = null;
   state.workspaces = []; state.executions = []; state.files = []; state.wakeups = []; state.archivedBots = [];
   state.engines = []; state.roles = []; state.connections = []; state.userProfile = null; state.modelSettings = null;
   state.hostProfile = { content: '', updated_at: null, loaded: false };
@@ -140,6 +141,7 @@ export async function selectRoom(id, nodeId = null, { highlightMessageId = null 
     if (!switched || nodeId !== hub.state.activeNodeId) return;
     resetNodeView(nodeId);
     ui.navigationSeq++; ui.creatingRoom = false; ui.roomId = id; ui.view = 'chat'; ui.mobileRoom = true;
+  if (isFocusRoom(roomById(id))) ui.focusDropdownOpen = true;
     ui.menu = null; ui.hubCrossReply = null; ui.draftIdeaTweak = null; ui.detailOpen = false; ui.profileBotId = null; ui.avatarEditing = false;
     ui.roomSuspendedRuns = []; ui.roomActivities = []; ui.roomTasks = []; ui.roomWorkState = null; ui.workMenuOpen = false; ui.roomDrawerMode = 'plan'; ui.openRoomExecution = null; ui.activityTickerIndex = 0;
     location.hash = 'chat';
@@ -150,6 +152,7 @@ export async function selectRoom(id, nodeId = null, { highlightMessageId = null 
     return;
   }
   ui.navigationSeq++; ui.creatingRoom = false; ui.roomId = id; ui.view = 'chat'; ui.mobileRoom = true;
+  if (isFocusRoom(roomById(id))) ui.focusDropdownOpen = true;
   ui.menu = null; ui.hubCrossReply = null; ui.draftIdeaTweak = null; ui.detailOpen = false; ui.profileBotId = null; ui.avatarEditing = false;
   const targetWs = roomById(id)?.work_state || null;
   ui.roomSuspendedRuns = []; ui.roomActivities = []; ui.roomWorkState = targetWs ? { ...targetWs, _roomId: id } : null; ui.roomTasks = Array.isArray(targetWs?.tasks) ? targetWs.tasks : (Array.isArray(roomById(id)?.tasks) ? roomById(id).tasks : []); ui.roomDrawerMode = 'plan';

@@ -29,12 +29,14 @@ export class MessageIndex {
     this.userMessagePage = db.prepare(`
       SELECT rowid AS sequence,data FROM records
       WHERE kind='messages' AND json_extract(data,'$.roomId')=? AND ${visibleToUserMessage}
+        AND json_extract(data,'$.foldedIntoRoomId') IS NULL
         AND (? IS NULL OR (created_at,rowid)<(?,?))
       ORDER BY created_at DESC,rowid DESC LIMIT ?
     `);
     this.latestMessage = db.prepare(`
       SELECT rowid AS sequence,data FROM records
       WHERE kind='messages' AND json_extract(data,'$.roomId')=? AND json_extract(data,'$.promptResponse') IS NULL
+        AND json_extract(data,'$.foldedIntoRoomId') IS NULL
         AND ${visibleToUserMessage}
       ORDER BY created_at DESC,rowid DESC LIMIT 1
     `);

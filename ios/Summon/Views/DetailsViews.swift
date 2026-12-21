@@ -40,6 +40,12 @@ struct RoomDetailsView: View {
                 if let room {
                     let roomRef = SummonReference(kind: "room", id: roomID)
                     roomHeader(room)
+                    if room.isFocus && !room.isArchived {
+                        focusLifecycleCard(room)
+                    }
+                    if room.isGroup && !room.isHub && !room.isMaintenance && !room.isFocus && !room.isArchived {
+                        shelfPolicyCard(room)
+                    }
                     if room.isHub {
                         let reminders = store.summonDetail["upcoming_reminders"].array ?? []
                         let prefs = store.summonDetail["surface_preferences"].array?.compactMap(\.string) ?? []
@@ -56,7 +62,7 @@ struct RoomDetailsView: View {
 
                     // Project Playbook ("项目活规矩") for regular project group rooms
                     if room.isProjectPlaybookRoom {
-                        projectPlaybookCard
+                        projectPlaybookCard(room)
                     }
                     pinnedItems(room)
                     if let error { InlineError(message: error) }
@@ -125,6 +131,132 @@ struct RoomDetailsView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 8)
+    }
+
+    @ViewBuilder
+    private func focusLifecycleCard(_ room: SummonRoom) -> some View {
+        let suggested = room.attention?.promote_suggested == true
+        VStack(alignment: .leading, spacing: 10) {
+            Text(suggested ? "这个轻量主题已持续推进，可随时升级为正式群聊" : "当前为 Summon 主群下的轻量关注主题")
+                .summonFont(.footnote, weight: .medium)
+                .foregroundStyle(.primary)
+            Text("升级为正式群聊会原地保留全部历史记录与工作区；不再关注时会自动温收纳进群助手。")
+                .summonFont(.caption)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                Button {
+                    guard canEdit, !leaving else { return }
+                    leaving = true
+                    Task {
+                        defer { leaving = false }
+                        do {
+                            try await store.promoteRoom(room)
+                            error = nil
+                        } catch { self.error = error.localizedDescription }
+                    }
+                } label: {
+                    Text("升级为正式群聊")
+                        .summonFont(.footnote, weight: .semibold)
+                        .foregroundStyle(SummonTheme.userBubbleText)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(SummonTheme.userBubble, in: RoundedRectangle(cornerRadius: 12))
+                }
+                .buttonStyle(SummonPressStyle(compact: true))
+                .disabled(!canEdit || leaving)
+
+                if !room.isShelved {
+                    Button {
+                        guard canEdit, !leaving else { return }
+                        leaving = true
+                        Task {
+                            defer { leaving = false }
+                            do {
+                                try await store.shelveRoom(room)
+                                dismiss()
+                            } catch { self.error = error.localizedDescription }
+                        }
+                    } label: {
+                        Text("收下收纳")
+                            .summonFont(.footnote, weight: .medium)
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+                    }
+                    .buttonStyle(SummonPressStyle(compact: true))
+                    .disabled(!canEdit || leaving)
+                }
+            }
+            if suggested {
+                Button("暂保持轻量，不再提醒") {
+                    Task { try? await store.dismissPromoteSuggestion(room) }
+                }
+                .summonFont(.caption)
+                .foregroundStyle(.secondary)
+                .disabled(!store.protocolReady || leaving)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SummonTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 18))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18)
+                .stroke(suggested ? SummonTheme.ok.opacity(0.55) : SummonTheme.bubbleStroke, lineWidth: 0.7)
+        }
+    }
+
+    @ViewBuilder
+    private func shelfPolicyCard(_ room: SummonRoom) -> some View {
+        let current = room.resolvedShelfPolicy
+        let options: [(String, String)] = [
+            ("auto", "自动收纳"),
+            ("pinned", "置顶常驻"),
+            ("quiet_background", "后台静默"),
+        ]
+        let hint: String = {
+            switch current {
+            case "pinned": return "置顶在主列表顶部，永不自动收纳进群助手。"
+            case "quiet_background": return "留在群助手静默运行，新消息与 Webhook 不顶回主列表。"
+            default: return "有新动态时留在主列表，长期冷却后自动温收纳进群助手。"
+            }
+        }()
+        VStack(alignment: .leading, spacing: 8) {
+            Text("侧栏收纳策略")
+                .summonFont(.subheadline, weight: .semibold)
+            HStack(spacing: 6) {
+                ForEach(options, id: \.0) { item in
+                    let active = current == item.0
+                    Button {
+                        guard canEdit, !leaving, !active else { return }
+                        leaving = true
+                        Task {
+                            defer { leaving = false }
+                            do {
+                                try await store.setRoomShelfPolicy(room, policy: item.0)
+                                error = nil
+                            } catch { self.error = error.localizedDescription }
+                        }
+                    } label: {
+                        Text(item.1)
+                            .summonFont(.caption, weight: active ? .semibold : .regular)
+                            .foregroundStyle(active ? Color(uiColor: .systemBackground) : .primary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(active ? Color.primary : SummonTheme.surface, in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canEdit || leaving)
+                }
+            }
+            Text(hint)
+                .summonFont(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SummonTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 18))
+        .overlay { RoundedRectangle(cornerRadius: 18).stroke(SummonTheme.bubbleStroke, lineWidth: 0.7) }
     }
 
     @ViewBuilder
@@ -411,6 +543,31 @@ struct RoomDetailsView: View {
 
     @ViewBuilder
     private func roomLifecycleActions(_ room: SummonRoom) -> some View {
+        if room.isShelved {
+            Button {
+                guard !leaving else { return }
+                leaving = true
+                Task {
+                    defer { leaving = false }
+                    do {
+                        try await store.unshelveRoom(room)
+                        error = nil
+                    } catch { self.error = error.localizedDescription }
+                }
+            } label: {
+                Text(room.isFocus ? "拉回主群下拉" : "拉回主列表")
+                    .summonFont(.subheadline, weight: .medium)
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(SummonTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 16))
+                    .overlay { RoundedRectangle(cornerRadius: 16).stroke(SummonTheme.bubbleStroke, lineWidth: 0.7) }
+            }
+            .buttonStyle(SummonPressStyle())
+            .disabled(!canEdit || leaving)
+            .padding(.top, 6)
+        }
+
         if room.archivable == true && room.isArchived {
             Button {
                 guard !leaving else { return }
@@ -424,7 +581,7 @@ struct RoomDetailsView: View {
                     catch { self.error = error.localizedDescription }
                 }
             } label: {
-                Text("移出归档")
+                Text("移出停用")
                     .summonFont(.subheadline, weight: .medium)
                     .foregroundStyle(.primary)
                     .frame(maxWidth: .infinity)
@@ -457,7 +614,7 @@ struct RoomDetailsView: View {
         }
     }
 
-    private var projectPlaybookCard: some View {
+    private func projectPlaybookCard(_ room: SummonRoom) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 0) {
                 Button {
@@ -485,7 +642,7 @@ struct RoomDetailsView: View {
                 .buttonStyle(.plain)
 
                 if playbookExpanded {
-                    playbookEditor
+                    playbookEditor(archived: room.isArchived)
                 }
             }
             .background(SummonTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 22))
@@ -494,14 +651,14 @@ struct RoomDetailsView: View {
     }
 
     @ViewBuilder
-    private var playbookEditor: some View {
+    private func playbookEditor(archived: Bool) -> some View {
         Rectangle()
             .fill(SummonTheme.hairline)
             .frame(height: 0.6)
             .padding(.horizontal, 14)
 
         VStack(alignment: .leading, spacing: 10) {
-            Text("仅本群与工作引擎共读（线上基线、生效口径、探针避坑），随时可手改，后台做梦不会覆盖你的最新手改。")
+            Text(archived ? "该群聊已停用封存，当前仅支持只读查看；移出停用后可继续编辑。" : "仅本群与工作引擎共读（线上基线、生效口径、探针避坑），随时可手改，后台做梦不会覆盖你的最新手改。")
                 .summonFont(.caption)
                 .foregroundStyle(.secondary)
 
@@ -519,34 +676,36 @@ struct RoomDetailsView: View {
                     .summonFont(.footnote)
                     .frame(minHeight: 150)
                     .padding(6)
-                    .disabled(!playbookLoaded || playbookSaving)
+                    .disabled(archived || !playbookLoaded || playbookSaving)
             }
             .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 12))
             .overlay { RoundedRectangle(cornerRadius: 12).stroke(SummonTheme.hairline, lineWidth: 0.7) }
 
-            HStack(alignment: .center, spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(playbookMetaText)
-                        .summonFont(.caption2)
-                        .foregroundStyle(.secondary)
-                    Text("\(playbookText.count) / 8000 字")
-                        .summonFont(.caption2)
-                        .foregroundStyle(playbookText.count > 8000 ? SummonTheme.warn : .secondary)
+            if !archived {
+                HStack(alignment: .center, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(playbookMetaText)
+                            .summonFont(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text("\(playbookText.count) / 8000 字")
+                            .summonFont(.caption2)
+                            .foregroundStyle(playbookText.count > 8000 ? SummonTheme.warn : .secondary)
+                    }
+                    Spacer(minLength: 8)
+                    Button {
+                        savePlaybook()
+                    } label: {
+                        Text(playbookSaving ? "保存中…" : "保存活规矩")
+                            .summonFont(.caption, weight: .semibold)
+                            .foregroundStyle(SummonTheme.userBubbleText)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(SummonTheme.userBubble, in: Capsule())
+                    }
+                    .buttonStyle(SummonPressStyle(compact: true))
+                    .disabled(!store.protocolReady || !playbookLoaded || playbookSaving)
+                    .opacity(!store.protocolReady || !playbookLoaded || playbookSaving ? 0.5 : 1)
                 }
-                Spacer(minLength: 8)
-                Button {
-                    savePlaybook()
-                } label: {
-                    Text(playbookSaving ? "保存中…" : "保存活规矩")
-                        .summonFont(.caption, weight: .semibold)
-                        .foregroundStyle(SummonTheme.userBubbleText)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(SummonTheme.userBubble, in: Capsule())
-                }
-                .buttonStyle(SummonPressStyle(compact: true))
-                .disabled(!store.protocolReady || !playbookLoaded || playbookSaving)
-                .opacity(!store.protocolReady || !playbookLoaded || playbookSaving ? 0.5 : 1)
             }
 
             if let playbookNotice {

@@ -108,6 +108,9 @@ internal data class HomeEntry(
     val sortDate: String,
     val isHub: Boolean,
     val isSystem: Boolean,
+    val isFocus: Boolean,
+    val isShelved: Boolean,
+    val isArchived: Boolean,
     val isWorking: Boolean,
 ) {
     val roomId: String get() = room.id
@@ -161,6 +164,9 @@ internal fun HomeContext.rememberEntries(): List<HomeEntry> {
                     sortDate = last?.createdAt ?: room.updatedAt ?: room.createdAt.orEmpty(),
                     isHub = room.id == SUMMON_HUB_ROOM_ID,
                     isSystem = room.id == BOT_MAINTENANCE_ROOM_ID,
+                    isFocus = room.isFocus,
+                    isShelved = room.isShelved,
+                    isArchived = room.isArchived,
                     isWorking = activeBot != null,
                 )
             }
@@ -175,6 +181,8 @@ internal class HomeSections(
     val filteredEntries: List<HomeEntry>,
     val trimmedQuery: String,
     val hubEntry: HomeEntry?,
+    val focusEntries: List<HomeEntry>,
+    val assistantRooms: List<SummonRoom>,
     val pinnedEntries: List<HomeEntry>,
     val unpinnedEntries: List<HomeEntry>,
     val defaultEntries: List<HomeEntry>,
@@ -186,22 +194,72 @@ internal fun HomeContext.rememberSections(allEntries: List<HomeEntry>): HomeSect
     val hiddenSet = remember(org.hiddenKeys) { org.hiddenKeys.toSet() }
     val visibleEntries = remember(allEntries, hiddenSet) { allEntries.filterNot { it.key in hiddenSet } }
     val hiddenEntries = remember(allEntries, hiddenSet) { allEntries.filter { it.key in hiddenSet } }
+    val assistantRooms = remember(store.shelvedRooms, store.archivedRooms) {
+        (store.shelvedRooms + store.archivedRooms)
+            .filter { it.isGroup }
+            .sortedByDescending { it.lastMessage?.createdAt ?: it.updatedAt ?: it.shelvedAt ?: it.archivedAt ?: it.createdAt.orEmpty() }
+    }
 
     val trimmedQuery = ui.query.trim()
-    val filteredEntries = remember(visibleEntries, trimmedQuery) {
+    val filteredEntries = remember(visibleEntries, assistantRooms, trimmedQuery, store.bots) {
         if (trimmedQuery.isEmpty()) visibleEntries
-        else visibleEntries.filter { it.title.contains(trimmedQuery, ignoreCase = true) || it.preview.contains(trimmedQuery, ignoreCase = true) }
+        else {
+            val extraAssistantEntries = assistantRooms.map { room ->
+                val last = room.lastMessage
+                val summary = if (last != null) "${store.name(last)}：${messageSummary(last)}" else if (room.isArchived) "已停用" else "已收纳"
+                HomeEntry(
+                    key = "room:${room.id}",
+                    room = room,
+                    title = room.name,
+                    preview = summary,
+                    fullPreview = last?.content?.trim().orEmpty().ifEmpty { summary },
+                    timestamp = formatSummonTime(last?.createdAt),
+                    sortDate = last?.createdAt ?: room.updatedAt ?: room.shelvedAt ?: room.archivedAt ?: room.createdAt.orEmpty(),
+                    isHub = false,
+                    isSystem = room.isMaintenance,
+                    isFocus = room.isFocus,
+                    isShelved = room.isShelved,
+                    isArchived = room.isArchived,
+                    isWorking = false,
+                )
+            }
+            (visibleEntries + extraAssistantEntries)
+                .distinctBy { it.roomId }
+                .filter { it.title.contains(trimmedQuery, ignoreCase = true) || it.preview.contains(trimmedQuery, ignoreCase = true) }
+        }
     }
     val entryByKey = remember(visibleEntries) { visibleEntries.associateBy { it.key } }
-    val hubEntry = if (trimmedQuery.isEmpty()) visibleEntries.firstOrNull { it.isHub } else null
-    val pinnedEntries = if (trimmedQuery.isEmpty()) org.pinnedKeys.mapNotNull { entryByKey[it] }.filterNot { it.isHub } else emptyList()
-    val pinnedSet = org.pinnedKeys.toSet()
-    val unpinnedEntries = if (trimmedQuery.isEmpty()) filteredEntries.filterNot { it.isHub || it.key in pinnedSet } else filteredEntries
+    val hubEntry = if (trimmedQuery.isEmpty()) {
+        visibleEntries.firstOrNull { it.isHub && (store.activeNodeID == null || it.nodeId.isEmpty() || it.nodeId == store.activeNodeID) }
+            ?: visibleEntries.firstOrNull { it.isHub }
+    } else null
+    val focusEntries = if (trimmedQuery.isEmpty()) {
+        visibleEntries
+            .filter { it.isFocus && (hubEntry?.nodeId.isNullOrEmpty() || it.nodeId.isEmpty() || it.nodeId == hubEntry?.nodeId) }
+            .sortedWith(
+                compareByDescending<HomeEntry> { it.isWorking }
+                    .thenByDescending { it.room.pendingPrompt != null }
+                    .thenByDescending { it.room.attention?.energy ?: 0.0 }
+                    .thenByDescending { it.sortDate },
+            )
+    } else emptyList()
+    val nonHubProjectVisible = visibleEntries.filterNot { it.isHub || it.isFocus }
+    val serverPinnedKeys = nonHubProjectVisible.filter { !it.isSystem && it.room.isPinnedByPolicy }.map { it.key }.toSet()
+    val pinnedByLocalOrder = if (trimmedQuery.isEmpty()) {
+        org.pinnedKeys.mapNotNull { entryByKey[it] }.filter { !it.isHub && !it.isFocus && (it.isSystem || it.key in serverPinnedKeys) }
+    } else emptyList()
+    val pinnedByLocalSet = pinnedByLocalOrder.map { it.key }.toSet()
+    val serverPinnedExtra = if (trimmedQuery.isEmpty()) {
+        nonHubProjectVisible.filter { !it.isSystem && it.room.isPinnedByPolicy && it.key !in pinnedByLocalSet }
+    } else emptyList()
+    val pinnedEntries = pinnedByLocalOrder + serverPinnedExtra
+    val pinnedSet = pinnedEntries.map { it.key }.toSet()
+    val unpinnedEntries = if (trimmedQuery.isEmpty()) nonHubProjectVisible.filterNot { it.key in pinnedSet } else filteredEntries
     val assignedKeys = org.folders.flatMap { it.keys }.toSet()
     val defaultEntries = unpinnedEntries.filter { it.key !in assignedKeys && !it.isSystem }
     val systemEntries = unpinnedEntries.filter { it.key !in assignedKeys && it.isSystem }
     return HomeSections(
-        allEntries, hiddenEntries, filteredEntries, trimmedQuery, hubEntry, pinnedEntries,
+        allEntries, hiddenEntries, filteredEntries, trimmedQuery, hubEntry, focusEntries, assistantRooms, pinnedEntries,
         unpinnedEntries, defaultEntries, systemEntries,
     )
 }

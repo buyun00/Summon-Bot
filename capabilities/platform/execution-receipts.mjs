@@ -224,6 +224,15 @@ export function receipt(executions, sessionId, callId, facts) {
         return event;
       }
     }
+    if (sessionRoomId && ['completed', 'failed', 'needs_input', 'awaiting_input'].includes(facts.status)) {
+      try {
+        executions.platform.attentionSurface?.recordRoomEvidence?.(sessionRoomId, {
+          kind: 'engine_receipt',
+          evidenceId: eventId,
+          energy: 0.85,
+        });
+      } catch {}
+    }
     const effectiveGoalRev = Number.isSafeInteger(call.goal_revision) ? call.goal_revision : currentSession?.goal_revision;
     const liveTaskForFence = currentSession?.task_id ? executions.platform.tasks?.get?.(currentSession.task_id) : null;
     const goalChanged = currentSession && liveTaskForFence && Number.isSafeInteger(effectiveGoalRev) && (liveTaskForFence.goal_revision || 1) > effectiveGoalRev

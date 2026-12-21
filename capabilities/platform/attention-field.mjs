@@ -317,6 +317,7 @@ export class AttentionField {
             ...(needsExternalCheck || input.next_check_at !== undefined ? { next_check_at: nextCheckAt } : {}),
           },
           energy: nextEnergy,
+          ...(input.decay_half_life_hours !== undefined ? { decay_half_life_hours: decayHalfLife } : {}),
           expires_at: expiresAt > (existing.expires_at || '') ? expiresAt : existing.expires_at,
           revision: (existing.revision || 1) + 1,
           updated_at: nowIso,
@@ -714,7 +715,8 @@ export class AttentionField {
     this.store.transaction(() => {
       for (const item of this.store.list(tensionRecords)) {
         if (!ACTIVE_STATUSES.has(item.status)) continue;
-        // Do not silently expire claimed user deliverables or task-backed commitments.
+        // Do not silently expire claimed user deliverables, task-backed commitments, or room attention-surface trackers.
+        if (item.meta?.attention_surface === true || String(item.subject || '').startsWith('room:lifecycle:')) continue;
         if (item.delivery_owner && (item.deliverable || item.task_id)) continue;
         if (item.expires_at && Date.parse(item.expires_at) <= nowMs) {
           this.store.save(tensionRecords, {

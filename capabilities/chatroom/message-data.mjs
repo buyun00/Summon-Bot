@@ -1,6 +1,6 @@
 import { fail } from '../shared/validation.mjs';
 import { idOf, identity } from '../platform/contract.mjs';
-import { summonHubRoomId } from '../bot-management/roles.mjs';
+import { isBuiltinSystemRoom, summonHubRoomId } from '../bot-management/roles.mjs';
 
 export function list(value, label, maximum = 100) {
   if (value === undefined) return [];
@@ -43,10 +43,20 @@ export function normalizeRoomNameKey(name) {
 export const refKey = ref => ref?.kind === 'workspace_file'
   ? JSON.stringify([ref.kind, ref.workspace_id, ref.path])
   : JSON.stringify([ref?.kind, ref?.id]);
-const VALID_CARD_KINDS = new Set(['relay', 'reminder', 'idea', 'mandate']);
+const VALID_CARD_KINDS = new Set(['relay', 'reminder', 'idea', 'mandate', 'focus_handoff']);
 const VALID_CARD_STATUSES = new Set(['open', 'acked', 'adopted', 'dismissed', 'snoozed', 'confirmed', 'paused', 'revoked']);
 export const VALID_INITIATIVE_POLICIES = new Set(['important_only', 'ambient', 'off']);
 export const VALID_ROOM_PRESENTATIONS = new Set(['work', 'companion']);
+export const VALID_ROOM_LIFECYCLES = new Set(['hub', 'focus', 'project']);
+export const VALID_SHELF_POLICIES = new Set(['auto', 'pinned', 'quiet_background']);
+
+export function defaultRoomLifecycle(roomId) {
+  return roomId === summonHubRoomId ? 'hub' : 'project';
+}
+
+export function defaultShelfPolicy(roomId) {
+  return isBuiltinSystemRoom(roomId) ? 'pinned' : 'auto';
+}
 
 export function normalizeDeliveryMeta(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
@@ -133,6 +143,15 @@ export function normalizeCard(raw) {
     ...(cleanCardText(raw.created_from_at, 64) ? { created_from_at: cleanCardText(raw.created_from_at, 64) } : {}),
     ...(cleanCardText(raw.status_label, 80) ? { status_label: cleanCardText(raw.status_label, 80) } : {}),
     ...(cleanCardText(raw.acted_at, 64) ? { acted_at: cleanCardText(raw.acted_at, 64) } : {}),
+    ...(cleanCardText(raw.target_room_id, 200) ? { target_room_id: cleanCardText(raw.target_room_id, 200) } : {}),
+    ...(cleanCardText(raw.trigger_message_id, 200) ? { trigger_message_id: cleanCardText(raw.trigger_message_id, 200) } : {}),
+    ...(Array.isArray(raw.folded_message_ids) && raw.folded_message_ids.length
+      ? {
+          folded_message_ids: raw.folded_message_ids
+            .map(id => cleanCardText(String(id || ''), 200))
+            .filter(Boolean),
+        }
+      : {}),
     ...(cardDeliveryMeta ? { delivery_meta: cardDeliveryMeta } : {}),
     ...(items && items.length ? { items } : {}),
   };
@@ -190,7 +209,7 @@ export function rowMessage(row, userName) {
   const message = JSON.parse(row.data);
   const { id, roomId, senderId, senderName, content, details, createdAt, clientId, replyTo, replyAuthorId, callId,
     forSessionId, originMessageId, taskId, awaitingReply, prompt, promptResponse, promptAnswer, card, excludeFromContext,
-    roomKickoff, handoffSourceRoomId } = message;
+    roomKickoff, handoffSourceRoomId, detachedFromMessageId, foldedIntoRoomId } = message;
   const author = message.author ?? message.source ?? identity(senderId);
   const resolvedSenderName = senderId === 'user'
     ? (typeof userName === 'string' && userName.trim() ? userName.trim() : '用户')
@@ -204,6 +223,8 @@ export function rowMessage(row, userName) {
     ...(excludeFromContext ? { excludeFromContext: true } : {}),
     ...(roomKickoff ? { roomKickoff: true } : {}),
     ...(handoffSourceRoomId ? { handoffSourceRoomId } : {}),
+    ...(detachedFromMessageId ? { detachedFromMessageId } : {}),
+    ...(foldedIntoRoomId ? { foldedIntoRoomId } : {}),
     createdAt, sequence: row.sequence,
     author, space: { kind: 'room', id: roomId }, clientId, replyTo, replyAuthorId, callId,
     ...(forSessionId ? { forSessionId } : {}),
@@ -232,6 +253,8 @@ export function messageEvent(message) {
     ...(message.awaitingReply ? { awaiting_reply: true } : {}),
     ...(message.roomKickoff ? { room_kickoff: true } : {}),
     ...(message.handoffSourceRoomId ? { handoff_source_room_id: message.handoffSourceRoomId } : {}),
+    ...(message.detachedFromMessageId ? { detached_from_message_id: message.detachedFromMessageId } : {}),
+    ...(message.foldedIntoRoomId ? { folded_into_room_id: message.foldedIntoRoomId } : {}),
     ...(message.card ? { card: message.card } : {}),
     ...(message.excludeFromContext ? { exclude_from_context: true } : {}),
     ...(message.prompt ? { prompt: message.prompt } : {}),

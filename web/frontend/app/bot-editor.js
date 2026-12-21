@@ -249,10 +249,15 @@ export async function openFileEdit(before, space) {
     content += page.content;
     cursor = page.next_cursor;
   }
-  const spaces = [...state.rooms.map(room => ({ value:refKey(room.ref), label:room.name })),
+  const writableRooms = [...(state.rooms || []), ...(state.shelvedRooms || [])];
+  const spaces = [...writableRooms.map(room => ({ value:refKey(room.ref), label:room.name })),
     ...state.bots.map(bot => ({ value:refKey({ kind:'bot', id:bot.id }), label:bot.name + ' 的私有资料' }))];
   const scope = before?.space ?? space ?? (ui.roomId ? roomRef(ui.roomId) : null);
   if (!before && !spaces.length) { toast('先创建会话或 Bot。'); return; }
+  if (!before && scope && !spaces.some(s => s.value === refKey(scope))) {
+    toast('当前会话已停用封存或不可写入资料，请先移出停用。', true);
+    return;
+  }
   openModal(before ? '编辑资料' : '新增资料', '', (before ? '' : selectField('资料空间','space',spaces,refKey(scope))) +
     (before ? `<p>${esc(before.path)}</p>` : field('文件路径','path','',{ required:true, placeholder:'例如 notes.md' })) +
     field('正文','content',content,{ type:'textarea',rows:8 }), async data => {

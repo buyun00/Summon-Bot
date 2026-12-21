@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { listBotPrivateMemoryCatalog, readBotInstructions } from '../../../capabilities/bot-management/folders.mjs';
 import { defaultPublicDuty, eggbotRole, groupLeadRole, isBuiltinSystemRoom, summonHubRoomId } from '../../../capabilities/bot-management/roles.mjs';
 import { listMemberTemporaryFocus, listMemberWatches, resolveScopedBotInstructions } from '../../../capabilities/bot-management/service.mjs';
+import { isSurfaceLifecycleTension } from '../../../capabilities/platform/attention-surface.mjs';
 import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
 import { buildFastReadRoleSystemPrompt } from './fast-read-decision.mjs';
 import { contextTokens, formatRoomMessage, textMessage } from '../context/projection.mjs';
@@ -234,7 +235,7 @@ function buildStateSnapshots(intake, { bot, selfRole, roomId, pendingSet, curren
         actor: botRef(bot.id),
         platform: intake.platform,
         room_id: roomId,
-      }).map(t => ({
+      }).filter(t => !isSurfaceLifecycleTension(t)).map(t => ({
         id: String(t.id).slice(0, 8),
         domain: t.domain,
         subject: String(t.subject || '').trim(),

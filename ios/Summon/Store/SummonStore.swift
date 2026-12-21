@@ -12,10 +12,13 @@ final class SummonStore {
     private(set) var activeNodeID: String?
     var filterNodeID: String?
     private(set) var remoteNodeRooms: [String: [SummonRoom]] = [:]
+    private(set) var remoteNodeShelvedRooms: [String: [SummonRoom]] = [:]
     private(set) var remoteNodeBots: [String: [SummonBot]] = [:]
     private(set) var bots: [SummonBot] = []
     private(set) var rooms: [SummonRoom] = []
+    private(set) var shelvedRooms: [SummonRoom] = []
     private(set) var archivedRooms: [SummonRoom] = []
+    var lastFocusDetached: SummonJSONValue? = nil
     private(set) var pendingMessages: [SummonPendingMessage] = []
     private(set) var drafts: [String: String] = [:]
     private(set) var draftAttachments: [String: [SummonAttachment]] = [:]
@@ -193,6 +196,7 @@ final class SummonStore {
         otherComposers.removeAll()
         hubNodes = []
         remoteNodeRooms = [:]
+        remoteNodeShelvedRooms = [:]
         remoteNodeBots = [:]
         activeNodeID = nil
         filterNodeID = nil
@@ -220,6 +224,7 @@ final class SummonStore {
         client = baseClient.forNode(id)
         if let id {
             rooms = remoteNodeRooms[id] ?? []
+            shelvedRooms = remoteNodeShelvedRooms[id] ?? []
             bots = remoteNodeBots[id] ?? []
             if let composer = otherComposers.removeValue(forKey: id) { loadComposer(composer) }
         }
@@ -357,9 +362,11 @@ final class SummonStore {
     private func deactivateUnavailableNodes(using client: SummonAPIClient) {
         activateNode(nil, using: client)
         rooms = []
+        shelvedRooms = []
         archivedRooms = []
         bots = []
         remoteNodeRooms = [:]
+        remoteNodeShelvedRooms = [:]
         remoteNodeBots = [:]
         protocolReady = false
         protocolNotice = "当前没有在线电脑。请在任意电脑启动 Summon Bot 并登录同一账号。"
@@ -367,15 +374,17 @@ final class SummonStore {
     }
 
     private func applyDirectory(_ state: SummonState, requestedVersions: [String: Int]) {
-        let newerRooms = (rooms + archivedRooms).filter { requestedVersions[$0.id] != roomVersions[$0.id] }
+        let newerRooms = (rooms + shelvedRooms + archivedRooms).filter { requestedVersions[$0.id] != roomVersions[$0.id] }
         bots = state.bots
         let previousRoomTasks = roomTasks
         rooms = state.rooms
+        shelvedRooms = state.shelvedRooms ?? []
         archivedRooms = state.archivedRooms ?? []
         for newer in newerRooms where room(id: newer.id) != nil { upsertRoom(newer) }
         mergeRoomWork(in: \.rooms, previousRoomTasks: previousRoomTasks)
+        mergeRoomWork(in: \.shelvedRooms, previousRoomTasks: previousRoomTasks)
         mergeRoomWork(in: \.archivedRooms, previousRoomTasks: previousRoomTasks)
-        roomTasks = Dictionary(uniqueKeysWithValues: (rooms + archivedRooms).compactMap { r in
+        roomTasks = Dictionary(uniqueKeysWithValues: (rooms + shelvedRooms + archivedRooms).compactMap { r in
             let list = roomWorkStates[r.id]?.tasks ?? r.tasks ?? []
             guard !list.isEmpty else { return nil }
             return (r.id, list)
@@ -413,6 +422,7 @@ final class SummonStore {
     private func finishSync(_ state: SummonState) {
         if let aid = activeNodeID {
             remoteNodeRooms[aid] = state.rooms
+            remoteNodeShelvedRooms[aid] = state.shelvedRooms ?? []
             remoteNodeBots[aid] = state.bots
         }
         errorMessage = nil
@@ -461,17 +471,40 @@ final class SummonStore {
     }
 
     func upsertRoom(_ room: SummonRoom) {
-        if let index = rooms.firstIndex(where: { $0.id == room.id }) {
-            if (room.revision ?? 0) >= (rooms[index].revision ?? 0) { rooms[index] = room }
-        } else if let index = archivedRooms.firstIndex(where: { $0.id == room.id }) {
-            if (room.revision ?? 0) >= (archivedRooms[index].revision ?? 0) { archivedRooms[index] = room }
-        } else if room.isArchived { archivedRooms.append(room) }
-        else { rooms.append(room) }
+        if let before = self.room(id: room.id), (room.revision ?? 0) < (before.revision ?? 0) {
+            return
+        }
+        if room.isArchived {
+            rooms.removeAll { $0.id == room.id }
+            shelvedRooms.removeAll { $0.id == room.id }
+            if let index = archivedRooms.firstIndex(where: { $0.id == room.id }) {
+                archivedRooms[index] = room
+            } else {
+                archivedRooms.append(room)
+            }
+        } else if room.isShelved {
+            rooms.removeAll { $0.id == room.id }
+            archivedRooms.removeAll { $0.id == room.id }
+            if let index = shelvedRooms.firstIndex(where: { $0.id == room.id }) {
+                shelvedRooms[index] = room
+            } else {
+                shelvedRooms.append(room)
+            }
+        } else {
+            shelvedRooms.removeAll { $0.id == room.id }
+            archivedRooms.removeAll { $0.id == room.id }
+            if let index = rooms.firstIndex(where: { $0.id == room.id }) {
+                rooms[index] = room
+            } else {
+                rooms.append(room)
+            }
+        }
         schedulePersistence()
     }
 
     func removeLocalRoom(_ id: String) {
         rooms.removeAll { $0.id == id }
+        shelvedRooms.removeAll { $0.id == id }
         archivedRooms.removeAll { $0.id == id }
         if activeRoomID == id { activeRoomID = nil }
         if selectedRoomID == id { selectedRoomID = nil }
@@ -593,6 +626,10 @@ final class SummonStore {
             rooms[idx].work_state = workState
             if let tasks = workState.tasks { rooms[idx].tasks = tasks }
         }
+        if let idx = shelvedRooms.firstIndex(where: { $0.id == roomID }) {
+            shelvedRooms[idx].work_state = workState
+            if let tasks = workState.tasks { shelvedRooms[idx].tasks = tasks }
+        }
         if let idx = archivedRooms.firstIndex(where: { $0.id == roomID }) {
             archivedRooms[idx].work_state = workState
             if let tasks = workState.tasks { archivedRooms[idx].tasks = tasks }
@@ -709,6 +746,11 @@ final class SummonStore {
             rooms[idx].pending_prompts = remaining.isEmpty ? nil : remaining
             rooms[idx].pending_prompt = remaining.first
         }
+        if let idx = shelvedRooms.firstIndex(where: { $0.id == roomID }) {
+            let remaining = (shelvedRooms[idx].pending_prompts ?? []).filter { $0.message_id != messageID }
+            shelvedRooms[idx].pending_prompts = remaining.isEmpty ? nil : remaining
+            shelvedRooms[idx].pending_prompt = remaining.first
+        }
     }
 
     func restoreRejectedMessage(_ item: SummonPendingMessage) throws {
@@ -817,6 +859,15 @@ final class SummonStore {
             rooms[idx].pending_prompts = remaining.isEmpty ? nil : remaining
             rooms[idx].pending_prompt = remaining.first
         }
+        if let idx = shelvedRooms.firstIndex(where: { $0.id == roomID }) {
+            let remaining = (shelvedRooms[idx].pending_prompts ?? []).filter { p in
+                if let replyTo, p.message_id == replyTo { return false }
+                if let taskID, p.task_id == taskID { return false }
+                return p.kind != "reply"
+            }
+            shelvedRooms[idx].pending_prompts = remaining.isEmpty ? nil : remaining
+            shelvedRooms[idx].pending_prompt = remaining.first
+        }
     }
 
     func updateProactiveSettings(_ patch: [String: SummonJSONValue]) async throws {
@@ -858,17 +909,17 @@ final class SummonStore {
         case .connected:
             if let id = activeRoomID { scheduleActiveRoomRefresh(id) }
             scheduleRefresh()
-        case .change(let changedRoom, let eventType):
-            receiveChange(room: changedRoom, type: eventType, includeRemote: true)
-        case .nodeChanged(let id, let changedRoom, let eventType):
+        case .change(let changedRoom, let eventType, let payload):
+            receiveChange(room: changedRoom, type: eventType, payload: payload, includeRemote: true)
+        case .nodeChanged(let id, let changedRoom, let eventType, let payload):
             if id == activeNodeID {
-                receiveChange(room: changedRoom, type: eventType, includeRemote: false)
+                receiveChange(room: changedRoom, type: eventType, payload: payload, includeRemote: false)
             } else { scheduleRemoteRefresh(id) }
         case .keepAlive: break
         }
     }
 
-    private func receiveChange(room changedRoom: String?, type eventType: String?, includeRemote: Bool) {
+    private func receiveChange(room changedRoom: String?, type eventType: String?, payload: SummonJSONValue? = nil, includeRemote: Bool) {
         if eventType == "room_memory" {
             roomMemoryRevisions[changedRoom ?? "", default: 0] += 1
             return
@@ -877,12 +928,19 @@ final class SummonStore {
             hostExperienceRevision += 1
             return
         }
+        if eventType == "focus_detached" {
+            if let payload { lastFocusDetached = payload }
+            if let room = activeRoomID { scheduleActiveRoomRefresh(room, delayMs: 60) }
+            scheduleRefresh(includeRemote: false, delayMs: 60)
+            return
+        }
         if let room = activeRoomID, changedRoom == nil || changedRoom == room { scheduleActiveRoomRefresh(room) }
         scheduleRefresh(includeRemote: includeRemote, delayMs: changedRoom == nil ? 180 : 1500)
     }
 
     func cacheRemoteState(_ snapshot: SummonState, for id: String) {
         remoteNodeRooms[id] = snapshot.rooms
+        remoteNodeShelvedRooms[id] = snapshot.shelvedRooms ?? []
         remoteNodeBots[id] = snapshot.bots
     }
 
@@ -892,7 +950,7 @@ final class SummonStore {
         for task in avatarFetchTasks.values { task.cancel() }
         avatarFetchTasks.removeAll()
         userProfile = nil; userAvatarImages = [:]
-        bots = []; rooms = []; archivedRooms = []; messageHistory = [:]; deliveries = [:]; messageSummaries = [:]; cursors = [:]; roomExecutions = [:]
+        bots = []; rooms = []; shelvedRooms = []; archivedRooms = []; lastFocusDetached = nil; messageHistory = [:]; deliveries = [:]; messageSummaries = [:]; cursors = [:]; roomExecutions = [:]
         roomActivities = [:]; roomTasks = [:]; roomWorkStates = [:]; draftTaskIDs = [:]; draftTaskTitles = [:]; optimisticRoomWork = [:]; roomSuspendedRuns = [:]; roomMessageStates = [:]
         pendingMessages = []; drafts = [:]; draftAttachments = [:]; draftMentions = [:]; draftReplies = [:]; draftReferences = [:]
         selectedRoomID = nil; activeRoomID = nil; historyEpoch = nil; roomVersions = [:]; roomStopEpochs = [:]; taskSnapshots = [:]; lastSyncAt = nil; modelSummary = .null
@@ -910,7 +968,14 @@ final class SummonStore {
             cached.work_state = nil
             return cached
         }
+        let cachedShelved = shelvedRooms.map { room in
+            var cached = room
+            cached.activities = nil
+            cached.work_state = nil
+            return cached
+        }
         return LocalSnapshot(endpoint: settings.storageKey, nodeID: activeNodeID, historyEpoch: historyEpoch, bots: bots, rooms: cachedRooms,
+            shelvedRooms: cachedShelved.isEmpty ? nil : cachedShelved,
             messageHistory: trimmedHistory, summaries: trimmedSummaries.isEmpty ? nil : trimmedSummaries, savedAt: lastSyncAt ?? Date())
     }
 
@@ -919,6 +984,10 @@ final class SummonStore {
         let botIDs = Set(saved.bots.map(\.id)), roomIDs = Set(saved.rooms.map(\.id))
         bots = bots.filter { !botIDs.contains($0.id) } + saved.bots
         rooms = rooms.filter { !roomIDs.contains($0.id) } + saved.rooms
+        if let savedShelved = saved.shelvedRooms {
+            let shelvedIDs = Set(savedShelved.map(\.id))
+            shelvedRooms = shelvedRooms.filter { !shelvedIDs.contains($0.id) } + savedShelved
+        }
         messageHistory.merge(saved.messageHistory) { _, latest in latest }
         if let savedSummaries = saved.summaries { messageSummaries.merge(savedSummaries) { _, latest in latest } }
         lastSyncAt = saved.savedAt

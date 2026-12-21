@@ -68,13 +68,50 @@ struct HubCardRow: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            avatarView
-            VStack(alignment: .leading, spacing: 6) {
-                notificationHeader
-                notificationBubble
+        if kind == "focus_handoff" {
+            let targetID = card["target_room_id"].string
+            let targetRoom = targetID.flatMap { store.room(id: $0) }
+            let label = targetRoom?.name ?? card["title"].string ?? "轻量主题"
+            let enabled = targetRoom != nil && onJumpRoom != nil
+            let pillText = targetRoom == nil ? "已展开「\(label)」· 已删除" : "已单独展开「\(label)」"
+            HStack {
+                Spacer(minLength: 0)
+                Button {
+                    if let id = targetRoom?.id { onJumpRoom?(id) }
+                } label: {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(Color.accentColor.opacity(enabled ? 0.85 : 0.35))
+                            .frame(width: 6, height: 6)
+                        Text(pillText)
+                            .summonFont(.caption)
+                            .foregroundStyle(enabled ? .secondary : .tertiary)
+                            .lineLimit(1)
+                        if enabled {
+                            Text("›")
+                                .summonFont(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(SummonTheme.surface.opacity(enabled ? 0.9 : 0.55), in: Capsule())
+                    .overlay { Capsule().strokeBorder(SummonTheme.hairline, lineWidth: 0.6) }
+                }
+                .buttonStyle(.plain)
+                .disabled(!enabled)
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 24)
+            .padding(.vertical, 4)
+        } else {
+            HStack(alignment: .top, spacing: 10) {
+                avatarView
+                VStack(alignment: .leading, spacing: 6) {
+                    notificationHeader
+                    notificationBubble
+                }
+                Spacer(minLength: 24)
+            }
         }
     }
 

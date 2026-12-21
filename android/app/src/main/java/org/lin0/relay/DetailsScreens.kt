@@ -172,11 +172,13 @@ fun RoomDetailsScreen(store: SummonStore, roomID: String, onBack: () -> Unit) {
             ) {
                 if (room != null) {
                     RoomSummary(room, directBot)
+                    if (room.isFocus && !room.isArchived) FocusLifecycleCard(room, canEdit)
+                    if (room.isGroup && !room.isHub && !room.isMaintenance && !room.isFocus && !room.isArchived) ShelfPolicyCard(room, canEdit)
                     if (room.isHub) HubSettings()
                     RoomShortcuts(room, directBot)
                     if (room.isGroup || directBot == null) Members(room, canEdit)
                     if (room.roomWorkspace != null || room.isGroup) RoomWorkspaces(room, canEdit)
-                    if (room.isProjectPlaybookRoom) ProjectPlaybook()
+                    if (room.isProjectPlaybookRoom) ProjectPlaybook(room)
                     if (room.pins.isNotEmpty()) Pins(room)
                     RoomActions(room, canEdit)
                 }
@@ -254,6 +256,136 @@ private fun RoomDetailsContext.RoomSummary(room: SummonRoom, directBot: SummonBo
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.textSecondary,
             )
+        }
+    }
+}
+
+@Composable
+private fun RoomDetailsContext.FocusLifecycleCard(room: SummonRoom, canEdit: Boolean) {
+    with(form) {
+        val suggested = room.attention?.promoteSuggested == true
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = palette.surfaceElevated,
+            border = BorderStroke(0.7.dp, if (suggested) palette.ok.copy(alpha = 0.55f) else palette.bubbleStroke),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    if (suggested) "这个轻量主题已持续推进，可随时升级为正式群聊" else "当前为 Summon 主群下的轻量关注主题",
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                )
+                Text(
+                    "升级为正式群聊会原地保留全部历史记录与工作区；不再关注时会自动温收纳进群助手。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary,
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        enabled = canEdit && !leaving,
+                        onClick = {
+                            leaving = true
+                            scope.launch {
+                                try {
+                                    store.promoteRoom(room)
+                                    error = null
+                                } catch (failure: Exception) {
+                                    error = failure.localizedMessage
+                                } finally {
+                                    leaving = false
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("升级为正式群聊", maxLines = 1) }
+                    if (!room.isShelved) {
+                        TextButton(
+                            enabled = canEdit && !leaving,
+                            onClick = {
+                                leaving = true
+                                scope.launch {
+                                    try {
+                                        store.shelveRoom(room)
+                                        onBack()
+                                    } catch (failure: Exception) {
+                                        error = failure.localizedMessage
+                                    } finally {
+                                        leaving = false
+                                    }
+                                }
+                            },
+                        ) { Text("收下收纳") }
+                    }
+                }
+                if (suggested) {
+                    TextButton(
+                        enabled = store.protocolReady && !leaving,
+                        onClick = { scope.launch { runCatching { store.dismissPromoteSuggestion(room) } } },
+                    ) { Text("暂保持轻量，不再提醒", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoomDetailsContext.ShelfPolicyCard(room: SummonRoom, canEdit: Boolean) {
+    with(form) {
+        val current = room.resolvedShelfPolicy
+        val options = listOf(
+            "auto" to "自动收纳",
+            "pinned" to "置顶常驻",
+            "quiet_background" to "后台静默",
+        )
+        val hint = when (current) {
+            "pinned" -> "置顶在主列表顶部，永不自动收纳进群助手。"
+            "quiet_background" -> "留在群助手静默运行，新消息与 Webhook 不顶回主列表。"
+            else -> "有新动态时留在主列表，长期冷却后自动温收纳进群助手。"
+        }
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = palette.surfaceElevated,
+            border = BorderStroke(0.7.dp, palette.bubbleStroke),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("侧栏收纳策略", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    options.forEach { (value, label) ->
+                        val active = current == value
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (active) MaterialTheme.colorScheme.onSurface else palette.surface,
+                            border = BorderStroke(0.6.dp, palette.hairline),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(enabled = canEdit && !leaving && !active) {
+                                    leaving = true
+                                    scope.launch {
+                                        try {
+                                            store.setRoomShelfPolicy(room, value)
+                                            error = null
+                                        } catch (failure: Exception) {
+                                            error = failure.localizedMessage
+                                        } finally {
+                                            leaving = false
+                                        }
+                                    }
+                                },
+                        ) {
+                            Text(
+                                label,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal),
+                                color = if (active) palette.background else MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                            )
+                        }
+                    }
+                }
+                Text(hint, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+            }
         }
     }
 }
@@ -463,7 +595,7 @@ private fun RoomDetailsContext.RoomWorkspaces(room: SummonRoom, canEdit: Boolean
 }
 
 @Composable
-private fun RoomDetailsContext.ProjectPlaybook() {
+private fun RoomDetailsContext.ProjectPlaybook(room: SummonRoom) {
     with(form) {
         Surface(
             shape = RoundedCornerShape(22.dp),
@@ -499,14 +631,15 @@ private fun RoomDetailsContext.ProjectPlaybook() {
                     HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = 0.6.dp, color = palette.hairline)
                     Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            "仅本群与工作引擎共读（线上基线、生效口径、探针避坑），随时可手改，后台做梦不会覆盖你的最新手改。",
+                            if (room.isArchived) "该群聊已停用封存，当前仅支持只读查看；移出停用后可继续编辑。"
+                            else "仅本群与工作引擎共读（线上基线、生效口径、探针避坑），随时可手改，后台做梦不会覆盖你的最新手改。",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.textSecondary,
                         )
                         OutlinedTextField(
                             value = playbookText,
                             onValueChange = { playbookText = it },
-                            enabled = playbookLoaded && !playbookSaving,
+                            enabled = !room.isArchived && playbookLoaded && !playbookSaving,
                             minLines = 6,
                             maxLines = 14,
                             placeholder = {
@@ -514,7 +647,7 @@ private fun RoomDetailsContext.ProjectPlaybook() {
                             },
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        PlaybookSaveBar()
+                        if (!room.isArchived) PlaybookSaveBar()
                         playbookNotice?.let {
                             Text(it, style = MaterialTheme.typography.bodySmall, color = palette.ok)
                         }
@@ -634,6 +767,32 @@ private fun RoomDetailsContext.RoomActions(room: SummonRoom, canEdit: Boolean) {
     with(form) {
         error?.let { SummonError(it) }
 
+        if (room.isShelved) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = palette.surfaceElevated,
+                border = BorderStroke(0.7.dp, palette.bubbleStroke),
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp).clip(RoundedCornerShape(16.dp))
+                    .clickable(enabled = canEdit && !leaving) {
+                        leaving = true
+                        scope.launch {
+                            try {
+                                store.unshelveRoom(room)
+                                error = null
+                            } catch (failure: Exception) {
+                                error = failure.localizedMessage
+                            } finally {
+                                leaving = false
+                            }
+                        }
+                    },
+            ) {
+                Box(Modifier.fillMaxWidth().padding(vertical = 14.dp), contentAlignment = Alignment.Center) {
+                    Text(if (room.isFocus) "拉回主群下拉" else "拉回主列表", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
+                }
+            }
+        }
+
         if (room.archivable && room.isArchived) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -655,7 +814,7 @@ private fun RoomDetailsContext.RoomActions(room: SummonRoom, canEdit: Boolean) {
                     },
             ) {
                 Box(Modifier.fillMaxWidth().padding(vertical = 14.dp), contentAlignment = Alignment.Center) {
-                    Text("移出归档", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
+                    Text("移出停用", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
                 }
             }
         }

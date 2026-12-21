@@ -193,6 +193,32 @@ data class SummonWorkspaceRef(
     }
 }
 
+data class SummonRoomAttention(
+    val energy: Double = 1.0,
+    val lastEvidenceAt: String? = null,
+    val keepAliveLocked: Boolean = false,
+    val promoteSuggested: Boolean = false,
+) {
+    fun toJson(): SummonJson = SummonJson.obj(
+        "energy" to SummonJson.Num(energy),
+        "last_evidence_at" to lastEvidenceAt.strOrNull(),
+        "keep_alive_locked" to SummonJson.Bool(keepAliveLocked),
+        "promote_suggested" to SummonJson.Bool(promoteSuggested),
+    )
+
+    companion object {
+        fun parse(json: SummonJson): SummonRoomAttention? {
+            if (json.obj == null) return null
+            return SummonRoomAttention(
+                energy = json["energy"].double ?: 1.0,
+                lastEvidenceAt = json["last_evidence_at"].string,
+                keepAliveLocked = json["keep_alive_locked"].bool == true,
+                promoteSuggested = json["promote_suggested"].bool == true,
+            )
+        }
+    }
+}
+
 data class SummonRoom(
     val id: String,
     val name: String,
@@ -205,6 +231,10 @@ data class SummonRoom(
     val deletable: Boolean = false,
     val archivable: Boolean = false,
     val archivedAt: String? = null,
+    val roomLifecycle: String? = null,
+    val shelvedAt: String? = null,
+    val shelfPolicy: String? = null,
+    val attention: SummonRoomAttention? = null,
     val leadBotId: String? = null,
     val roomWorkspace: SummonWorkspaceRef? = null,
     val attachedWorkspaces: List<SummonWorkspaceRef> = emptyList(),
@@ -220,8 +250,20 @@ data class SummonRoom(
 ) {
     val isHub: Boolean get() = id == SUMMON_HUB_ROOM_ID
     val isMaintenance: Boolean get() = id == BOT_MAINTENANCE_ROOM_ID
-    val isProjectPlaybookRoom: Boolean get() = isGroup && !isHub && !isMaintenance
+    val resolvedRoomLifecycle: String get() = when (roomLifecycle) {
+        "hub", "focus", "project" -> roomLifecycle
+        else -> if (isHub) "hub" else "project"
+    }
+    val isFocus: Boolean get() = resolvedRoomLifecycle == "focus"
     val isArchived: Boolean get() = !archivedAt.isNullOrBlank()
+    val isShelved: Boolean get() = !shelvedAt.isNullOrBlank() && !isArchived
+    val resolvedShelfPolicy: String get() = when {
+        isHub || isMaintenance -> "pinned"
+        shelfPolicy in setOf("auto", "pinned", "quiet_background") -> shelfPolicy!!
+        else -> "auto"
+    }
+    val isPinnedByPolicy: Boolean get() = resolvedShelfPolicy == "pinned" && !isHub && !isMaintenance
+    val isProjectPlaybookRoom: Boolean get() = isGroup && !isHub && !isMaintenance && !isFocus
     val resolvedInitiativePolicy: String get() = when (initiativePolicy) {
         "important_only", "ambient", "off" -> initiativePolicy
         else -> if (isHub) "ambient" else "important_only"
@@ -239,6 +281,10 @@ data class SummonRoom(
         "deletable" to SummonJson.Bool(deletable),
         "archivable" to SummonJson.Bool(archivable),
         "archived_at" to archivedAt.strOrNull(),
+        "room_lifecycle" to roomLifecycle.strOrNull(),
+        "shelved_at" to shelvedAt.strOrNull(),
+        "shelf_policy" to shelfPolicy.strOrNull(),
+        "attention" to (attention?.toJson() ?: SummonJson.Null),
         "lead_bot_id" to leadBotId.strOrNull(),
         "room_workspace" to (roomWorkspace?.toJson() ?: SummonJson.Null),
         "attached_workspaces" to SummonJson.Arr(attachedWorkspaces.map(SummonWorkspaceRef::toJson)),
@@ -261,6 +307,10 @@ data class SummonRoom(
             deletable = json["deletable"].bool == true,
             archivable = json["archivable"].bool == true,
             archivedAt = json["archived_at"].string,
+            roomLifecycle = json["room_lifecycle"].string,
+            shelvedAt = json["shelved_at"].string,
+            shelfPolicy = json["shelf_policy"].string,
+            attention = SummonRoomAttention.parse(json["attention"]),
             id = json["id"].string ?: throw SummonApiException.invalidResponse,
             name = json["name"].string ?: "会话",
             members = json["members"].array.orEmpty().mapNotNull { it.string },

@@ -184,6 +184,7 @@ html.dark .folder-action-btn.selected {
 .floating-menu-item span,
 .floating-menu-sub-item span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .floating-menu-item.expanded svg:last-child { transform: rotate(180deg); }
+.floating-menu-item.accent { color: var(--ok, #477a54); font-weight: 560; }
 .floating-menu-item.danger { color: var(--red); }
 .floating-menu-sep { height: 1px; background: var(--line); margin: 4px 6px; }
 .floating-menu-sub {

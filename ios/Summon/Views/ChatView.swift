@@ -124,6 +124,32 @@ struct ChatView: View {
             selectedPhotos = []
             Task { await stagePhotos(picked) }
         }
+        .onChange(of: store.lastFocusDetached) { _, detached in
+            guard isHub, let detached, let onJumpRoom else { return }
+            guard let targetID = detached["target_room_id"].string, !targetID.isEmpty,
+                  let triggerID = detached["trigger_message_id"].string, !triggerID.isEmpty else { return }
+            let draftEmpty = store.draft(for: roomID).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && files.isEmpty && replyID == nil && references.isEmpty
+            guard draftEmpty else { return }
+            let currentMsgs = store.messagesForRoom(roomID)
+            let latestUser = currentMsgs.last { $0.isOwn && ($0.foldedIntoRoomId ?? "").isEmpty }
+            let matchesTrigger = latestUser?.id == triggerID || (
+                !currentMsgs.contains(where: { $0.id == triggerID })
+                && currentMsgs.contains(where: { $0.card?["kind"].string == "focus_handoff" && $0.card?["trigger_message_id"].string == triggerID })
+            )
+            guard matchesTrigger else { return }
+            Task {
+                if store.room(id: targetID) == nil {
+                    await store.refresh(includeRemote: false)
+                }
+                let stillEmpty = store.draft(for: roomID).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && (store.draftAttachments[roomID]?.isEmpty ?? true)
+                if store.room(id: targetID) != nil && stillEmpty {
+                    store.lastFocusDetached = nil
+                    onJumpRoom(targetID)
+                }
+            }
+        }
         .summonSheet(isPresented: $showDetails) { NavigationStack { RoomDetailsView(roomID: roomID) } }
         .summonSheet(isPresented: $showModels) { ModelSettingsView() }
         .summonSheet(isPresented: $showExecutionHistory) {
@@ -214,11 +240,19 @@ struct ChatView: View {
                     } else if let room {
                         RoomAvatar(room: room, size: 24, showOutline: false, workingBotIDs: workingBotIDs, animated: !room.isArchived)
                     }
-                    Text(title)
-                        .summonFont(.subheadline, weight: .semibold)
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(title)
+                            .summonFont(.subheadline, weight: .semibold)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        if room?.isFocus == true && room?.isArchived != true {
+                            Text("轻量关注")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
+                    }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)

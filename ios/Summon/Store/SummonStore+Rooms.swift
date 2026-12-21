@@ -2,7 +2,11 @@ import Foundation
 
 extension SummonStore {
     func bot(id: String) -> SummonBot? { bots.first { $0.id == id } }
-    func room(id: String) -> SummonRoom? { rooms.first { $0.id == id } ?? archivedRooms.first { $0.id == id } }
+    func room(id: String) -> SummonRoom? {
+        rooms.first { $0.id == id }
+            ?? shelvedRooms.first { $0.id == id }
+            ?? archivedRooms.first { $0.id == id }
+    }
     func name(for message: SummonMessage) -> String {
         if message.isOwn { return userDisplayName }
         if let name = message.senderName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty { return name }
@@ -140,6 +144,44 @@ extension SummonStore {
         guard let revision = room.revision else { throw SummonAPIError.invalidResponse }
         _ = try await request(path: Self.roomPath(room.id) + "/restore", method: "POST", body: .object(["revision": .number(Double(revision))]))
         await refresh()
+    }
+
+    func promoteRoom(_ room: SummonRoom) async throws {
+        guard let revision = room.revision else { throw SummonAPIError.invalidResponse }
+        let updated = try await business(SummonRoom.self, Self.roomPath(room.id) + "/promote", "POST", .object(["revision": .number(Double(revision))]))
+        upsertRoom(updated)
+        await refresh(includeRemote: false)
+    }
+
+    func shelveRoom(_ room: SummonRoom) async throws {
+        guard let revision = room.revision else { throw SummonAPIError.invalidResponse }
+        let updated = try await business(SummonRoom.self, Self.roomPath(room.id) + "/shelve", "POST", .object(["revision": .number(Double(revision))]))
+        upsertRoom(updated)
+        await refresh(includeRemote: false)
+    }
+
+    func unshelveRoom(_ room: SummonRoom) async throws {
+        guard let revision = room.revision else { throw SummonAPIError.invalidResponse }
+        let updated = try await business(SummonRoom.self, Self.roomPath(room.id) + "/unshelve", "POST", .object(["revision": .number(Double(revision))]))
+        upsertRoom(updated)
+        await refresh(includeRemote: false)
+    }
+
+    func setRoomShelfPolicy(_ room: SummonRoom, policy: String) async throws {
+        guard let revision = room.revision else { throw SummonAPIError.invalidResponse }
+        let updated = try await business(
+            SummonRoom.self,
+            Self.roomPath(room.id) + "/shelf-policy",
+            "PATCH",
+            .object(["shelf_policy": .string(policy), "revision": .number(Double(revision))])
+        )
+        upsertRoom(updated)
+        await refresh(includeRemote: false)
+    }
+
+    func dismissPromoteSuggestion(_ room: SummonRoom) async throws {
+        let updated = try await business(SummonRoom.self, Self.roomPath(room.id) + "/dismiss-promote", "POST", .object([:]))
+        upsertRoom(updated)
     }
 
     func deleteGroup(_ room: SummonRoom) async throws {

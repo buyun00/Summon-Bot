@@ -15,6 +15,9 @@ struct HomeEntry: Identifiable {
     let sortDate: String
     let isHub: Bool
     let isSystem: Bool
+    let isFocus: Bool
+    let isShelved: Bool
+    let isArchived: Bool
     let isWorking: Bool
 
     var id: String { key }
@@ -67,6 +70,9 @@ extension ConversationListView {
                 sortDate: date,
                 isHub: room.id == summonHubRoomID,
                 isSystem: room.id == botMaintenanceRoomID,
+                isFocus: room.isFocus,
+                isShelved: room.isShelved,
+                isArchived: room.isArchived,
                 isWorking: activeBot != nil
             )
         }
@@ -76,7 +82,13 @@ extension ConversationListView {
         }
     }
 
-    func hubEntryLabel(_ hubEntry: HomeEntry) -> some View {
+    func hubEntryLabel(
+        _ hubEntry: HomeEntry,
+        focusCount: Int = 0,
+        anyFocusRunning: Bool = false,
+        focusExpanded: Bool = true,
+        onToggleFocus: (() -> Void)? = nil
+    ) -> some View {
         HStack(spacing: 14) {
             entryAvatar(hubEntry, size: 50)
                 .overlay(alignment: .bottomTrailing) {
@@ -88,13 +100,34 @@ extension ConversationListView {
                     }
                 }
             VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                HStack(alignment: .center, spacing: 8) {
                     Text(hubEntry.title)
                         .summonFont(.body, weight: .semibold)
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                     Spacer(minLength: 8)
-                    if !hubEntry.timestamp.isEmpty {
+                    if focusCount > 0, let onToggleFocus {
+                        Button(action: onToggleFocus) {
+                            HStack(spacing: 4) {
+                                if anyFocusRunning {
+                                    Circle()
+                                        .fill(Color.accentColor)
+                                        .frame(width: 5, height: 5)
+                                }
+                                Text("\(focusCount)")
+                                    .summonFont(.caption2, weight: .medium)
+                                    .foregroundStyle(.secondary)
+                                Text(focusExpanded ? "▾" : "▸")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(SummonTheme.background.opacity(0.75), in: Capsule())
+                            .overlay { Capsule().strokeBorder(SummonTheme.hairline, lineWidth: 0.6) }
+                        }
+                        .buttonStyle(.plain)
+                    } else if !hubEntry.timestamp.isEmpty {
                         Text(hubEntry.timestamp)
                             .summonFont(.caption2)
                             .foregroundStyle(.tertiary)

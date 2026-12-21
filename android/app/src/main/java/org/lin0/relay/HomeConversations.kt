@@ -113,7 +113,7 @@ internal fun HomeContext.Conversations(
         }
         item(key = "status") { ConnectionStatus() }
         if (hubEntry != null) {
-            item(key = "summon-hub-anchor") { HubAnchor(hubEntry) }
+            item(key = "summon-hub-anchor") { HubAnchor(hubEntry, sections.focusEntries) }
         }
         if (pinnedEntries.isNotEmpty()) {
             item(key = "pinned-shelf") { PinnedShelf(pinnedEntries) }
@@ -123,7 +123,7 @@ internal fun HomeContext.Conversations(
         } else {
             folders(this@Conversations, sections)
         }
-        if (allEntries.isEmpty() && store.archivedRooms.isEmpty() && !store.isLoading && store.protocolReady) {
+        if (allEntries.isEmpty() && sections.assistantRooms.isEmpty() && !store.isLoading && store.protocolReady) {
             item(key = "empty-workspace") {
                 Column(Modifier.fillMaxWidth().padding(top = 80.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("你的工作空间", style = MaterialTheme.typography.titleLarge)
@@ -227,46 +227,113 @@ private fun HomeContext.ConnectionStatus() {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun HomeContext.HubAnchor(hubEntry: HomeEntry) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = palette.surface,
-        border = BorderStroke(0.7.dp, palette.hairline),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .combinedClickable(
-                onClick = { openEntry(hubEntry) },
-                onLongClick = { ui.detailsTarget = HomeDetailsTarget.Room(hubEntry.roomId) },
-            ),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+private fun HomeContext.HubAnchor(hubEntry: HomeEntry, focusEntries: List<HomeEntry>) {
+    val hasFocus = focusEntries.isNotEmpty()
+    val anyFocusRunning = focusEntries.any { it.isWorking }
+    Column(Modifier.fillMaxWidth()) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = palette.surface,
+            border = BorderStroke(0.7.dp, palette.hairline),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .combinedClickable(
+                    onClick = { openEntry(hubEntry) },
+                    onLongClick = { ui.detailsTarget = HomeDetailsTarget.Room(hubEntry.roomId) },
+                ),
         ) {
-            HomeEntryAvatar(hubEntry, store.bots, 48.dp)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                HomeEntryAvatar(hubEntry, store.bots, 48.dp)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            hubEntry.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (hasFocus) {
+                            Surface(
+                                shape = CircleShape,
+                                color = palette.background.copy(alpha = 0.72f),
+                                border = BorderStroke(0.6.dp, palette.hairline),
+                                modifier = Modifier.clip(CircleShape).clickable { ui.focusDropdownOpen = !ui.focusDropdownOpen },
+                            ) {
+                                Row(
+                                    Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    if (anyFocusRunning) {
+                                        Box(Modifier.size(5.dp).clip(CircleShape).background(Color(0xFF0A84FF)))
+                                    }
+                                    Text("${focusEntries.size}", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                                    Text(if (ui.focusDropdownOpen) "▾" else "▸", style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
+                                }
+                            }
+                        } else if (hubEntry.timestamp.isNotEmpty()) {
+                            Text(hubEntry.timestamp, style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
+                        }
+                    }
                     Text(
-                        hubEntry.title,
-                        style = MaterialTheme.typography.titleMedium,
+                        hubEntry.preview,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (hubEntry.isWorking) palette.warn else palette.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
                     )
-                    if (hubEntry.timestamp.isNotEmpty()) {
-                        Text(hubEntry.timestamp, style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
+                }
+            }
+        }
+        if (hasFocus && ui.focusDropdownOpen) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 34.dp, end = 16.dp, top = 2.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier
+                        .width(1.dp)
+                        .height((focusEntries.size * 36).dp)
+                        .background(palette.hairline),
+                )
+                Column(Modifier.weight(1f).padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    focusEntries.forEach { focus ->
+                        val dotColor = when {
+                            focus.isWorking -> Color(0xFF0A84FF)
+                            focus.room.pendingPrompt != null -> Color(0xFFD97706)
+                            else -> palette.textTertiary.copy(alpha = 0.55f)
+                        }
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .combinedClickable(
+                                    onClick = { openEntry(focus) },
+                                    onLongClick = { ui.swipedRowKey = null; ui.actionEntry = focus },
+                                )
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(9.dp),
+                        ) {
+                            Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+                            Text(
+                                focus.title,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
-                Text(
-                    hubEntry.preview,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (hubEntry.isWorking) palette.warn else palette.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
         }
     }
@@ -307,15 +374,25 @@ private fun HomeContext.PinnedShelf(pinnedEntries: List<HomeEntry>) {
 
 @Composable
 private fun HomeContext.Conversation(entry: HomeEntry) {
+    val effectivePinned = if (entry.isSystem) org.isPinned(entry.key) else entry.room.isPinnedByPolicy
     HomeConversationRow(
         entry = entry,
         bots = store.bots,
-        isPinned = org.isPinned(entry.key),
+        isPinned = effectivePinned,
         isSwipedOpen = ui.swipedRowKey == entry.key,
         onSwipeOpenChanged = { open -> ui.swipedRowKey = if (open) entry.key else if (ui.swipedRowKey == entry.key) null else ui.swipedRowKey },
         onClick = { openEntry(entry) },
         onLongClick = { ui.swipedRowKey = null; ui.actionEntry = entry },
-        onTogglePin = { ui.swipedRowKey = null; updateOrg(org.togglePin(entry.key)) },
+        onTogglePin = {
+            ui.swipedRowKey = null
+            if (entry.isSystem || entry.isFocus || entry.isArchived) {
+                updateOrg(org.togglePin(entry.key))
+            } else {
+                val nextPolicy = if (effectivePinned) "auto" else "pinned"
+                updateOrg(if (nextPolicy == "pinned") org.copy(pinnedKeys = (org.pinnedKeys - entry.key) + entry.key) else org.copy(pinnedKeys = org.pinnedKeys - entry.key))
+                scope.launch { runCatching { store.setRoomShelfPolicy(entry.room, nextPolicy) } }
+            }
+        },
         onHide = { ui.swipedRowKey = null; updateOrg(org.setHidden(entry.key, true)) },
     )
 }
@@ -325,7 +402,7 @@ private fun LazyListScope.folders(home: HomeContext, sections: HomeSections) {
         val defaultEntries = sections.defaultEntries
         val unpinnedEntries = sections.unpinnedEntries
         val systemEntries = sections.systemEntries
-        if (defaultEntries.isNotEmpty() || store.archivedRooms.isNotEmpty()) {
+        if (defaultEntries.isNotEmpty() || sections.assistantRooms.isNotEmpty()) {
             val defaultCollapsed = DEFAULT_FOLDER_ID in org.collapsedIds
             item(key = "folder-header-default") {
                 FolderSectionHeader(
@@ -338,8 +415,8 @@ private fun LazyListScope.folders(home: HomeContext, sections: HomeSections) {
                 items(defaultEntries, key = { it.key }) { entry ->
                     Conversation(entry)
                 }
-                if (store.archivedRooms.isNotEmpty()) {
-                    item(key = "archive-assistant-row") { ArchiveRow() }
+                if (sections.assistantRooms.isNotEmpty()) {
+                    item(key = "archive-assistant-row") { ArchiveRow(sections.assistantRooms) }
                 }
             }
         }
@@ -391,7 +468,7 @@ private fun LazyListScope.folders(home: HomeContext, sections: HomeSections) {
 }
 
 @Composable
-private fun HomeContext.ArchiveRow() {
+private fun HomeContext.ArchiveRow(assistantRooms: List<SummonRoom>) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -408,11 +485,11 @@ private fun HomeContext.ArchiveRow() {
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("归档群助手", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium))
-                Text("${store.archivedRooms.size}", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                Text("群助手", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium))
+                Text("${assistantRooms.size}", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
             }
             Text(
-                store.archivedRooms.take(3).joinToString("、") { it.name },
+                assistantRooms.take(3).joinToString("、") { it.name },
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.textSecondary,
                 maxLines = 1,

@@ -94,6 +94,9 @@ function finishRoomTools(turn, message, toolResults) {
     if (part.name === 'send' && rec?.state === 'completed' && rec.result?.sent !== false && Boolean(rec.result?.message?.id)) {
       turn.cycleSentMessage = true;
     }
+    if (part.name === 'detach_to_focus' && rec?.state === 'completed' && Boolean(rec.result?.id)) {
+      turn.cycleSentMessage = true;
+    }
     if (part.name === 'update_task' && rec?.state === 'completed') {
       const nextStatus = rec.result?.status || part.arguments?.status;
       if (nextStatus === 'completed' || nextStatus === 'waiting' || nextStatus === 'awaiting_user') turn.cycleClosedTask = true;
@@ -111,9 +114,22 @@ function finishRoomTools(turn, message, toolResults) {
     }
   }
   if (!job.hasNewInput(turn.boundary.current.map(event => event.id))) {
+    const hasToolError = Array.isArray(toolResults) && toolResults.some(res => res?.isError);
+    if (!hasToolError && toolCalls.length > 0 && toolCalls.every(part => part.name === 'detach_to_focus')) {
+      const allDetached = toolCalls.every(part => {
+        const rec = callRecordsByModelId.get(part.id);
+        return rec?.state === 'completed' && Boolean(rec.result?.id);
+      });
+      if (allDetached) {
+        turn.outcome = responseResult(message, completedEvents);
+        inbox.putRun({ id: runId, model_outcome: turn.outcome, model_outcome_uses_view: turn.authorizedView });
+        job.finishInput();
+        turn.terminalOutputCompleted = true;
+        return { action: 'end' };
+      }
+    }
     const allowedEndTools = new Set(['send', 'open_session', 'send_input', 'update_task']);
     if (toolCalls.length > 0 && toolCalls.every(part => allowedEndTools.has(part.name))) {
-      const hasToolError = Array.isArray(toolResults) && toolResults.some(res => res?.isError);
       if (!hasToolError) {
         const sendCalls = toolCalls.filter(part => part.name === 'send');
         const dispatchCalls = toolCalls.filter(part => part.name === 'open_session' || part.name === 'send_input');

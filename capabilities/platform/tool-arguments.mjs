@@ -1,3 +1,4 @@
+import { summonHubRoomId } from '../bot-management/roles.mjs';
 import { reject } from './contract.mjs';
 import { stripHandlePrefix, ToolHandles } from './tool-handles.mjs';
 
@@ -58,6 +59,15 @@ export class ToolArguments {
               ? this.handles.resolve(item, 'workspace', context, { roomId: currentRoomId })
               : item
           ));
+        }
+        break;
+      }
+      case 'detach_to_focus': {
+        if (Array.isArray(args.carry_message_ids)) {
+          const scopeRoomId = currentRoomId || summonHubRoomId;
+          args.carry_message_ids = args.carry_message_ids.map(item =>
+            this.handles.resolve(item, 'event', context, { roomId: scopeRoomId }),
+          );
         }
         break;
       }

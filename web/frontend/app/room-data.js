@@ -269,6 +269,15 @@ export function applyRoomWorkState(roomId, workState) {
       ...(!workState.summary?.visible ? { activities: [] } : {}),
     };
   }
+  const shelvedIdx = (state.shelvedRooms || []).findIndex(item => item.id === roomId);
+  if (shelvedIdx >= 0) {
+    state.shelvedRooms[shelvedIdx] = {
+      ...state.shelvedRooms[shelvedIdx],
+      tasks: Array.isArray(workState.tasks) ? workState.tasks : [],
+      work_state: workState,
+      ...(!workState.summary?.visible ? { activities: [] } : {}),
+    };
+  }
   const cached = ui.messageCache.get(roomId);
   if (cached?.snapshot) {
     cached.snapshot = { ...cached.snapshot, tasks: Array.isArray(workState.tasks) ? workState.tasks : [], work_state: workState };
@@ -283,6 +292,10 @@ export function projectRoomSnapshot({ room, activities, tasks, work_state }) {
   const activeIndex = state.rooms.findIndex(item => item.id === id);
   if (room && activeIndex >= 0 && room.revision >= state.rooms[activeIndex].revision) {
     state.rooms[activeIndex] = { ...state.rooms[activeIndex], ...room, activities, tasks: nextTasks, ...(work_state ? { work_state } : {}) };
+  }
+  const shelvedIndex = (state.shelvedRooms || []).findIndex(item => item.id === id);
+  if (room && shelvedIndex >= 0 && room.revision >= state.shelvedRooms[shelvedIndex].revision) {
+    state.shelvedRooms[shelvedIndex] = { ...state.shelvedRooms[shelvedIndex], ...room, activities, tasks: nextTasks, ...(work_state ? { work_state } : {}) };
   }
   const archivedIndex = (state.archivedRooms || []).findIndex(item => item.id === id);
   if (room && archivedIndex >= 0 && room.revision >= state.archivedRooms[archivedIndex].revision) {
@@ -336,7 +349,11 @@ export async function restoreCachedState() {
     if (savedUpdateSession) restoreClientSession({ ...session, ...savedUpdateSession, attachments: { ...session?.attachments, ...savedUpdateSession.attachments } });
     if (generation === ui.nodeGeneration && cached) {
       ui.stateSnapshot = cached.snapshot; ui.stateCursor = cached.cursor;
-      Object.assign(state, cached.snapshot, { rooms:[...cached.snapshot.rooms], archivedRooms:[...(cached.snapshot.archivedRooms || [])] });
+      Object.assign(state, cached.snapshot, {
+        rooms:[...cached.snapshot.rooms],
+        shelvedRooms:[...(cached.snapshot.shelvedRooms || [])],
+        archivedRooms:[...(cached.snapshot.archivedRooms || [])],
+      });
       if (state.uiPreferences) applyServerUiPreferences(state.uiPreferences);
       globalThis.SummonModels.sync(state.modelSettings);
       globalThis.SummonModels.syncEngines?.(state.engines);

@@ -12,8 +12,8 @@ import { renderDetailPanel } from './room-details.js';
 import { captureChatScroll, installChatScrollTracking, restoreChatScroll } from './scroll.js';
 import {
   DRAFT_ROOM_ID, NEW_GROUP_SUGGESTIONS, botById, composerKey, currentBot, directRoom,
-  eggBotMember, isArchivedRoom, isSummonHubRoom, mergedRoomMessages, profileBot, roomById,
-  roomPresentation, state, ui,
+  eggBotMember, isArchivedRoom, isFocusRoom, isSummonHubRoom, mergedRoomMessages, profileBot,
+  roomById, roomPresentation, state, ui,
 } from './state.js';
 import { buildTimelineCtx, findPromptAnswer, isInternalOnlyMessage, resolveMessageAcks } from './timeline.js';
 import {
@@ -99,8 +99,8 @@ function chatView(room) {
 function chatComposerHtml(room, archived) {
   return archived
       ? `<div class="composer-wrap"><div class="archived-room-bar" role="status">
-          <div class="archived-room-bar-copy">${icon('archive', 18)}<span>该群聊已归档到群助手，Bot 自动唤醒已暂停，历史记录与资料均已保留。</span></div>
-          <button type="button" class="primary-button small-button" data-action="restore-room" data-id="${esc(room.id)}">移出归档继续聊天</button>
+          <div class="archived-room-bar-copy">${icon('archive', 18)}<span>该群聊已停用封存，Bot 自动唤醒与 Webhook 已暂停，历史记录与资料均已保留。</span></div>
+          <button type="button" class="primary-button small-button" data-action="restore-room" data-id="${esc(room.id)}">移出停用继续聊天</button>
         </div></div>`
       : `<div class="composer-wrap">
           <div class="composer-banners"></div>
@@ -188,19 +188,19 @@ function patchChatHeader(refs, { room, title, archived, members, bot, liveWork, 
   const headerAvatarState = bot
     ? `${bot.id}:${botAvatarSig(bot)}:${workingBotIds.has(bot.id) ? 1 : 0}`
     : `${(room.members || []).slice(0, 4).map(id => `${id}:${botById(id) ? botAvatarSig(id) : ''}:${workingBotIds.has(id) ? 1 : 0}`).join('|')}`;
-  const headerSig = `${room.id}|${title}|${archived}|${members.length}|${liveWork ? `${liveWork.headerText}|${liveWork.startedAt}|${liveWork.hasWaitingInput}|${liveWork.isQuiet}` : ''}|${isHub ? `${activeHubFilter}|${ui.menu === 'hub-filter'}` : ''}|${!!ui.detailOpen}|${bot ? botActivity(bot).text : ''}|${headerAvatarState}`;
+  const headerSig = `${room.id}|${title}|${archived}|${room.room_lifecycle || ''}|${members.length}|${liveWork ? `${liveWork.headerText}|${liveWork.startedAt}|${liveWork.hasWaitingInput}|${liveWork.isQuiet}` : ''}|${isHub ? `${activeHubFilter}|${ui.menu === 'hub-filter'}` : ''}|${!!ui.detailOpen}|${bot ? botActivity(bot).text : ''}|${headerAvatarState}`;
   if (refs._headerSig !== headerSig) {
     const hadFilterMenu = Boolean($('.hub-filter-menu', refs.header));
     refs._headerSig = headerSig;
     const subtitleHtml = archived
-      ? `<small>${esc(`已归档 · ${members.length} 位伙伴`)}</small>`
+      ? `<small>${esc(`已停用 · ${members.length} 位伙伴`)}</small>`
       : liveWork
         ? `<small class="chat-title-live ${liveWork.hasWaitingInput ? 'is-waiting' : liveWork.isQuiet ? 'is-quiet' : ''}">
             <i class="chat-title-live-dot" aria-hidden="true"></i>
             <span>${esc(liveWork.headerText)}</span>
             <span class="chat-title-live-timer" data-live-timer data-started-at="${liveWork.startedAt}">${esc(formatElapsedClock(liveWork.elapsedMs))}</span>
           </small>`
-        : (isHub ? '<small>日常 · 随时开口</small>' : isGroup ? `<small>${esc(`${members.length} 位伙伴`)}</small>` : bot ? `<small>${esc(botActivity(bot).text)}</small>` : '');
+        : (isHub ? '<small>日常 · 随时开口</small>' : isFocusRoom(room) ? '<small>轻量关注</small>' : isGroup ? `<small>${esc(`${members.length} 位伙伴`)}</small>` : bot ? `<small>${esc(botActivity(bot).text)}</small>` : '');
     const hubFilterMenu = isHub && ui.menu === 'hub-filter'
       ? `<div class="context-menu hub-filter-menu" role="menu" aria-label="按类型筛选">
           ${Object.entries(HUB_FILTER_LABELS).map(([k, label]) => `<button type="button" data-action="hub-filter-set" data-filter="${k}" class="${activeHubFilter === k ? 'is-active' : ''}"><span>${label}</span>${activeHubFilter === k ? icon('check', 15) : ''}</button>`).join('')}
@@ -218,7 +218,7 @@ function patchChatHeader(refs, { room, title, archived, members, bot, liveWork, 
       <button type="button" class="chat-title-pill ${liveWork ? 'is-working' : ''}" data-action="toggle-details" aria-expanded="${!!ui.detailOpen}" title="${isHub ? '查看待触发提醒、常驻伙伴与偏好' : '展开右侧会话详情侧栏'}">${bot ? avatar(bot.id,30,`slot:title:${room.id}`,workingBotIds.has(bot.id) ? 'work' : 'idle') : groupAvatar(room,30,`slot:title-group:${room.id}`)}
         <span class="chat-title-copy"><strong>${esc(title)}</strong>${subtitleHtml}</span></button>
       <div class="chat-header-actions">${archived
-          ? `<button type="button" class="secondary-button small-button" data-action="restore-room" data-id="${esc(room.id)}">移出归档</button>`
+          ? `<button type="button" class="secondary-button small-button" data-action="restore-room" data-id="${esc(room.id)}">移出停用</button>`
           : hubHeaderActions}</div>`;
     window.SummonAvatars?.hydrate?.(refs.header);
     if (!hadFilterMenu && isHub && ui.menu === 'hub-filter') {
@@ -248,9 +248,17 @@ function taskHandoffs(room, timeline) {
 }
 
 function visibleChatTimeline(timeline, isHub, activeHubFilter) {
+  const foldedIds = new Set();
+  if (isHub) {
+    for (const msg of timeline) {
+      if (msg?.card?.kind === 'focus_handoff' && Array.isArray(msg.card.folded_message_ids)) {
+        for (const id of msg.card.folded_message_ids) foldedIds.add(id);
+      }
+    }
+  }
   const baseVisible = timeline
     .filter(message => !message.promptResponse && !isInternalOnlyMessage(message))
-    .filter(message => !(isHub && isLegacySupersededHubCard(message)));
+    .filter(message => !(isHub && (isLegacySupersededHubCard(message) || message.foldedIntoRoomId || foldedIds.has(message.id))));
   const mergedHubStream = isHub
     ? [...baseVisible, ...collectHubLiveItems()].sort((a, b) => (parseTimestampMs(a.createdAt) || 0) - (parseTimestampMs(b.createdAt) || 0))
     : baseVisible;

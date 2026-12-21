@@ -9,11 +9,11 @@ export class ExecutionLifecycle {
   botStops;
 
   constructor({
-    store, emit, manager, calls, executions, deliveries, tasks, cognitionResolver, cognitionStore,
+    store, emit, manager, calls, executions, deliveries, tasks, cognitionResolver, cognitionStore, attentionSurface,
     getRoom, getRuntime, getFiles, getExec, assertSessionAuthority,
   }) {
     Object.assign(this, {
-      store, emit, manager, calls, executions, deliveries, tasks, cognitionResolver, cognitionStore,
+      store, emit, manager, calls, executions, deliveries, tasks, cognitionResolver, cognitionStore, attentionSurface,
       getRoom, getRuntime, getFiles, getExec, assertSessionAuthority,
     });
   }
@@ -114,10 +114,70 @@ export class ExecutionLifecycle {
   }
 
   async restoreRoom(roomId, revision, actor = user) {
-    const result = this.getRoom().restoreRoom(roomId, revision, actor);
-    this.emit('room', result);
+    const saved = this.getRoom().restoreRoom(roomId, revision, actor, { publish: false });
+    try {
+      this.attentionSurface?.recordRoomEvidence?.(saved.id, {
+        kind: 'user_action',
+        evidenceId: `restore:${saved.id}:${saved.revision}`,
+        energy: 0.85,
+      });
+    } catch {}
+    const result = this.getRoom().publishRoom(saved);
     this.emit('webhooks', { room_id: result.id, action: 'room_restored' });
     return result;
+  }
+
+  promoteRoom(roomId, revision, actor = user) {
+    const saved = this.getRoom().promoteRoom(roomId, revision, actor, { publish: false });
+    try {
+      this.attentionSurface?.syncLifecycleHalfLife?.(saved.id, 'project');
+      this.attentionSurface?.recordRoomEvidence?.(saved.id, {
+        kind: 'user_action',
+        evidenceId: `promote:${saved.id}:${saved.revision}`,
+        energy: 0.9,
+        halfLifeHours: 168,
+      });
+    } catch {}
+    return this.getRoom().publishRoom(saved);
+  }
+
+  shelveRoom(roomId, revision, actor = user) {
+    const saved = this.getRoom().shelveRoom(roomId, revision, actor, { publish: false });
+    if (saved.room_lifecycle === 'focus') {
+      try { this.attentionSurface?.resolveRoomLifecycleTension?.(saved.id, '用户已收下并收纳进群助手'); } catch {}
+    }
+    return this.getRoom().publishRoom(saved);
+  }
+
+  unshelveRoom(roomId, revision, actor = user) {
+    const saved = this.getRoom().unshelveRoom(roomId, revision, actor, { publish: false });
+    try {
+      this.attentionSurface?.recordRoomEvidence?.(saved.id, {
+        kind: 'user_action',
+        evidenceId: `unshelve:${saved.id}:${saved.revision}`,
+        energy: 0.85,
+      });
+      this.attentionSurface?.reconcile?.(Date.now(), { force: true, protectRoomIds: [saved.id] });
+    } catch {}
+    return this.getRoom().publishRoom(this.store.get('rooms', saved.id) || saved);
+  }
+
+  setRoomShelfPolicy(roomId, policy, revision, actor = user) {
+    const saved = this.getRoom().setShelfPolicy(roomId, policy, revision, actor, { publish: false });
+    if (policy === 'pinned') {
+      try {
+        this.attentionSurface?.recordRoomEvidence?.(saved.id, {
+          kind: 'user_action',
+          evidenceId: `pin:${saved.id}:${saved.revision}`,
+          energy: 0.9,
+        });
+      } catch {}
+    }
+    return this.getRoom().publishRoom(saved);
+  }
+
+  dismissPromoteSuggestion(roomId, actor = user) {
+    return this.getRoom().dismissPromoteSuggestion(roomId, actor);
   }
 
   async #stopRoomTarget(kind, item, actor, results) {

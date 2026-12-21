@@ -571,6 +571,23 @@ export class WebhookManager {
     if (!receipt) failAndLog('no_target_bot', '目标群内暂无可用 Bot 处理该事件', 409);
     if (!receipt.deduplicated) {
       try { this.platform.nerves?.onWebhookSignal?.(webhook, payload, receipt.event_id ? { id: receipt.event_id } : null); } catch {}
+      try {
+        if (webhook.mode === 'event') {
+          const latestRoom = this.platform.store.get('rooms', room.id);
+          if (latestRoom && !latestRoom.archivedAt && latestRoom.shelved_at && latestRoom.shelf_policy !== 'quiet_background') {
+            this.platform.store.save('rooms', {
+              id: latestRoom.id,
+              shelved_at: null,
+              revision: (latestRoom.revision ?? 0) + 1,
+            });
+          }
+          this.platform.attentionSurface?.recordRoomEvidence?.(room.id, {
+            kind: 'external_event',
+            evidenceId: receipt.event_id || `webhook:${webhook.id}:${Date.now()}`,
+            energy: 0.85,
+          });
+        }
+      } catch {}
       if (receipt.event_id) this.platform.runtime?.wake?.();
       this.platform.emit('room', { id: room.id });
     }

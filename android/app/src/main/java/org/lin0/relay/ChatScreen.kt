@@ -118,6 +118,27 @@ fun ChatScreen(
     val palette = LocalSummonPalette.current
     val scope = rememberCoroutineScope()
     val room = store.room(roomID)
+    val lastDetached = store.lastFocusDetached
+    LaunchedEffect(lastDetached, roomID) {
+        if (room?.isHub != true || lastDetached == null || onJumpRoom == null) return@LaunchedEffect
+        val targetId = lastDetached["target_room_id"].string?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val triggerId = lastDetached["trigger_message_id"].string?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val draftEmpty = store.draft(roomID).isBlank() && store.draftAttachments[roomID].isNullOrEmpty() && store.draftReplies[roomID].isNullOrBlank()
+        if (!draftEmpty) return@LaunchedEffect
+        val currentMsgs = store.messagesForRoom(roomID)
+        val latestUser = currentMsgs.lastOrNull { it.isOwn && it.foldedIntoRoomId.isNullOrBlank() }
+        val matchTrigger = latestUser?.id == triggerId || (
+            currentMsgs.none { it.id == triggerId } && currentMsgs.any { it.card?.get("kind")?.string == "focus_handoff" && it.card["trigger_message_id"].string == triggerId }
+        )
+        if (!matchTrigger) return@LaunchedEffect
+        if (store.room(targetId) == null) {
+            store.refresh(includeRemote = false)
+        }
+        if (store.room(targetId) != null && store.draft(roomID).isBlank() && store.draftAttachments[roomID].isNullOrEmpty()) {
+            store.lastFocusDetached = null
+            onJumpRoom(targetId)
+        }
+    }
     val ui = remember(roomID) { ChatRoomUi() }
     val viewport = remember { ChatViewport() }
     val chat = ChatRoomContext(store, roomID, room, scope, palette, ui, viewport)
@@ -244,13 +265,23 @@ private fun BoxScope.ChatHeader(chat: ChatRoomContext, topBarClearance: Dp, work
                     } else if (room != null) {
                         RoomAvatar(room, store.bots, 24.dp, showOutline = false, workingBotIDs = workingBotIDs, animated = !room.isArchived)
                     }
-                    Text(
-                        title,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 190.dp),
-                    )
+                    Column(horizontalAlignment = Alignment.Start) {
+                        Text(
+                            title,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 190.dp),
+                        )
+                        if (room?.isFocus == true && !room.isArchived) {
+                            Text(
+                                "轻量关注",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textTertiary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                 }
             }
             if (isHub) HubFilter(ui, palette)

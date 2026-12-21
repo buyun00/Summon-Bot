@@ -123,10 +123,22 @@ export const isFolderCollapsed = id => homeOrg.collapsedIds.includes(id);
 
 export const folderIdForEntry = key => homeOrg.folders.find(f => Array.isArray(f.keys) && f.keys.includes(key))?.id || null;
 
+export function setPinEntryLocal(key, pinned) {
+  const has = isPinnedEntry(key);
+  if (pinned && !has) {
+    homeOrg.pinnedKeys = [...homeOrg.pinnedKeys, key];
+    saveHomeOrg();
+  } else if (!pinned && has) {
+    homeOrg.pinnedKeys = homeOrg.pinnedKeys.filter(k => k !== key);
+    saveHomeOrg();
+  }
+}
+
 export function togglePinEntry(key) {
-  if (isPinnedEntry(key)) homeOrg.pinnedKeys = homeOrg.pinnedKeys.filter(k => k !== key);
-  else homeOrg.pinnedKeys = [...homeOrg.pinnedKeys, key];
-  saveHomeOrg(); renderTopbar();
+  const nextPinned = !isPinnedEntry(key);
+  setPinEntryLocal(key, nextPinned);
+  renderTopbar();
+  return nextPinned;
 }
 
 export function moveEntryToFolder(key, folderId) {

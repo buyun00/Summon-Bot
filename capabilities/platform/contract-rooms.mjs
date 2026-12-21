@@ -266,4 +266,17 @@ export const roomTools = [
   ['configure_room', 'Update Room title, membership, pins, initiative_policy, room_presentation, or attached_workspaces (external host code/project directories; the Room’s own default workspace is always present) at its current revision (omit room for current Room).',
     mObj({ room: text, revision: integer, title: text, attached_workspaces: array(text), initiative_policy: oneOf('important_only', 'ambient', 'off'), room_presentation: oneOf('work', 'companion'), add_members: array(text), remove_members: array(text), pin_add: array(mRef), pin_remove: array(mRef) }, ['revision']),
     object({ room: refOrId, revision: integer, title: text, attached_workspaces: { anyOf: [array(refOrId), { type: 'null' }] }, initiative_policy: oneOf('important_only', 'ambient', 'off'), room_presentation: oneOf('work', 'companion'), add_members: array(principal), remove_members: array(principal), pin_add: array(ref), pin_remove: array(ref) }, ['revision'])],
+  ['detach_to_focus', 'Summon Hub lead only: smoothly detach a deepening topic or quick multi-step task from the Summon Hub into a lightweight Focus item (dropdown under Summon, max 5) so it continues cleanly without Hub noise. Pass a concise title, the exact carry_message_ids (#seq or event id) belonging strictly to this topic (NEVER carry unrelated notifications or other Q&A), and an optional opening_note if work should continue immediately in the new Focus. After calling detach_to_focus, do NOT reply or open sessions in the Hub — the Hub automatically shows a quiet signpost pill and your Focus clone takes over immediately.',
+    mObj({
+      title: { type: 'string', description: 'Concise topic title (e.g. "家用 NAS 选型对比", "12 月发票整理").' },
+      carry_message_ids: { type: 'array', items: text, description: 'Exact message IDs or #seq from the Summon Hub belonging strictly to this topic (user & Bot messages to migrate in order).' },
+      opening_note: { type: 'string', description: 'Optional concise goal/constraints handoff for the new Focus clone to continue immediately without showing an extra chat bubble.' },
+      initial_half_life_hours: { type: 'number', description: 'Optional decay half-life in hours (default 24).' },
+    }, ['title', 'carry_message_ids']),
+    object({
+      title: text,
+      carry_message_ids: array(eventOrId),
+      opening_note: text,
+      initial_half_life_hours: { type: 'number', minimum: 1, maximum: 720 },
+    }, ['title', 'carry_message_ids'])],
 ];

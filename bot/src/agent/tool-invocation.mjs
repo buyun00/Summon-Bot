@@ -31,6 +31,7 @@ function slimLocalCallResult(tool, id, result) {
   if (!result || typeof result !== 'object') return { call_id_ref: id };
   return {
     call_id_ref: id,
+    ...(result.id ? { id: result.id } : {}),
     ...(result.sent !== undefined ? { sent: result.sent } : {}),
     ...(result.executed !== undefined ? { executed: result.executed } : {}),
     ...(result.message?.id ? { message: { id: result.message.id, ...(result.message.sequence !== undefined ? { sequence: result.message.sequence } : {}) } } : {}),
@@ -178,7 +179,7 @@ function trackRoomActivity(engine, job, name, id, result) {
   if (result?.executed === false && result?.status === 'room_activity_changed' && Number.isSafeInteger(result.latest_activity_seq)) {
     job.seenRoomActivitySeq = Math.max(job.seenRoomActivitySeq ?? 0, result.latest_activity_seq);
   } else if (job.conversation?.kind === 'room' && job.conversation?.space?.kind === 'room' && !job.conversation?.session_id &&
-      (name === 'open_session' || name === 'create_bot' || name === 'create_room' || name === 'configure_room' || name === 'send')) {
+      (name === 'open_session' || name === 'create_bot' || name === 'create_room' || name === 'detach_to_focus' || name === 'configure_room' || name === 'send')) {
     job.ownRunActivityCallIds?.add(id);
     const latestAct = engine.platform.currentRoomActivitySeq?.(job.conversation.space.id);
     if (Number.isSafeInteger(latestAct)) job.seenRoomActivitySeq = Math.max(job.seenRoomActivitySeq ?? 0, latestAct);

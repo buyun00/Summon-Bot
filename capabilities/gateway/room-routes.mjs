@@ -21,6 +21,7 @@ function roomMemory(id, { method, args }, { platform, emit }) {
   if (!targetRoom) reject('room_not_found', '会话不存在', 404);
   if (method === 'GET') return memoryView(id, targetRoom, readRoomMemory(platform.dataRoot, id));
   if (method === 'PUT' || method === 'POST') {
+    if (targetRoom.archivedAt) reject('room_archived', '该群聊已停用封存，请先移出停用后再修改项目活规矩。', 409);
     const expectedMtimeMs = typeof args.expected_mtime_ms === 'number' && Number.isFinite(args.expected_mtime_ms)
       ? args.expected_mtime_ms : null;
     const saved = writeRoomMemory(platform.dataRoot, id, String(args.content ?? ''), { expectedMtimeMs });
@@ -128,6 +129,18 @@ export function routeRooms(request, services) {
         ? platform.archiveRoom(id, args.revision, user)
         : platform.restoreRoom(id, args.revision, user);
     }
+  }
+  if ((match = path.match(/^\/api\/rooms\/([^/]+)\/(promote|shelve|unshelve|dismiss-promote)$/)) && method === 'POST') {
+    const id = decodeURIComponent(match[1]);
+    const op = match[2];
+    if (op === 'promote') return platform.promoteRoom(id, args.revision, user);
+    if (op === 'shelve') return platform.shelveRoom(id, args.revision, user);
+    if (op === 'unshelve') return platform.unshelveRoom(id, args.revision, user);
+    if (op === 'dismiss-promote') return platform.dismissPromoteSuggestion(id, user);
+  }
+  if ((match = path.match(/^\/api\/rooms\/([^/]+)\/shelf-policy$/)) && method === 'PATCH') {
+    const id = decodeURIComponent(match[1]);
+    return platform.setRoomShelfPolicy(id, args.shelf_policy, args.revision, user);
   }
   if ((match = path.match(/^\/api\/rooms\/([^/]+)\/memory$/))) {
     return roomMemory(decodeURIComponent(match[1]), request, services);

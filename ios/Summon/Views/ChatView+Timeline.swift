@@ -18,7 +18,7 @@ extension ChatView {
     private var hubLiveQuestions: [HubLiveQuestion] {
         guard isHub else { return [] }
         var out: [HubLiveQuestion] = []
-        for r in store.rooms where !r.isArchived && !r.isHub {
+        for r in (store.rooms + store.shelvedRooms) where !r.isArchived && !r.isHub {
             let list = r.pending_prompts ?? (r.pending_prompt.map { [$0] } ?? [])
             for p in list {
                 out.append(HubLiveQuestion(id: "q:\(r.id):\(p.message_id)", room: r, pending: p))
@@ -42,8 +42,16 @@ extension ChatView {
 
     var messages: [SummonMessage] { store.messagesForRoom(roomID) }
     var visibleMessages: [SummonMessage] {
-        messages.filter { msg in
+        let foldedBySignpost: Set<String> = isHub
+            ? Set(messages.flatMap { msg in
+                msg.card?["kind"].string == "focus_handoff"
+                    ? (msg.card?["folded_message_ids"].array?.compactMap(\.string) ?? [])
+                    : []
+            })
+            : []
+        return messages.filter { msg in
             if msg.isInternalOnly { return false }
+            if !(msg.foldedIntoRoomId ?? "").isEmpty || foldedBySignpost.contains(msg.id) { return false }
             if isHub && isLegacySupersededHubCard(msg) { return false }
             if isHub && hubFilter != "all" {
                 if hubFilter == "question" || hubFilter == "idea" { return false }

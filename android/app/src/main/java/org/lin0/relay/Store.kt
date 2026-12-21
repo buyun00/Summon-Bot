@@ -30,13 +30,19 @@ class SummonStore(internal val app: Context) {
     var filterNodeID by mutableStateOf<String?>(null)
     var remoteNodeRooms by mutableStateOf<Map<String, List<SummonRoom>>>(emptyMap())
         internal set
+    var remoteNodeShelvedRooms by mutableStateOf<Map<String, List<SummonRoom>>>(emptyMap())
+        internal set
     var remoteNodeBots by mutableStateOf<Map<String, List<SummonBot>>>(emptyMap())
         internal set
     var bots by mutableStateOf<List<SummonBot>>(emptyList())
         internal set
     var rooms by mutableStateOf<List<SummonRoom>>(emptyList())
         internal set
+    var shelvedRooms by mutableStateOf<List<SummonRoom>>(emptyList())
+        internal set
     var archivedRooms by mutableStateOf<List<SummonRoom>>(emptyList())
+        internal set
+    var lastFocusDetached by mutableStateOf<SummonJson?>(null)
         internal set
     var pendingMessages by mutableStateOf<List<SummonPendingMessage>>(emptyList())
         internal set
@@ -292,6 +298,7 @@ class SummonStore(internal val app: Context) {
         otherComposers.clear()
         hubNodes = emptyList()
         remoteNodeRooms = emptyMap()
+        remoteNodeShelvedRooms = emptyMap()
         remoteNodeBots = emptyMap()
         activeNodeID = null
         filterNodeID = null
@@ -312,6 +319,7 @@ class SummonStore(internal val app: Context) {
         otherComposers.clear()
         hubNodes = emptyList()
         remoteNodeRooms = emptyMap()
+        remoteNodeShelvedRooms = emptyMap()
         remoteNodeBots = emptyMap()
         activeNodeID = null
         filterNodeID = null
@@ -344,6 +352,7 @@ class SummonStore(internal val app: Context) {
         client = api.forNode(id)
         if (id != null) {
             rooms = remoteNodeRooms[id].orEmpty()
+            shelvedRooms = remoteNodeShelvedRooms[id].orEmpty()
             bots = remoteNodeBots[id].orEmpty()
             otherComposers.remove(id)?.let(::loadComposer)
         }
@@ -395,10 +404,26 @@ class SummonStore(internal val app: Context) {
     internal fun upsertRoom(room: SummonRoom) {
         val before = room(room.id)
         if (before != null && (room.revision ?: 0) < (before.revision ?: 0)) return
-        if (archivedRooms.any { it.id == room.id }) archivedRooms = archivedRooms.map { if (it.id == room.id) room else it }
-        else if (before != null) rooms = rooms.map { if (it.id == room.id) room else it }
-        else if (room.isArchived) archivedRooms = archivedRooms + room
-        else rooms = rooms + room
+        val baseRooms = rooms.filterNot { it.id == room.id }
+        val baseShelved = shelvedRooms.filterNot { it.id == room.id }
+        val baseArchived = archivedRooms.filterNot { it.id == room.id }
+        when {
+            room.isArchived -> {
+                rooms = baseRooms
+                shelvedRooms = baseShelved
+                archivedRooms = baseArchived + room
+            }
+            room.isShelved -> {
+                rooms = baseRooms
+                shelvedRooms = baseShelved + room
+                archivedRooms = baseArchived
+            }
+            else -> {
+                rooms = if (rooms.any { it.id == room.id }) rooms.map { if (it.id == room.id) room else it } else baseRooms + room
+                shelvedRooms = baseShelved
+                archivedRooms = baseArchived
+            }
+        }
         schedulePersistence()
     }
 
@@ -416,7 +441,7 @@ class SummonStore(internal val app: Context) {
         avatarFetchInFlight.values.forEach { it.cancel() }
         avatarFetchInFlight.clear()
         userProfile = null; userAvatarBitmaps = emptyMap()
-        bots = emptyList(); rooms = emptyList(); archivedRooms = emptyList(); messageHistory = emptyMap(); deliveries = emptyMap(); messageSummaries = emptyMap(); cursors = emptyMap(); roomExecutions = emptyMap()
+        bots = emptyList(); rooms = emptyList(); shelvedRooms = emptyList(); archivedRooms = emptyList(); lastFocusDetached = null; messageHistory = emptyMap(); deliveries = emptyMap(); messageSummaries = emptyMap(); cursors = emptyMap(); roomExecutions = emptyMap()
         roomActivities = emptyMap(); roomTasks = emptyMap(); roomWorkStates = emptyMap(); optimisticRoomWork = emptyMap(); roomSuspendedRuns = emptyMap(); roomMessageStates = emptyMap()
         pendingMessages = emptyList(); drafts = emptyMap(); draftAttachments = emptyMap(); draftMentions = emptyMap()
         draftReplies = emptyMap(); draftReferences = emptyMap(); draftTaskIds = emptyMap(); draftTaskTitles = emptyMap(); activeRoomID = null; historyEpoch = null; lastSyncAt = null

@@ -26,7 +26,7 @@ export function createResourceQueries(host) {
 export function createToolExecutor(host) {
   const { store, calls, authority, activity, toolArguments, queries, visibility, projects, tasks, manager,
     dataRoot, models, selfUpdate, hostSettings, webhooks, capabilityProfile, nerves, executions, deliveries,
-    resources, engines, knowledge, capabilities, lifecycle, redact } = host;
+    resources, engines, knowledge, capabilities, lifecycle, redact, attentionSurface } = host;
   const emit = (...args) => host.emit(...args);
   const getRoom = () => host.room;
   const getRuntime = () => host.runtime;
@@ -58,7 +58,7 @@ export function createToolExecutor(host) {
       },
     },
     changes: {
-      store, calls, manager, models, authority, deliveries, executions, tasks, emit, lifecycle, messages,
+      store, calls, manager, models, authority, deliveries, executions, tasks, emit, lifecycle, messages, attentionSurface,
       getRoom, getRuntime, getFiles,
       configureWorkspace: args => projects.configure(args),
       revokeSessions: ref => host.revokeSessions(ref),

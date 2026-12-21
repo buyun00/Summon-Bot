@@ -175,6 +175,7 @@ export function buildRoomStateSummary(platform, roomId, { actor = null, maxMatte
     type: 'room_state_summary',
     room_id: roomId,
     room_name: room.name || roomId,
+    room_lifecycle: room.room_lifecycle || 'project',
     lead_bot_id: room.lead_bot_id || null,
     stop_epoch: stopEpoch,
     state_version: stateVersion,

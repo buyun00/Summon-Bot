@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -59,16 +60,19 @@ internal fun ConversationPreviewActionDialog(
     entry: HomeEntry,
     bots: List<SummonBot>,
     org: HomeOrg,
+    isPinnedOverride: Boolean = org.isPinned(entry.key),
     onDismiss: () -> Unit,
     onTogglePin: () -> Unit,
     onMoveToFolder: (String?) -> Unit,
     onCreateFolderForEntry: () -> Unit,
     onOpenDetails: () -> Unit,
+    onPromote: (() -> Unit)? = null,
+    onShelve: (() -> Unit)? = null,
     onArchive: (() -> Unit)? = null,
     onHide: () -> Unit,
 ) {
     val palette = LocalSummonPalette.current
-    val pinned = org.isPinned(entry.key)
+    val pinned = isPinnedOverride
     val currentFolderId = org.folderIdFor(entry.key)
     val moveExpanded = remember { mutableStateOf(false) }
 
@@ -109,13 +113,44 @@ internal fun ConversationPreviewActionDialog(
                     modifier = Modifier.width(264.dp),
                 ) {
                     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
-                        PreviewMenuItem(
-                            icon = Icons.Filled.PushPin,
-                            label = if (pinned) "取消置顶" else "置顶",
-                            onClick = onTogglePin,
-                        )
-                        FolderDestination(entry, org, currentFolderId, moveExpanded, onMoveToFolder, onCreateFolderForEntry)
-                        MoreEntryActions(onOpenDetails, onArchive, onHide)
+                        if (entry.isFocus) {
+                            if (onPromote != null) {
+                                PreviewMenuItem(
+                                    icon = Icons.Filled.Star,
+                                    label = "升级为正式群聊",
+                                    tint = if (entry.room.attention?.promoteSuggested == true) palette.ok else MaterialTheme.colorScheme.onSurface,
+                                    onClick = onPromote,
+                                )
+                            }
+                            if (onShelve != null) {
+                                PreviewMenuItem(
+                                    icon = Icons.Filled.Archive,
+                                    label = "收下并收纳进群助手",
+                                    onClick = onShelve,
+                                )
+                            }
+                            PreviewMenuItem(
+                                icon = Icons.Filled.Info,
+                                label = "主题详情",
+                                onClick = onOpenDetails,
+                            )
+                            if (onArchive != null) {
+                                HorizontalDivider(color = palette.hairline, modifier = Modifier.padding(vertical = 4.dp))
+                                PreviewMenuItem(
+                                    icon = Icons.Filled.Archive,
+                                    label = "停用并封存",
+                                    onClick = onArchive,
+                                )
+                            }
+                        } else {
+                            PreviewMenuItem(
+                                icon = Icons.Filled.PushPin,
+                                label = if (pinned) "取消置顶" else "置顶",
+                                onClick = onTogglePin,
+                            )
+                            FolderDestination(entry, org, currentFolderId, moveExpanded, onMoveToFolder, onCreateFolderForEntry)
+                            MoreEntryActions(onOpenDetails, onShelve, onArchive, onHide)
+                        }
                     }
                 }
             }
@@ -214,18 +249,27 @@ private fun ColumnScope.FolderDestination(
 }
 
 @Composable
-private fun MoreEntryActions(onOpenDetails: () -> Unit, onArchive: (() -> Unit)?, onHide: () -> Unit) {
+private fun MoreEntryActions(onOpenDetails: () -> Unit, onShelve: (() -> Unit)?, onArchive: (() -> Unit)?, onHide: () -> Unit) {
     val palette = LocalSummonPalette.current
     PreviewMenuItem(
         icon = Icons.Filled.Info,
         label = "群聊详情",
         onClick = onOpenDetails,
     )
-    if (onArchive != null) {
+    if (onShelve != null || onArchive != null) {
         HorizontalDivider(color = palette.hairline, modifier = Modifier.padding(vertical = 4.dp))
+    }
+    if (onShelve != null) {
         PreviewMenuItem(
             icon = Icons.Filled.Archive,
-            label = "归档到群助手",
+            label = "收纳进群助手",
+            onClick = onShelve,
+        )
+    }
+    if (onArchive != null) {
+        PreviewMenuItem(
+            icon = Icons.Filled.Archive,
+            label = "停用并封存",
             onClick = onArchive,
         )
     }

@@ -6,10 +6,10 @@ import { messagePreview, nameOf } from './identity.js';
 import { scheduleVisibilitySnapshot } from './presence.js';
 import {
   BOT_MAINTENANCE_ROOM_ID, SUMMON_HUB_ROOM_ID, directRoom, groupRooms, isArchivedRoom,
-  isSummonHubRoom, state, ui,
+  isFocusRoom, isShelvedRoom, isSummonHubRoom, roomShelfPolicy, state, ui,
 } from './state.js';
 import { displayMedia } from './viewport.js';
-import { WORK_PHASE_RANK, roomLiveActivities } from './work-state.js';
+import { WORK_PHASE_RANK, formatElapsedClock, parseTimestampMs, roomLiveActivities } from './work-state.js';
 
 function roomReadMarkers() {
   if (ui.readMarkersEpoch !== ui.historyEpoch || !ui.readMarkers) {
@@ -59,12 +59,13 @@ function roomLivePreview(room) {
   const displayItems = substantive.length ? substantive : ranked;
   const primary = displayItems[0];
   const hasWaitingInput = displayItems.some(it => it.phase === 'waiting_input');
+  const hasRunning = displayItems.some(it => it.phase !== 'waiting_input');
   const preview = hasWaitingInput
     ? `${primary.name} · 等待输入`
     : displayItems.length > 1
       ? `${displayItems.length} 位伙伴工作中`
       : `${primary.name} · 工作中`;
-  return { primary, items: displayItems, hasWaitingInput, preview };
+  return { primary, items: displayItems, hasWaitingInput, hasRunning, preview };
 }
 
 export function buildHomeEntries(sourceRooms = state.rooms) {
@@ -78,12 +79,22 @@ export function buildHomeEntries(sourceRooms = state.rooms) {
     const nodeName = room._nodeName || (nodeId ? hub?.nodeLabel?.(nodeId) : '');
     const sameNode = !nodeId || nodeId === activeNodeId;
     const archived = isArchivedRoom(room);
+    const shelved = isShelvedRoom(room);
+    const isFocus = isFocusRoom(room);
+    const shelfPolicy = roomShelfPolicy(room);
     const last = room.lastMessage;
     const active = !archived && live ? roomLivePreview(room) : null;
-    const running = Boolean(active);
+    const running = Boolean(active?.hasRunning);
+    const runningStartedTimes = active?.hasRunning
+      ? active.items.filter(it => it.phase !== 'waiting_input').map(it => it.startedAt).filter(ts => Number.isFinite(ts) && ts > 0)
+      : [];
+    const fallbackStart = parseTimestampMs(room.work_state?.summary?.started_at);
+    const liveStartedAt = running
+      ? (runningStartedTimes.length ? Math.min(...runningStartedTimes) : (Number.isFinite(fallbackStart) && fallbackStart > 0 ? fallbackStart : 0))
+      : 0;
     const preview = active
       ? active.preview
-      : last ? roomPreview(room) : (archived ? '已归档' : '开始聊天');
+      : last ? roomPreview(room) : (archived ? '已停用' : '开始聊天');
     const fullPreview = last?.content?.trim() || preview;
     entries.push({
       key: nodeId && hub?.onlineNodes?.().length > 1 ? `room:${nodeId}:${room.id}` : `room:${room.id}`,
@@ -95,13 +106,18 @@ export function buildHomeEntries(sourceRooms = state.rooms) {
       roomId: room.id,
       botId: null,
       archived,
+      shelved,
+      isFocus,
+      shelfPolicy,
       isHub: room.id === SUMMON_HUB_ROOM_ID,
       isSystem: room.id === BOT_MAINTENANCE_ROOM_ID,
       title: room.name,
       preview,
       fullPreview,
-      sortDate: archived ? (room.archived_at || conversationUpdatedAt(room)) : conversationUpdatedAt(room),
+      sortDate: archived ? (room.archived_at || conversationUpdatedAt(room)) : (conversationUpdatedAt(room) || room.shelved_at || ''),
       running,
+      liveStartedAt,
+      hasWaitingInput: Boolean(active?.hasWaitingInput),
       paused: false,
       live,
       selected: sameNode && room.id === ui.roomId && ui.view === 'chat' && !ui.creatingRoom,
@@ -117,7 +133,7 @@ export function renderHomePinnedTile(entry) {
     <span class="pinned-tile-title">${esc(entry.title)}</span>
   </button>`;
 }
-export function renderHomeEntryRow(entry, { showArchivedBadge = false } = {}) {
+export function renderHomeEntryRow(entry, { showArchivedBadge = false, showShelfBadge = false } = {}) {
   const showNodeTag = Boolean(entry.nodeName && window.SummonHub?.onlineNodes?.().length > 1);
   const pp = !entry.archived ? entry.room?.pending_prompt : null;
   const pendingTag = pp
@@ -125,11 +141,43 @@ export function renderHomeEntryRow(entry, { showArchivedBadge = false } = {}) {
         ? '<span class="contact-pending-tag is-confirm">待确认</span>'
         : '<span class="contact-pending-tag is-reply">等你回复</span>')
     : '';
-  return `<button class="contact-row ${entry.selected ? 'selected' : ''} ${entry.archived ? 'is-archived' : ''} ${pp ? 'has-pending-action' : ''}" data-action="select-room" data-id="${esc(entry.id)}" data-node-id="${esc(entry.nodeId || '')}" data-home-key="${esc(entry.key)}" ${entry.selected ? 'aria-current="page"' : ''} title="${esc(entry.title)}${entry.nodeName ? ' · ' + esc(entry.nodeName) : ''}">
+  const statusTag = entry.archived
+    ? (showArchivedBadge ? '<span class="contact-archive-tag">已停用</span>' : '')
+    : entry.shelved
+      ? (showShelfBadge
+          ? '<span class="contact-archive-tag">群助手</span>'
+          : entry.isFocus
+            ? '<span class="contact-archive-tag">轻量</span>'
+            : entry.shelfPolicy === 'quiet_background'
+              ? '<span class="contact-archive-tag">静默</span>'
+              : '')
+      : '';
+  return `<button class="contact-row ${entry.selected ? 'selected' : ''} ${entry.archived ? 'is-archived' : ''} ${entry.shelved ? 'is-shelved' : ''} ${pp ? 'has-pending-action' : ''}" data-action="select-room" data-id="${esc(entry.id)}" data-node-id="${esc(entry.nodeId || '')}" data-home-key="${esc(entry.key)}" ${entry.selected ? 'aria-current="page"' : ''} title="${esc(entry.title)}${entry.nodeName ? ' · ' + esc(entry.nodeName) : ''}">
     <span class="contact-avatar-wrap">${groupAvatar(entry.room, 44, `sidebar:group:${entry.nodeId || ''}:${entry.id}`)}${entry.running ? '<i class="presence-dot running" aria-hidden="true"></i>' : ''}</span>
-    <span class="contact-copy"><span class="contact-heading"><strong>${esc(entry.title)}</strong>${showNodeTag ? `<span class="contact-node-tag">${esc(entry.nodeName)}</span>` : ''}${pendingTag}${showArchivedBadge ? '<span class="contact-archive-tag">已归档</span>' : renderContactTime(entry.room)}</span><span class="contact-preview ${entry.running ? 'is-working' : ''}">${esc(entry.preview)}</span></span>
+    <span class="contact-copy"><span class="contact-heading"><strong>${esc(entry.title)}</strong>${showNodeTag ? `<span class="contact-node-tag">${esc(entry.nodeName)}</span>` : ''}${pendingTag}${statusTag}${!entry.archived ? renderContactTime(entry.room) : (showArchivedBadge ? '' : renderContactTime(entry.room))}</span><span class="contact-preview ${entry.running ? 'is-working' : ''}">${esc(entry.preview)}</span></span>
     ${entry.archived ? '' : unreadRoomBadge(entry.room)}
   </button>`;
+}
+
+export function renderFocusDropdownRow(entry) {
+  const pp = entry.room?.pending_prompt;
+  const hasUnread = Boolean(unreadRoomBadge(entry.room));
+  const dotClass = entry.running
+    ? 'is-running'
+    : (pp || entry.hasWaitingInput || hasUnread)
+      ? 'is-pending'
+      : 'is-idle';
+  const timerHtml = entry.running && Number.isFinite(entry.liveStartedAt) && entry.liveStartedAt > 0
+    ? `<span class="hub-focus-timer" data-live-timer data-started-at="${entry.liveStartedAt}">${esc(formatElapsedClock(Math.max(0, Date.now() - entry.liveStartedAt)))}</span>`
+    : '';
+  return `<div class="hub-focus-item ${entry.selected ? 'selected' : ''} ${entry.running ? 'is-working' : ''}" data-home-key="${esc(entry.key)}">
+    <button type="button" class="hub-focus-btn" data-action="select-room" data-id="${esc(entry.id)}" data-node-id="${esc(entry.nodeId || '')}" data-home-key="${esc(entry.key)}" ${entry.selected ? 'aria-current="page"' : ''} title="${esc(entry.title)}">
+      <i class="hub-focus-dot ${dotClass}" aria-hidden="true"></i>
+      <span class="hub-focus-title">${esc(entry.title)}</span>
+      ${timerHtml}
+    </button>
+    <button type="button" class="hub-focus-more" data-action="open-focus-menu" data-home-key="${esc(entry.key)}" title="更多操作" aria-label="更多操作">⋯</button>
+  </div>`;
 }
 function cleanHubSpeech(text) {
   return String(text || '')
@@ -168,6 +216,9 @@ export function hubCardSpeech(entry) {
     return { text: '随手问点什么、搜动态，或说“几天后提醒我…”', empty: true };
   }
   if (last.card) {
+    if (last.card.kind === 'focus_handoff') {
+      return { text: cleanHubSpeech(`已展开 · ${last.card.title || '轻量主题'}`), empty: false };
+    }
     const label = last.card.source_room_name || last.card.title || (last.card.kind === 'reminder' ? '提醒' : '动态');
     return { text: cleanHubSpeech(`${label} · ${messagePreview(last)}`), empty: false };
   }

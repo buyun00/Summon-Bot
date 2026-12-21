@@ -4,7 +4,8 @@ import { assertRevision, idOf, identity } from '../platform/contract.mjs';
 import { isBuiltinSystemRoom, summonHubRoomId } from '../bot-management/roles.mjs';
 import {
   list, references, titleOf, normalizeRoomNameKey, refKey, directMembers, migrateLegacyRoomPolicy,
-  VALID_INITIATIVE_POLICIES, VALID_ROOM_PRESENTATIONS, defaultInitiativePolicy, defaultRoomPresentation,
+  VALID_INITIATIVE_POLICIES, VALID_ROOM_PRESENTATIONS, VALID_ROOM_LIFECYCLES, VALID_SHELF_POLICIES,
+  defaultInitiativePolicy, defaultRoomPresentation, defaultRoomLifecycle, defaultShelfPolicy,
 } from './message-data.mjs';
 
 export class RoomLifecycle {
@@ -30,7 +31,6 @@ export class RoomLifecycle {
 
   ensureRoomsMigrated() {
     if (this.#migrated) return;
-    this.#migrated = true;
     try {
       this.store.transaction(() => {
         for (const room of this.store.list('rooms')) {
@@ -39,15 +39,34 @@ export class RoomLifecycle {
             && VALID_INITIATIVE_POLICIES.has(room.initiative_policy)
             && VALID_ROOM_PRESENTATIONS.has(room.room_presentation);
           const workspacesOk = !Object.hasOwn(room, 'workspace') && Array.isArray(room.attached_workspaces);
-          if (policyOk && workspacesOk) continue;
+          const surfaceOk = VALID_ROOM_LIFECYCLES.has(room.room_lifecycle)
+            && VALID_SHELF_POLICIES.has(room.shelf_policy)
+            && Object.hasOwn(room, 'shelved_at');
+          if (policyOk && workspacesOk && surfaceOk) continue;
           const { initiative_policy, room_presentation } = migrateLegacyRoomPolicy(room);
           const attached_workspaces = Array.isArray(room.attached_workspaces)
             ? room.attached_workspaces
             : (room.workspace?.id ? [{ kind: 'workspace', id: room.workspace.id }] : []);
+          const room_lifecycle = VALID_ROOM_LIFECYCLES.has(room.room_lifecycle)
+            ? room.room_lifecycle
+            : defaultRoomLifecycle(room.id);
+          const shelf_policy = isBuiltinSystemRoom(room.id)
+            ? 'pinned'
+            : (VALID_SHELF_POLICIES.has(room.shelf_policy) ? room.shelf_policy : defaultShelfPolicy(room.id));
+          const shelved_at = isBuiltinSystemRoom(room.id) ? null : (room.shelved_at ?? null);
           const { proactivity_tier: _droppedTier, workspace: _droppedWorkspace, ...rest } = room;
-          this.store.replace('rooms', { ...rest, initiative_policy, room_presentation, attached_workspaces });
+          this.store.import('rooms', {
+            ...rest,
+            initiative_policy,
+            room_presentation,
+            attached_workspaces,
+            room_lifecycle,
+            shelf_policy,
+            shelved_at,
+          });
         }
       });
+      this.#migrated = true;
     } catch {}
   }
 
@@ -72,6 +91,8 @@ export class RoomLifecycle {
         mode: 'group',
         ...(!hub && defaultWorkspaceId ? { attached_workspaces: [defaultWorkspaceId] } : {}),
         lead_bot: summon.id,
+        room_lifecycle: hub ? 'hub' : 'project',
+        shelf_policy: 'pinned',
         ...(hub ? { initiative_policy: 'ambient', room_presentation: 'companion' } : {}),
         skip_welcome: true,
       };
@@ -96,6 +117,10 @@ export class RoomLifecycle {
       changed = true;
     }
     if (hub && next.archivedAt) { next.archivedAt = null; changed = true; }
+    const expectedLifecycle = hub ? 'hub' : 'project';
+    if (next.room_lifecycle !== expectedLifecycle) { next.room_lifecycle = expectedLifecycle; changed = true; }
+    if (next.shelf_policy !== 'pinned') { next.shelf_policy = 'pinned'; changed = true; }
+    if (next.shelved_at) { next.shelved_at = null; changed = true; }
     if (!hub && (!Array.isArray(next.attached_workspaces) || !next.attached_workspaces.length) && defaultWorkspaceId) {
       try {
         next.attached_workspaces = this.bindAttachedWorkspaces([defaultWorkspaceId], 'user', 'group');
@@ -152,14 +177,16 @@ export class RoomLifecycle {
     return originRoomRef;
   }
 
-  #initialName({ id, mode, title, requested, auto_title, skip_welcome, isStandardGroup }) {
-    const autoNameGroup = isStandardGroup && (
+  #initialName({ id, mode, title, requested, auto_title, skip_welcome, isStandardGroup, isFocus = false }) {
+    const autoNameGroup = !isFocus && isStandardGroup && (
       auto_title === true
       || title === undefined
       || (skip_welcome === true && requested.length === 1)
     );
     let roomName;
-    if (autoNameGroup) {
+    if (isFocus) {
+      roomName = this.uniqueGroupTitle(title || '轻量主题', id);
+    } else if (autoNameGroup) {
       roomName = this.uniqueGroupTitle('新群聊');
     } else if (title !== undefined) {
       roomName = titleOf(title, '新会话');
@@ -189,14 +216,16 @@ export class RoomLifecycle {
   create({
     title, members, mode, attached_workspaces, lead_bot, skip_welcome, auto_title,
     origin_room, opening_message, initiative_policy, room_presentation,
+    room_lifecycle, shelf_policy,
   }, actor, { id = randomUUID(), sourceRoomId = null } = {}, writeOpening) {
     actor = identity(actor).id;
     const explicitMembers = [...new Set(list(members, '成员').map(member => identity(member).id))];
     const explicitLeadId = lead_bot != null ? identity(lead_bot).id : null;
     if (explicitLeadId === 'user') fail('群主责成员必须是 Bot');
+    const isFocus = room_lifecycle === 'focus' && !isBuiltinSystemRoom(id);
     const hasAttachedInput = Array.isArray(attached_workspaces) ? attached_workspaces.length > 0 : attached_workspaces != null;
     const hasGroupSignals = Boolean(
-      explicitLeadId || auto_title === true || origin_room || opening_message || hasAttachedInput || isBuiltinSystemRoom(id),
+      isFocus || explicitLeadId || auto_title === true || origin_room || opening_message || hasAttachedInput || isBuiltinSystemRoom(id),
     );
     let openingMessage = null;
     const saved = this.store.transaction(() => {
@@ -218,16 +247,25 @@ export class RoomLifecycle {
       const originRoomRef = this.#origin(origin_room, actor);
       const isStandardGroup = mode === 'group' && !isBuiltinSystemRoom(id);
       const { roomName, autoNameGroup } = this.#initialName({
-        id, mode, title, requested, auto_title, skip_welcome, isStandardGroup,
+        id, mode, title, requested, auto_title, skip_welcome, isStandardGroup, isFocus,
       });
       const { included, leadBotId } = this.#initialMembers({ requested, isStandardGroup, mode, id, explicitLeadId });
       const boundAttached = hasAttachedInput ? this.bindAttachedWorkspaces(attached_workspaces, actor, mode) : [];
       const cleanPolicy = VALID_INITIATIVE_POLICIES.has(initiative_policy) ? initiative_policy : defaultInitiativePolicy(id);
       const cleanPresentation = VALID_ROOM_PRESENTATIONS.has(room_presentation) ? room_presentation : defaultRoomPresentation(id);
+      const cleanLifecycle = isBuiltinSystemRoom(id)
+        ? defaultRoomLifecycle(id)
+        : (VALID_ROOM_LIFECYCLES.has(room_lifecycle) && room_lifecycle !== 'hub' ? room_lifecycle : 'project');
+      const cleanShelfPolicy = isBuiltinSystemRoom(id)
+        ? 'pinned'
+        : (VALID_SHELF_POLICIES.has(shelf_policy) ? shelf_policy : 'auto');
       const room = this.store.save('rooms', {
         id, name: roomName, members: included, mode, pins: [], revision: 1,
         initiative_policy: cleanPolicy,
         room_presentation: cleanPresentation,
+        room_lifecycle: cleanLifecycle,
+        shelf_policy: cleanShelfPolicy,
+        shelved_at: null,
         ...(leadBotId ? { lead_bot_id: leadBotId } : {}),
         ...(originRoomRef ? { origin_room: originRoomRef } : {}),
         ...(autoNameGroup ? { auto_title_pending: true } : {}),
@@ -316,7 +354,97 @@ export class RoomLifecycle {
       const room = this.requireRoom(id, actor);
       if (revision !== undefined) assertRevision(room.revision, revision);
       if (!room.archivedAt) return room;
-      return this.store.save('rooms', { id, archivedAt: null, revision: room.revision + 1 });
+      return this.store.save('rooms', { id, archivedAt: null, shelved_at: null, revision: room.revision + 1 });
+    });
+  }
+
+  promote(id, revision, actor) {
+    id = idOf(id, 'room');
+    if (identity(actor).kind !== 'user') fail('只有用户本人能将轻量主题升格为正式群聊', 403);
+    return this.store.transaction(() => {
+      const room = this.requireRoom(id, actor);
+      if (room.archivedAt) fail('该会话已停用归档，请先移出停用后再升格', 409);
+      if (revision !== undefined) assertRevision(room.revision, revision);
+      const currentLifecycle = room.room_lifecycle || defaultRoomLifecycle(room.id);
+      if (currentLifecycle !== 'focus') fail('只有轻量关注主题可以升格为正式群聊', 409);
+      return this.store.save('rooms', {
+        id,
+        room_lifecycle: 'project',
+        shelved_at: null,
+        promoted_at: new Date().toISOString(),
+        promote_dismissed_at: null,
+        revision: room.revision + 1,
+      });
+    });
+  }
+
+  shelve(id, revision, actor) {
+    id = idOf(id, 'room');
+    if (identity(actor).kind !== 'user') fail('只有用户本人能手动收纳会话', 403);
+    return this.store.transaction(() => {
+      const room = this.requireRoom(id, actor);
+      if (room.mode !== 'group' || isBuiltinSystemRoom(id)) fail('此会话不能收纳进群助手', 403);
+      if ((room.shelf_policy || defaultShelfPolicy(id)) === 'pinned') fail('已置顶的核心群聊不能收纳，请先取消置顶', 409);
+      if (room.archivedAt) return room;
+      if (revision !== undefined) assertRevision(room.revision, revision);
+      if (room.shelved_at) return room;
+      return this.store.save('rooms', {
+        id,
+        shelved_at: new Date().toISOString(),
+        revision: room.revision + 1,
+      });
+    });
+  }
+
+  unshelve(id, revision, actor) {
+    id = idOf(id, 'room');
+    if (identity(actor).kind !== 'user') fail('只有用户本人能将群聊拉回主列表', 403);
+    return this.store.transaction(() => {
+      const room = this.requireRoom(id, actor);
+      if (room.archivedAt) fail('该群聊已停用归档，请先移出停用', 409);
+      if (revision !== undefined) assertRevision(room.revision, revision);
+      if (!room.shelved_at) return room;
+      return this.store.save('rooms', {
+        id,
+        shelved_at: null,
+        revision: room.revision + 1,
+      });
+    });
+  }
+
+  setShelfPolicy(id, policy, revision, actor) {
+    id = idOf(id, 'room');
+    if (identity(actor).kind !== 'user') fail('只有用户本人能调整收纳策略', 403);
+    if (!VALID_SHELF_POLICIES.has(policy)) fail('收纳策略必须为 auto、pinned 或 quiet_background');
+    return this.store.transaction(() => {
+      const room = this.requireRoom(id, actor);
+      if (room.mode !== 'group' || isBuiltinSystemRoom(id)) fail('内置系统群不可更改收纳策略', 403);
+      if (room.archivedAt) fail('已停用归档群聊不能更改收纳策略', 409);
+      if (revision !== undefined) assertRevision(room.revision, revision);
+      const currentPolicy = room.shelf_policy || defaultShelfPolicy(id);
+      const needsUnshelve = policy === 'pinned' && Boolean(room.shelved_at);
+      const needsShelve = policy === 'quiet_background' && !room.shelved_at;
+      if (currentPolicy === policy && !needsUnshelve && !needsShelve) return room;
+      return this.store.save('rooms', {
+        id,
+        shelf_policy: policy,
+        ...(needsUnshelve ? { shelved_at: null } : {}),
+        ...(needsShelve ? { shelved_at: new Date().toISOString() } : {}),
+        revision: room.revision + 1,
+      });
+    });
+  }
+
+  dismissPromoteSuggestion(id, actor) {
+    id = idOf(id, 'room');
+    if (identity(actor).kind !== 'user') fail('只有用户本人能忽略升格建议', 403);
+    return this.store.transaction(() => {
+      const room = this.requireRoom(id, actor);
+      return this.store.save('rooms', {
+        id,
+        promote_dismissed_at: new Date().toISOString(),
+        revision: room.revision + 1,
+      });
     });
   }
 

@@ -1,7 +1,7 @@
 import { api, loadCurrent, render, scheduleRefresh, toast } from './commands.js';
 import { $, esc } from './dom.js';
 import { persistClientSession } from './session.js';
-import { activeNodeId, composerKey, newClientId, preferredWorkingBotId, roomById, roomPath, ui } from './state.js';
+import { SUMMON_HUB_ROOM_ID, activeNodeId, composerKey, isShelvedRoom, newClientId, preferredWorkingBotId, roomById, roomPath, ui } from './state.js';
 import { LIVE_EXEC_STATUSES } from './work-state.js';
 
 export function renderSendStatus(message) {
@@ -99,6 +99,12 @@ export async function sendLocalMessage(entry, scrollToEnd = false) {
     if (!message?.id || message.clientId !== entry.clientId || message.roomId !== entry.roomId || message.senderId !== 'user') throw new Error('服务器回执不完整');
     entry.message = message; entry.status = 'saved';
     if (activeNodeId() !== entry.nodeId) return;
+    if (entry.roomId === SUMMON_HUB_ROOM_ID) {
+      ui.lastSentHubMessageId = message.id;
+    }
+    if (isShelvedRoom(roomById(entry.roomId))) {
+      scheduleRefresh(120);
+    }
     markRepliedTasks(entry);
     const targetBotId = preferredWorkingBotId(entry.roomId, receipt.deliveries, message.mentions);
     if (targetBotId) {

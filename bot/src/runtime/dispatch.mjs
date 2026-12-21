@@ -152,8 +152,11 @@ export class DeliveryDispatcher {
       inbox.store.putRecord(R.route, fanoutRecord);
       return { ...fanoutRecord, event: route.event };
     };
+    const isFocusRoom = space.kind === 'room' && this.platform.store?.get?.('rooms', space.id)?.room_lifecycle === 'focus';
     const rawTargets = !related && space.kind === 'room' && Array.isArray(route.fast_read_targets)
-      ? route.fast_read_targets.filter(t => t && ['wake', 'hint', 'interrupt'].includes(t.action))
+      ? route.fast_read_targets
+          .filter(t => t && ['wake', 'hint', 'interrupt'].includes(t.action))
+          .map(t => (isFocusRoom && t.to === 'team_management' ? { ...t, to: 'main' } : t))
       : [];
     if (rawTargets.length > 0) {
       const uniqueTargetKinds = [...new Set(rawTargets.map(t => t.to).filter(Boolean))];
@@ -219,9 +222,10 @@ export class DeliveryDispatcher {
       if (primaryAssigned) return;
     }
     // P2: Single work_kind fallback when targets[] was not supplied
-    const workKind = !related && space.kind === 'room' && typeof route.fast_read_work_kind === 'string' && ['team_management', 'progress', 'research'].includes(route.fast_read_work_kind)
+    const rawWorkKind = !related && space.kind === 'room' && typeof route.fast_read_work_kind === 'string' && ['team_management', 'progress', 'research'].includes(route.fast_read_work_kind)
       ? route.fast_read_work_kind
       : null;
+    const workKind = isFocusRoom && rawWorkKind === 'team_management' ? null : rawWorkKind;
     if (workKind) {
       const matterKey = normalizeWorkMatterKey(workKind, route.fast_read_matter_key);
       if (workKind === 'research' && route.fast_read_deep_backend === 'engine') {

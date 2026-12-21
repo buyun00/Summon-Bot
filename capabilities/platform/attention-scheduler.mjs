@@ -496,6 +496,9 @@ export class AttentionScheduler {
     }
     this.lastIdleScanMs = nowMs;
 
+    // 0-token attention surface sweep (Focus cap <= 5, cooling warm-shelf, keep-alive locks)
+    try { this.platform.attentionSurface?.reconcile?.(nowMs); } catch {}
+
     // Unified Tension -> Dream background consolidation (always runs for context & memory hygiene)
     const dreamRes = this.tickDreamTensions(nowMs);
 

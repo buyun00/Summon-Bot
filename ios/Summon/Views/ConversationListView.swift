@@ -40,6 +40,8 @@ struct ConversationListView: View {
     @State private var renameFolderText = ""
     @State private var archiveTargetRoom: SummonRoom?
     @State private var showArchiveConfirm = false
+    @State private var focusDropdownOpen = true
+    @State private var assistantQuery = ""
     @State private var openingPush = false
     @FocusState private var searchFocused: Bool
 
@@ -53,13 +55,47 @@ struct ConversationListView: View {
         return allEntries.filter { hidden.contains($0.key) }
     }
 
+    private var assistantRooms: [SummonRoom] {
+        (store.shelvedRooms + store.archivedRooms)
+            .filter(\.isGroup)
+            .sorted { a, b in
+                let da = a.lastMessage?.createdAt ?? a.updatedAt ?? a.shelved_at ?? a.archived_at ?? a.createdAt ?? ""
+                let db = b.lastMessage?.createdAt ?? b.updatedAt ?? b.shelved_at ?? b.archived_at ?? b.createdAt ?? ""
+                if da != db { return da > db }
+                return a.name.localizedStandardCompare(b.name) == .orderedAscending
+            }
+    }
+
     private var trimmedQuery: String {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var filteredEntries: [HomeEntry] {
         guard !trimmedQuery.isEmpty else { return visibleEntries }
-        return visibleEntries.filter {
+        let existingIDs = Set(visibleEntries.map(\.roomID))
+        let extraAssistant = assistantRooms.filter { !existingIDs.contains($0.id) }.map { room -> HomeEntry in
+            let last = room.lastMessage
+            let summary = last.map { "\(store.name(for: $0))：\($0.previewText)" } ?? (room.isArchived ? "已停用" : "已收纳")
+            let date = last?.createdAt ?? room.updatedAt ?? room.shelved_at ?? room.archived_at ?? room.createdAt ?? ""
+            return HomeEntry(
+                key: "room:\(room.id)",
+                nodeID: "",
+                nodeName: "",
+                room: room,
+                title: room.name,
+                preview: summary,
+                fullPreview: last?.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? (last?.content ?? summary) : summary,
+                timestamp: SummonFormat.time(last?.createdAt),
+                sortDate: date,
+                isHub: false,
+                isSystem: room.isMaintenance,
+                isFocus: room.isFocus,
+                isShelved: room.isShelved,
+                isArchived: room.isArchived,
+                isWorking: false
+            )
+        }
+        return (visibleEntries + extraAssistant).filter {
             $0.title.localizedCaseInsensitiveContains(trimmedQuery) ||
             $0.preview.localizedCaseInsensitiveContains(trimmedQuery)
         }
@@ -67,19 +103,48 @@ struct ConversationListView: View {
 
     private var hubEntry: HomeEntry? {
         guard trimmedQuery.isEmpty else { return nil }
+        if let activeNode = store.activeNodeID,
+           let matched = visibleEntries.first(where: { $0.isHub && ($0.nodeID.isEmpty || $0.nodeID == activeNode) }) {
+            return matched
+        }
         return visibleEntries.first(where: \.isHub)
+    }
+
+    private var focusEntries: [HomeEntry] {
+        guard trimmedQuery.isEmpty else { return [] }
+        let hubNode = hubEntry?.nodeID ?? ""
+        return visibleEntries
+            .filter { $0.isFocus && (hubNode.isEmpty || $0.nodeID.isEmpty || $0.nodeID == hubNode) }
+            .sorted { a, b in
+                if a.isWorking != b.isWorking { return a.isWorking }
+                let pa = a.room.pending_prompt != nil
+                let pb = b.room.pending_prompt != nil
+                if pa != pb { return pa }
+                let ea = a.room.attention?.energy ?? 0
+                let eb = b.room.attention?.energy ?? 0
+                if ea != eb { return ea > eb }
+                return a.sortDate > b.sortDate
+            }
+    }
+
+    private var nonHubProjectVisible: [HomeEntry] {
+        visibleEntries.filter { !$0.isHub && !$0.isFocus }
     }
 
     private var pinnedEntries: [HomeEntry] {
         guard trimmedQuery.isEmpty else { return [] }
-        let byKey = Dictionary(uniqueKeysWithValues: visibleEntries.map { ($0.key, $0) })
-        return org.pinnedKeys.compactMap { byKey[$0] }.filter { !$0.isHub }
+        let byKey = Dictionary(uniqueKeysWithValues: nonHubProjectVisible.map { ($0.key, $0) })
+        let serverPinnedKeys = Set(nonHubProjectVisible.filter { !$0.isSystem && $0.room.isPinnedByPolicy }.map(\.key))
+        let byLocalOrder = org.pinnedKeys.compactMap { byKey[$0] }.filter { $0.isSystem || serverPinnedKeys.contains($0.key) }
+        let localSet = Set(byLocalOrder.map(\.key))
+        let serverExtra = nonHubProjectVisible.filter { !$0.isSystem && $0.room.isPinnedByPolicy && !localSet.contains($0.key) }
+        return byLocalOrder + serverExtra
     }
 
     private var unpinnedEntries: [HomeEntry] {
         guard trimmedQuery.isEmpty else { return filteredEntries }
-        let pinned = Set(org.pinnedKeys)
-        return visibleEntries.filter { !$0.isHub && !pinned.contains($0.key) }
+        let pinned = Set(pinnedEntries.map(\.key))
+        return nonHubProjectVisible.filter { !pinned.contains($0.key) }
     }
 
     private var defaultFolderEntries: [HomeEntry] {
@@ -120,8 +185,8 @@ struct ConversationListView: View {
                     .zIndex(11)
             }
         }
-        .alert("确认归档群聊", isPresented: $showArchiveConfirm) {
-            Button("确认归档", role: .destructive) {
+        .alert("确认停用并封存群聊", isPresented: $showArchiveConfirm) {
+            Button("确认停用", role: .destructive) {
                 let target = archiveTargetRoom
                 archiveTargetRoom = nil
                 if let target {
@@ -306,14 +371,68 @@ struct ConversationListView: View {
     @ViewBuilder
     private var hubRow: some View {
         if let hubEntry {
-            Button { openEntry(hubEntry) } label: {
-                hubEntryLabel(hubEntry)
-            }
-            .buttonStyle(SummonPressStyle(compact: true))
-            .contextMenu {
-                entryContextMenu(hubEntry)
-            } preview: {
-                entryPreviewCard(hubEntry)
+            let items = focusEntries
+            let anyRunning = items.contains(where: \.isWorking)
+            VStack(alignment: .leading, spacing: 4) {
+                Button { openEntry(hubEntry) } label: {
+                    hubEntryLabel(
+                        hubEntry,
+                        focusCount: items.count,
+                        anyFocusRunning: anyRunning,
+                        focusExpanded: focusDropdownOpen
+                    ) {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.86)) {
+                            focusDropdownOpen.toggle()
+                        }
+                    }
+                }
+                .buttonStyle(SummonPressStyle(compact: true))
+                .contextMenu {
+                    entryContextMenu(hubEntry)
+                } preview: {
+                    entryPreviewCard(hubEntry)
+                }
+
+                if !items.isEmpty && focusDropdownOpen {
+                    HStack(alignment: .top, spacing: 10) {
+                        Rectangle()
+                            .fill(SummonTheme.hairline)
+                            .frame(width: 1)
+                            .padding(.vertical, 4)
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(items) { focus in
+                                let dotColor: Color = focus.isWorking
+                                    ? Color.accentColor
+                                    : (focus.room.pending_prompt != nil ? Color.orange : Color.secondary.opacity(0.45))
+                                Button { openEntry(focus) } label: {
+                                    HStack(spacing: 9) {
+                                        Circle()
+                                            .fill(dotColor)
+                                            .frame(width: 6, height: 6)
+                                        Text(focus.title)
+                                            .summonFont(.footnote, weight: .medium)
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                        Spacer(minLength: 4)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 7)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    entryContextMenu(focus)
+                                } preview: {
+                                    entryPreviewCard(focus)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.leading, 18)
+                    .padding(.trailing, 4)
+                    .padding(.top, 2)
+                }
             }
             .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 10, trailing: 16))
             .listRowSeparator(.hidden)
@@ -362,13 +481,13 @@ struct ConversationListView: View {
 
     @ViewBuilder
     private var defaultFolderRows: some View {
-        if !defaultFolderEntries.isEmpty || !store.archivedRooms.isEmpty {
+        if !defaultFolderEntries.isEmpty || !assistantRooms.isEmpty {
             folderHeaderRow(id: defaultFolderID, title: "群聊", customFolder: nil)
             if !org.isCollapsed(defaultFolderID) {
                 ForEach(defaultFolderEntries) { entry in
                     conversationRowCell(entry)
                 }
-                if !store.archivedRooms.isEmpty {
+                if !assistantRooms.isEmpty {
                     Button { activeSheet = .archived } label: {
                         HStack(spacing: 12) {
                             ZStack {
@@ -377,15 +496,15 @@ struct ConversationListView: View {
                             }
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack {
-                                    Text("归档群助手")
+                                    Text("群助手")
                                         .summonFont(.body, weight: .medium)
                                         .foregroundStyle(.primary)
                                     Spacer()
-                                    Text("\(store.archivedRooms.count)")
+                                    Text("\(assistantRooms.count)")
                                         .summonFont(.caption2, weight: .medium)
                                         .foregroundStyle(.secondary)
                                 }
-                                Text(store.archivedRooms.prefix(3).map(\.name).joined(separator: "、"))
+                                Text(assistantRooms.prefix(3).map(\.name).joined(separator: "、"))
                                     .summonFont(.footnote)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
@@ -405,7 +524,7 @@ struct ConversationListView: View {
 
     @ViewBuilder
     private var emptyListMessage: some View {
-        if allEntries.isEmpty && store.archivedRooms.isEmpty && !store.isLoading && store.protocolReady {
+        if allEntries.isEmpty && assistantRooms.isEmpty && !store.isLoading && store.protocolReady {
             ContentUnavailableView {
                 Label("你的工作空间", systemImage: "bubble.left.and.bubble.right")
             } description: {
@@ -502,9 +621,12 @@ struct ConversationListView: View {
 
     @ViewBuilder
     private var archivedRoomsSheet: some View {
+        let q = assistantQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayed = q.isEmpty ? assistantRooms : assistantRooms.filter { $0.name.localizedCaseInsensitiveContains(q) }
         NavigationStack {
             List {
-                ForEach(store.archivedRooms) { room in
+                ForEach(displayed) { room in
+                    let tag = room.isArchived ? "已停用" : (room.isFocus ? "轻量" : (room.resolvedShelfPolicy == "quiet_background" ? "静默" : "已收纳"))
                     HStack(spacing: 12) {
                         Button {
                             activeSheet = nil
@@ -514,22 +636,26 @@ struct ConversationListView: View {
                                 RoomAvatar(room: room, size: 40, showOutline: false)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(room.name).summonFont(.body, weight: .medium).foregroundStyle(.primary).lineLimit(1)
-                                    Text("\(room.members.count) 位成员").summonFont(.caption).foregroundStyle(.secondary)
+                                    Text("\(tag) · \(room.members.count) 位成员").summonFont(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
                             }
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        Button("恢复") {
-                            Task { try? await store.restoreRoom(room) }
+                        Button(room.isArchived ? "移出停用" : "拉回") {
+                            Task {
+                                if room.isArchived { try? await store.restoreRoom(room) }
+                                else { try? await store.unshelveRoom(room) }
+                            }
                         }
                         .summonFont(.caption, weight: .medium)
                         .buttonStyle(.bordered)
                     }
                 }
             }
-            .navigationTitle("归档群助手")
+            .searchable(text: $assistantQuery, prompt: "搜索群助手内的会话")
+            .navigationTitle("群助手")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -663,8 +789,26 @@ struct ConversationListView: View {
         .listRowBackground(Color.clear)
     }
 
+    private func toggleEntryPin(_ entry: HomeEntry) {
+        if entry.isSystem || entry.isFocus || entry.isArchived {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82)) {
+                org.togglePin(entry.key)
+            }
+            return
+        }
+        let nextPolicy = entry.room.isPinnedByPolicy ? "auto" : "pinned"
+        withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82)) {
+            if nextPolicy == "pinned" {
+                if !org.isPinned(entry.key) { org.togglePin(entry.key) }
+            } else {
+                if org.isPinned(entry.key) { org.togglePin(entry.key) }
+            }
+        }
+        Task { try? await store.setRoomShelfPolicy(entry.room, policy: nextPolicy) }
+    }
+
     private func conversationRowCell(_ entry: HomeEntry) -> some View {
-        let pinned = org.isPinned(entry.key)
+        let pinned = entry.isSystem ? org.isPinned(entry.key) : entry.room.isPinnedByPolicy
         return Button { openEntry(entry) } label: {
             entryRowLabel(entry)
         }
@@ -689,9 +833,7 @@ struct ConversationListView: View {
             .tint(.red)
 
             Button {
-                withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.84)) {
-                    org.togglePin(entry.key)
-                }
+                toggleEntryPin(entry)
             } label: {
                 Label(pinned ? "取消置顶" : "置顶", systemImage: pinned ? "pin.slash.fill" : "pin.fill")
             }
@@ -751,12 +893,29 @@ struct ConversationListView: View {
             Button("勿扰与主动设置", systemImage: "gearshape") {
                 activeSheet = .settings
             }
-        } else {
-            let pinned = org.isPinned(entry.key)
-            Button(pinned ? "取消置顶" : "置顶", systemImage: pinned ? "pin.slash" : "pin") {
-                withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82)) {
-                    org.togglePin(entry.key)
+        } else if entry.isFocus {
+            Button("升级为正式群聊", systemImage: "sparkles") {
+                Task { try? await store.promoteRoom(entry.room) }
+            }
+            if !entry.isShelved && !entry.isArchived {
+                Button("收下并收纳进群助手", systemImage: "archivebox") {
+                    Task { try? await store.shelveRoom(entry.room) }
                 }
+            }
+            Button("主题详情", systemImage: "info.circle") {
+                activeSheet = .roomDetails(entry.roomID)
+            }
+            if entry.room.archivable == true && !entry.room.isArchived {
+                Divider()
+                Button("停用并封存", systemImage: "pause.circle") {
+                    archiveTargetRoom = entry.room
+                    showArchiveConfirm = true
+                }
+            }
+        } else {
+            let pinned = entry.isSystem ? org.isPinned(entry.key) : entry.room.isPinnedByPolicy
+            Button(pinned ? "取消置顶" : "置顶", systemImage: pinned ? "pin.slash" : "pin") {
+                toggleEntryPin(entry)
             }
             Menu("移动到", systemImage: "folder") {
                 let currentFolderID = org.folderID(for: entry.key)
@@ -784,7 +943,12 @@ struct ConversationListView: View {
             }
             if entry.room.archivable == true && !entry.room.isArchived {
                 Divider()
-                Button("归档到群助手", systemImage: "archivebox") {
+                if !pinned && !entry.isShelved {
+                    Button("收纳进群助手", systemImage: "archivebox") {
+                        Task { try? await store.shelveRoom(entry.room) }
+                    }
+                }
+                Button("停用并封存", systemImage: "pause.circle") {
                     archiveTargetRoom = entry.room
                     showArchiveConfirm = true
                 }
@@ -803,9 +967,9 @@ struct ConversationListView: View {
         let storeTaskCount = store.tasksForRoom(room.id).filter { ["active", "waiting"].contains($0.status) }.count
         let activeTasks = max(roomTaskCount, storeTaskCount)
         if activeTasks > 0 {
-            return "「\(room.name)」当前有 \(activeTasks) 个未结束任务，归档会立即中止在途执行并暂停 Bot 自动唤醒。历史记录将保留在归档群助手中。"
+            return "「\(room.name)」当前有 \(activeTasks) 个未结束任务，停用封存会立即中止在途执行并暂停 Bot 自动唤醒。历史记录将保留在群助手中。"
         }
-        return "将「\(room.name)」收进归档群助手并暂停 Bot 自动唤醒？历史记录与资料全部保留，随时可移出归档。"
+        return "将「\(room.name)」停用封存并暂停 Bot 自动唤醒与 Webhook？历史记录与资料全部保留，随时可移出停用。"
     }
 
     private func openEntry(_ entry: HomeEntry) {

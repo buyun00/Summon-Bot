@@ -128,6 +128,8 @@ data class SummonMessage(
     val senderName: String? = null,
     val card: SummonJson? = null,
     val deliveryMeta: SummonDeliveryMeta? = null,
+    val foldedIntoRoomId: String? = null,
+    val detachedFromMessageId: String? = null,
 ) {
     val effectiveDeliveryMeta: SummonDeliveryMeta?
         get() = deliveryMeta ?: card?.get("delivery_meta")?.let(SummonDeliveryMeta::parse)
@@ -155,6 +157,8 @@ data class SummonMessage(
         "promptAnswer" to (promptAnswer ?: SummonJson.Null),
         "card" to (card ?: SummonJson.Null),
         "delivery_meta" to (deliveryMeta?.toJson() ?: SummonJson.Null),
+        "foldedIntoRoomId" to foldedIntoRoomId.strOrNull(),
+        "detachedFromMessageId" to detachedFromMessageId.strOrNull(),
         "taskId" to taskId.strOrNull(),
         "details" to details.strOrNull(),
         "internalOnly" to SummonJson.Bool(isInternalOnly),
@@ -182,6 +186,8 @@ data class SummonMessage(
             promptAnswer = json["promptAnswer"].takeIf { it.obj != null },
             card = json["card"].takeIf { it.obj != null },
             deliveryMeta = SummonDeliveryMeta.parse(json["delivery_meta"]),
+            foldedIntoRoomId = json["foldedIntoRoomId"].string,
+            detachedFromMessageId = json["detachedFromMessageId"].string,
             taskId = json["taskId"].string ?: json["task_id"].string,
             details = json["details"].string?.trim()?.takeIf { it.isNotEmpty() },
             internalOnly = json["internalOnly"].bool == true || json["internal_only"].bool == true,

@@ -24,12 +24,15 @@ export class RoomPrompts {
     this.dismissWaiting = dismissWaiting;
     this.recentVisibleMessages = store.db.prepare(`
       SELECT rowid AS sequence,data FROM records
-      WHERE kind='messages' AND json_extract(data,'$.roomId')=? AND ${visibleToUserMessage}
+      WHERE kind='messages' AND json_extract(data,'$.roomId')=?
+        AND json_extract(data,'$.foldedIntoRoomId') IS NULL
+        AND ${visibleToUserMessage}
       ORDER BY created_at DESC,rowid DESC LIMIT 25
     `);
     this.openPromptMessages = store.db.prepare(`
       SELECT rowid AS sequence,data FROM records
       WHERE kind='messages' AND json_extract(data,'$.roomId')=?
+        AND json_extract(data,'$.foldedIntoRoomId') IS NULL
         AND json_extract(data,'$.prompt') IS NOT NULL
         AND json_extract(data,'$.promptAnswer') IS NULL
       ORDER BY rowid DESC LIMIT 12

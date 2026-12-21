@@ -99,6 +99,7 @@
       const snap = data.snapshot || data;
       hub.nodeSnapshots.set(nodeId, {
         rooms: Array.isArray(snap.rooms) ? snap.rooms : [],
+        shelvedRooms: Array.isArray(snap.shelvedRooms) ? snap.shelvedRooms : [],
         archivedRooms: Array.isArray(snap.archivedRooms) ? snap.archivedRooms : [],
         bots: Array.isArray(snap.bots) ? snap.bots : [],
         updatedAt: Date.now(),
@@ -121,6 +122,7 @@
     if (!hub.activeNodeId || !state) return;
     hub.nodeSnapshots.set(hub.activeNodeId, {
       rooms: Array.isArray(state.rooms) ? state.rooms : [],
+      shelvedRooms: Array.isArray(state.shelvedRooms) ? state.shelvedRooms : [],
       archivedRooms: Array.isArray(state.archivedRooms) ? state.archivedRooms : [],
       bots: Array.isArray(state.bots) ? state.bots : [],
       updatedAt: Date.now(),
@@ -280,7 +282,7 @@
     hub.callbacks?.onNodesUpdated?.();
   }
 
-  function mixedRooms(activeRooms = [], { includeArchived = false, activeArchived = [] } = {}) {
+  function mixedRooms(activeRooms = [], { includeArchived = false, activeArchived = [], includeShelved = false, activeShelved = [] } = {}) {
     const online = onlineNodes();
     if (!online.length) return [];
     const results = [];
@@ -288,10 +290,10 @@
       if (hub.filterNodeId !== 'all' && hub.filterNodeId !== node.id) continue;
       let list;
       if (node.id === hub.activeNodeId) {
-        list = includeArchived ? activeArchived : activeRooms;
+        list = includeArchived ? activeArchived : (includeShelved ? activeShelved : activeRooms);
       } else {
         const snap = hub.nodeSnapshots.get(node.id);
-        list = snap ? (includeArchived ? snap.archivedRooms : snap.rooms) : [];
+        list = snap ? (includeArchived ? snap.archivedRooms : (includeShelved ? (snap.shelvedRooms || []) : snap.rooms)) : [];
       }
       for (const room of list || []) {
         results.push({

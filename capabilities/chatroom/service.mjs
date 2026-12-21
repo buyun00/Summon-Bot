@@ -1,9 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { fail } from '../shared/validation.mjs';
+import { redactText } from '../shared/redaction.mjs';
 import { idOf, identity } from '../platform/contract.mjs';
 import { userDisplayName } from '../platform/user-profile.mjs';
 import { botMaintenanceRoomId, isBuiltinSystemRoom, summonHubRoomId } from '../bot-management/roles.mjs';
-import { identifier, migrateLegacyRoomPolicy, normalizeCard, rowMessage, messageEvent } from './message-data.mjs';
+import {
+  identifier, migrateLegacyRoomPolicy, normalizeCard, rowMessage, messageEvent,
+  defaultRoomLifecycle, defaultShelfPolicy,
+} from './message-data.mjs';
 import { MessageIndex } from './message-index.mjs';
 import { MessageAccess } from './message-access.mjs';
 import { MessageWriter } from './message-send.mjs';
@@ -16,6 +20,8 @@ export { isInternalOnlyMessage, messageEvent } from './message-data.mjs';
 export class ChatroomService {
   #dataRoot;
   #describeRoomWorkspaces;
+  #describeRoomAttention;
+  #recordRoomEvidence;
   #index;
   #access;
   #writer;
@@ -27,6 +33,8 @@ export class ChatroomService {
     this.attachments = attachments;
     this.#dataRoot = () => platform?.dataRoot;
     this.#describeRoomWorkspaces = room => platform?.roomWorkspaces?.(room) || { roomWorkspace: null, attachedWorkspaces: [] };
+    this.#describeRoomAttention = room => platform?.attentionSurface?.projectRoomAttention?.(room) || null;
+    this.#recordRoomEvidence = (roomId, evidence) => platform?.attentionSurface?.recordRoomEvidence?.(roomId, evidence);
     this.emit = emit;
     const currentUserName = () => this.currentUserName();
     const requireRoom = (id, actor) => this.room(id, actor);
@@ -113,17 +121,27 @@ export class ChatroomService {
 
   projectRoom(room, userName = this.currentUserName()) {
     this.#lifecycle.ensureRoomsMigrated();
-    const { id, name, members, mode, pins, revision, createdAt, updatedAt, lead_bot_id, archivedAt, auto_title_pending, origin_room } = room;
+    const {
+      id, name, members, mode, pins, revision, createdAt, updatedAt, lead_bot_id,
+      archivedAt, shelved_at, room_lifecycle, shelf_policy, auto_title_pending, origin_room,
+    } = room;
     const { initiative_policy, room_presentation } = migrateLegacyRoomPolicy(room);
+    const lifecycle = room_lifecycle || defaultRoomLifecycle(id);
+    const shelfPolicy = shelf_policy || defaultShelfPolicy(id);
     const pendingPrompts = this.#prompts.pending(room, userName);
     const pendingPrompt = pendingPrompts.length ? { ...pendingPrompts[0], count: pendingPrompts.length } : null;
     const { roomWorkspace, attachedWorkspaces } = this.#describeRoomWorkspaces(room);
+    const attention = !archivedAt ? this.#describeRoomAttention(room) : null;
     return { id, ref: { kind: 'room', id }, name, members, mode, pins,
       is_hub: id === summonHubRoomId,
       is_maintenance: id === botMaintenanceRoomId,
       deletable: mode === 'group' && !isBuiltinSystemRoom(id),
       archivable: mode === 'group' && !isBuiltinSystemRoom(id),
       archived_at: archivedAt || null,
+      shelved_at: shelved_at || null,
+      room_lifecycle: lifecycle,
+      shelf_policy: shelfPolicy,
+      ...(attention ? { attention } : {}),
       initiative_policy,
       room_presentation,
       ...(lead_bot_id ? { lead_bot_id } : {}),
@@ -283,6 +301,212 @@ export class ChatroomService {
     return projection;
   }
 
+  detachToFocus({ title, carry_message_ids = [], opening_note = null, initial_half_life_hours = 24 }, actor, { id = randomUUID(), deferEmit = false } = {}) {
+    actor = identity(actor).id;
+    const hubRoom = this.store.get('rooms', summonHubRoomId);
+    if (!hubRoom) fail('Summon 主群不存在', 404);
+    const rawIds = [...new Set((Array.isArray(carry_message_ids) ? carry_message_ids : []).map(item => idOf(item, 'event')))];
+    if (!rawIds.length) fail('请提供至少一条属于本话题的主群消息 ID（carry_message_ids）');
+    const userName = this.currentUserName();
+    const resolvedRows = [];
+    for (const msgId of rawIds) {
+      const row = this.messageRow.get(msgId);
+      if (!row) fail(`找不到主群消息 ${msgId}`, 404);
+      const raw = JSON.parse(row.data);
+      if (raw.roomId !== summonHubRoomId) fail('只能从 Summon 主群抽离本群消息', 400);
+      if (raw.foldedIntoRoomId) fail('所选消息已抽离至其他轻量主题', 409);
+      if (raw.senderId === 'system' || ['focus_handoff', 'relay', 'reminder'].includes(raw.card?.kind)) {
+        fail('不能将系统通知或路标卡片抽离为轻量主题', 400);
+      }
+      resolvedRows.push({ row, raw });
+    }
+    resolvedRows.sort((a, b) => String(a.raw.createdAt || '').localeCompare(String(b.raw.createdAt || '')) || (a.row.sequence - b.row.sequence));
+    const foldedOrigIds = resolvedRows.map(item => item.raw.id);
+    const userTriggerMsg = [...resolvedRows].reverse().find(item => item.raw.senderId === 'user')?.raw || null;
+    const triggerMessageId = userTriggerMsg?.id || null;
+    const evidenceSourceMsg = userTriggerMsg || resolvedRows.at(-1).raw;
+    const summonId = hubRoom.lead_bot_id || this.#lifecycle.ensureLead().id;
+    const scrub = s => (typeof this.#writer.redact?.string === 'function' ? this.#writer.redact.string(s) : redactText(s));
+    const cleanOpening = typeof opening_note === 'string' && opening_note.trim() ? scrub(opening_note.trim()) : '';
+
+    let focusSaved;
+    let carriedSavedMessages = [];
+    let signpostMessage = null;
+    let kickoffMessage = null;
+    let dispatched = false;
+
+    this.store.transaction(() => {
+      const created = this.#lifecycle.create({
+        title,
+        members: [summonId],
+        mode: 'group',
+        lead_bot: summonId,
+        room_lifecycle: 'focus',
+        shelf_policy: 'auto',
+        room_presentation: 'work',
+        initiative_policy: 'important_only',
+        origin_room: { kind: 'room', id: summonHubRoomId },
+        skip_welcome: true,
+      }, actor, { id, sourceRoomId: summonHubRoomId });
+      focusSaved = created.saved;
+      const memberSet = new Set(focusSaved.members || []);
+      const idMap = new Map();
+      for (const { raw } of resolvedRows) {
+        idMap.set(raw.id, randomUUID());
+      }
+
+      for (const { raw } of resolvedRows) {
+        const newId = idMap.get(raw.id);
+        const mappedReplyTo = raw.replyTo ? (idMap.get(raw.replyTo) ?? null) : null;
+        const filteredMentions = (Array.isArray(raw.mentions) ? raw.mentions : []).filter(m => memberSet.has(m));
+        const mappedReferences = (Array.isArray(raw.references) ? raw.references : []).map(ref => (
+          ref?.kind === 'event' && idMap.has(ref.id) ? { ...ref, id: idMap.get(ref.id) } : ref
+        ));
+        const mappedPromptAnswer = raw.promptAnswer
+          ? {
+              ...raw.promptAnswer,
+              ...(raw.promptAnswer.response_message_id && idMap.has(raw.promptAnswer.response_message_id)
+                ? { response_message_id: idMap.get(raw.promptAnswer.response_message_id) }
+                : {}),
+            }
+          : null;
+        const mappedPromptResponse = raw.promptResponse
+          ? {
+              ...raw.promptResponse,
+              ...(raw.promptResponse.prompt_message_id && idMap.has(raw.promptResponse.prompt_message_id)
+                ? { prompt_message_id: idMap.get(raw.promptResponse.prompt_message_id) }
+                : {}),
+            }
+          : null;
+        const copied = this.store.save('messages', {
+          id: newId,
+          kind: 'message',
+          roomId: focusSaved.id,
+          senderId: raw.senderId,
+          ...(raw.senderName ? { senderName: raw.senderName } : {}),
+          author: raw.author ?? identity(raw.senderId),
+          content: raw.content ?? '',
+          ...(raw.details ? { details: raw.details } : {}),
+          attachments: Array.isArray(raw.attachments) ? raw.attachments : [],
+          references: mappedReferences,
+          mentions: filteredMentions,
+          replyTo: mappedReplyTo,
+          ...(mappedReplyTo && raw.replyAuthorId ? { replyAuthorId: raw.replyAuthorId } : {}),
+          ...(raw.prompt ? { prompt: raw.prompt } : {}),
+          ...(mappedPromptAnswer ? { promptAnswer: mappedPromptAnswer } : {}),
+          ...(mappedPromptResponse ? { promptResponse: mappedPromptResponse } : {}),
+          ...(raw.awaitingReply ? { awaitingReply: raw.awaitingReply } : {}),
+          detachedFromMessageId: raw.id,
+          createdAt: raw.createdAt,
+        });
+        carriedSavedMessages.push(rowMessage(this.messageRow.get(copied.id), userName));
+
+        // Fold original Hub message out of Hub timeline & Hub LLM context.
+        this.store.save('messages', {
+          id: raw.id,
+          excludeFromContext: true,
+          foldedIntoRoomId: focusSaved.id,
+        });
+      }
+
+      // Insert quiet centered signpost card in Hub at the original topic's timeline position.
+      const signpostId = randomUUID();
+      const signpostCard = normalizeCard({
+        kind: 'focus_handoff',
+        status: 'open',
+        title: focusSaved.name,
+        target_room_id: focusSaved.id,
+        trigger_message_id: triggerMessageId,
+        folded_message_ids: foldedOrigIds,
+      });
+      this.store.save('messages', {
+        id: signpostId,
+        kind: 'message',
+        roomId: summonHubRoomId,
+        senderId: 'system',
+        senderName: 'Summon',
+        author: { kind: 'platform', id: 'platform' },
+        content: `已单独展开「${focusSaved.name}」`,
+        attachments: [],
+        references: [],
+        mentions: [],
+        replyTo: null,
+        card: signpostCard,
+        createdAt: resolvedRows[0].raw.createdAt,
+      });
+      signpostMessage = this.projectMessage(this.messageRow.get(signpostId), userName);
+
+      // Wake the new Focus room's Summon clone immediately when work or an answer should continue there.
+      const lastCarried = carriedSavedMessages.at(-1) || null;
+      if (cleanOpening) {
+        const kickId = randomUUID();
+        this.store.save('messages', {
+          id: kickId,
+          kind: 'message',
+          roomId: focusSaved.id,
+          senderId: actor,
+          ...(actor !== 'user' && this.store.get('platform-bots', actor)?.name ? { senderName: this.store.get('platform-bots', actor).name } : {}),
+          author: identity(actor),
+          content: '',
+          details: `从 Summon 主群平滑展开当前话题：\n${cleanOpening}`,
+          attachments: [],
+          references: [],
+          mentions: [summonId],
+          replyTo: null,
+          roomKickoff: true,
+          handoffSourceRoomId: summonHubRoomId,
+        });
+        kickoffMessage = rowMessage(this.messageRow.get(kickId), userName);
+        this.#writer.enqueue(kickoffMessage);
+        dispatched = true;
+      } else if (lastCarried && lastCarried.senderId === 'user') {
+        this.#writer.enqueue(lastCarried);
+        dispatched = true;
+      }
+
+      const halfLife = Number.isFinite(Number(initial_half_life_hours)) && Number(initial_half_life_hours) > 0
+        ? Number(initial_half_life_hours)
+        : 24;
+      try {
+        this.#recordRoomEvidence(focusSaved.id, {
+          kind: userTriggerMsg ? 'user_message' : 'user_action',
+          evidenceId: triggerMessageId || `detach:${focusSaved.id}`,
+          at: evidenceSourceMsg.createdAt || new Date().toISOString(),
+          energy: 0.85,
+          halfLifeHours: halfLife,
+        });
+      } catch {}
+    });
+
+    const projection = this.projectRoom(focusSaved);
+    const emitEvents = () => {
+      this.emit('room', this.projectRoom(this.store.get('rooms', focusSaved.id) || focusSaved));
+      if (signpostMessage) this.emit('message', signpostMessage);
+      this.emit('room', this.projectRoom(this.store.get('rooms', summonHubRoomId)));
+      this.emit('focus_detached', {
+        source_room_id: summonHubRoomId,
+        target_room_id: focusSaved.id,
+        title: focusSaved.name,
+        trigger_message_id: triggerMessageId,
+        folded_message_ids: foldedOrigIds,
+      });
+    };
+    if (!deferEmit) emitEvents();
+    return {
+      room: projection,
+      signpost_message_id: signpostMessage?.id || null,
+      carried_count: carriedSavedMessages.length,
+      folded_message_ids: foldedOrigIds,
+      trigger_message_id: triggerMessageId,
+      dispatched,
+      emitEvents,
+    };
+  }
+
+  publishRoom(saved) {
+    return this.#publishRoom(saved);
+  }
+
   #publishRoom(saved) {
     const room = this.projectRoom(saved);
     this.emit('room', room);
@@ -297,8 +521,33 @@ export class ChatroomService {
     return this.#publishRoom(this.#lifecycle.archive(id, revision, actor));
   }
 
-  restoreRoom(id, revision, actor) {
-    return this.#publishRoom(this.#lifecycle.restore(id, revision, actor));
+  restoreRoom(id, revision, actor, { publish = true } = {}) {
+    const saved = this.#lifecycle.restore(id, revision, actor);
+    return publish ? this.#publishRoom(saved) : saved;
+  }
+
+  promoteRoom(id, revision, actor, { publish = true } = {}) {
+    const saved = this.#lifecycle.promote(id, revision, actor);
+    return publish ? this.#publishRoom(saved) : saved;
+  }
+
+  shelveRoom(id, revision, actor, { publish = true } = {}) {
+    const saved = this.#lifecycle.shelve(id, revision, actor);
+    return publish ? this.#publishRoom(saved) : saved;
+  }
+
+  unshelveRoom(id, revision, actor, { publish = true } = {}) {
+    const saved = this.#lifecycle.unshelve(id, revision, actor);
+    return publish ? this.#publishRoom(saved) : saved;
+  }
+
+  setShelfPolicy(id, policy, revision, actor, { publish = true } = {}) {
+    const saved = this.#lifecycle.setShelfPolicy(id, policy, revision, actor);
+    return publish ? this.#publishRoom(saved) : saved;
+  }
+
+  dismissPromoteSuggestion(id, actor) {
+    return this.#publishRoom(this.#lifecycle.dismissPromoteSuggestion(id, actor));
   }
 
   deleteGroup(id, revision, actor) {
@@ -319,6 +568,7 @@ export class ChatroomService {
     const clientId = input.clientId === undefined ? undefined : identifier(input.clientId, '客户端发送 ID');
     const callId = options.callId;
     let promptChanges;
+    let resurfacedRoom = null;
     const result = this.store.transaction(() => {
       const card = normalizeCard(input.card ?? options.card);
       const excludeFromContext = Boolean(options.excludeFromContext || input.exclude_from_context);
@@ -340,6 +590,15 @@ export class ChatroomService {
       const draft = this.#writer.prepare({ input, actor, room, userName, id, card });
       const conflict = this.history.sequenceConflict(id, actor, options, userName);
       if (conflict) return conflict;
+      // Warm-shelved room: sending directly resurfaces unless marked quiet_background.
+      const roomShelfPolicy = room.shelf_policy || defaultShelfPolicy(room.id);
+      if (room.shelved_at && roomShelfPolicy !== 'quiet_background' && !draft.internalOnly) {
+        resurfacedRoom = this.store.save('rooms', {
+          id: room.id,
+          shelved_at: null,
+          revision: (room.revision ?? 0) + 1,
+        });
+      }
       const { message, taskId } = this.#writer.insert(draft, {
         id, actor, options, input, eventId, callId, clientId, card, excludeFromContext,
       });
@@ -351,12 +610,34 @@ export class ChatroomService {
     });
     if (!promptChanges) return result;
     const { updatedPromptMessage, supersededMessages, shouldEmitRoomState } = promptChanges;
+    if (result?.message && !result.message.internalOnly) {
+      if (actor === 'user') {
+        try {
+          this.#recordRoomEvidence(id, {
+            kind: 'user_message',
+            evidenceId: result.message.id,
+            at: result.message.createdAt,
+            energy: 0.9,
+          });
+        } catch {}
+      } else if (options.webhookName) {
+        try {
+          this.#recordRoomEvidence(id, {
+            kind: 'external_event',
+            evidenceId: result.message.id,
+            at: result.message.createdAt,
+            energy: 0.8,
+          });
+        } catch {}
+      }
+    }
     if (updatedPromptMessage) this.emit('message', updatedPromptMessage);
     for (const msg of supersededMessages) {
       if (!msg.internalOnly) this.emit('message', msg);
     }
     if (!result.message.internalOnly) this.emit('message', result.message);
-    if (shouldEmitRoomState) this.emit('room', { id });
+    if (resurfacedRoom) this.emit('room', this.projectRoom(resurfacedRoom));
+    else if (shouldEmitRoomState) this.emit('room', { id });
     return result;
   }
 

@@ -8,16 +8,22 @@ import {
 } from '../commands.js';
 import { $ } from '../dom.js';
 import { ownerIdentity, userProfileErrorMessage } from '../identity.js';
-import { closeFloatingMenus } from '../menus.js';
+import { closeFloatingMenus, openHomeEntryContextMenu } from '../menus.js';
 import { closeModal, field } from '../modals.js';
 import { navigate, selectRoom } from '../navigation.js';
 import { openUserProfileModal } from '../profile.js';
-import { archiveRoom, restoreRoom } from '../room-editor.js';
 import {
-  createHomeFolder, deleteHomeFolder, homeOrg, moveEntryToFolder, persistClientSession,
-  renameHomeFolder, toggleFolderCollapsed, togglePinEntry,
+  archiveRoom, dismissPromoteSuggestion, promoteRoom, restoreRoom, setRoomShelfPolicy,
+  shelveRoom, unshelveRoom,
+} from '../room-editor.js';
+import {
+  createHomeFolder, deleteHomeFolder, homeOrg, isPinnedEntry, moveEntryToFolder, persistClientSession,
+  renameHomeFolder, setPinEntryLocal, toggleFolderCollapsed,
 } from '../session.js';
-import { state, ui } from '../state.js';
+import {
+  BOT_MAINTENANCE_ROOM_ID, isArchivedRoom, isFocusRoom, isSummonHubRoom, roomById, roomPath,
+  roomShelfPolicy, state, ui,
+} from '../state.js';
 
 function toggleAppsAction({ action }) {
   const menu = action === 'toggle-draft-workspace' ? 'draft-workspace' : action === 'toggle-attach-menu' ? 'attach' : action.slice(7);
@@ -128,7 +134,42 @@ export const navigationActions = {
 
 export const homeActions = {
   'toggle-folder'({ id }) { return toggleFolderCollapsed(id); },
-  'home-pin'({ element }) { return togglePinEntry(element.dataset.key); },
+  'toggle-focus-dropdown'() {
+    ui.focusDropdownOpen = !(ui.focusDropdownOpen !== false);
+    return renderTopbar();
+  },
+  'open-focus-menu'({ element }) {
+    const key = element.dataset.homeKey;
+    if (!key) return;
+    const rect = element.getBoundingClientRect();
+    openHomeEntryContextMenu(key, rect.right + 6, rect.top);
+    return;
+  },
+  async 'home-pin'({ element, id }) {
+    const key = element.dataset.key;
+    const roomId = id || (key?.startsWith('room:') ? key.split(':').at(-1) : null);
+    const nodeId = element.dataset.nodeId || null;
+    const room = roomId ? roomById(roomId) : null;
+    const canSyncPolicy = Boolean(room && !isArchivedRoom(room) && !isSummonHubRoom(room) && room.id !== BOT_MAINTENANCE_ROOM_ID && !isFocusRoom(room));
+    const wasPinned = canSyncPolicy ? roomShelfPolicy(room) === 'pinned' : isPinnedEntry(key);
+    const nextPinned = !wasPinned;
+    setPinEntryLocal(key, nextPinned);
+    renderTopbar();
+    if (canSyncPolicy) {
+      const nextPolicy = nextPinned ? 'pinned' : 'auto';
+      if (roomShelfPolicy(room) !== nextPolicy) {
+        try {
+          await api(roomPath(room.id) + '/shelf-policy', 'PATCH', { shelf_policy: nextPolicy, revision: room.revision }, nodeId ? { nodeId } : undefined);
+          await refresh();
+        } catch (error) {
+          setPinEntryLocal(key, wasPinned);
+          renderTopbar();
+          toast(error?.message || '更新置顶状态失败', true);
+        }
+      }
+    }
+    return;
+  },
   'home-move'({ element }) { return moveEntryToFolder(element.dataset.key, element.dataset.folder || null); },
   'open-archive-assistant'() {
     $('.app-shell')?.classList.remove('sidebar-collapsed');
@@ -137,10 +178,46 @@ export const homeActions = {
   },
   'close-archive-assistant'() {
     ui.archiveDrawerOpen = false;
+    if (ui.roomQuery) ui.roomQuery = '';
     return renderTopbar();
   },
-  'archive-room'({ element, id }) { return archiveRoom(id || element.dataset.room); },
-  'restore-room'({ element, id }) { return restoreRoom(id || element.dataset.room); },
+  async 'promote-room'({ element, id }) {
+    const roomId = id || element.dataset.room, nodeId = element.dataset.nodeId || null;
+    if (nodeId && window.SummonHub?.state?.activeNodeId && nodeId !== window.SummonHub.state.activeNodeId) {
+      await selectRoom(roomId, nodeId);
+    }
+    return promoteRoom(roomId);
+  },
+  async 'shelve-room'({ element, id }) {
+    const roomId = id || element.dataset.room, nodeId = element.dataset.nodeId || null;
+    if (nodeId && window.SummonHub?.state?.activeNodeId && nodeId !== window.SummonHub.state.activeNodeId) {
+      await selectRoom(roomId, nodeId);
+    }
+    return shelveRoom(roomId);
+  },
+  async 'unshelve-room'({ element, id }) {
+    const roomId = id || element.dataset.room, nodeId = element.dataset.nodeId || null;
+    if (nodeId && window.SummonHub?.state?.activeNodeId && nodeId !== window.SummonHub.state.activeNodeId) {
+      await selectRoom(roomId, nodeId);
+    }
+    return unshelveRoom(roomId);
+  },
+  'set-shelf-policy'({ element, id }) { return setRoomShelfPolicy(id || element.dataset.room, element.dataset.policy); },
+  'dismiss-promote'({ element, id }) { return dismissPromoteSuggestion(id || element.dataset.room); },
+  async 'archive-room'({ element, id }) {
+    const roomId = id || element.dataset.room, nodeId = element.dataset.nodeId || null;
+    if (nodeId && window.SummonHub?.state?.activeNodeId && nodeId !== window.SummonHub.state.activeNodeId) {
+      await selectRoom(roomId, nodeId);
+    }
+    return archiveRoom(roomId);
+  },
+  async 'restore-room'({ element, id }) {
+    const roomId = id || element.dataset.room, nodeId = element.dataset.nodeId || null;
+    if (nodeId && window.SummonHub?.state?.activeNodeId && nodeId !== window.SummonHub.state.activeNodeId) {
+      await selectRoom(roomId, nodeId);
+    }
+    return restoreRoom(roomId);
+  },
   'home-new-folder'({ element }) {
     const targetKey = element.dataset.key;
     return openModal('新建分组', '', field('分组名称', 'name', '', { placeholder: '如 Tech、工作', required: true }), data => {
@@ -156,9 +233,9 @@ export const homeActions = {
   },
   'folder-delete'({ id }) { return deleteHomeFolder(id); },
   async 'home-details'({ element }) {
-    const roomId = element.dataset.room, botId = element.dataset.bot;
+    const roomId = element.dataset.room, botId = element.dataset.bot, nodeId = element.dataset.nodeId || null;
     if (roomId) {
-      await selectRoom(roomId);
+      await selectRoom(roomId, nodeId);
       ui.detailOpen = true; ui.profileBotId = null;
       return render();
     }

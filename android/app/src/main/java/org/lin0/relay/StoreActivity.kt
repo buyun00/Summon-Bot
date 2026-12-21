@@ -85,7 +85,10 @@ fun SummonStore.messagesForRoom(id: String, includePending: Boolean = true): Lis
     return remote + pendingMessages.filter { it.roomID == id && (includePending || it.status == "sent") && it.clientID !in confirmed }.map(SummonPendingMessage::message)
 }
 
-fun SummonStore.room(id: String): SummonRoom? = rooms.firstOrNull { it.id == id } ?: archivedRooms.firstOrNull { it.id == id }
+fun SummonStore.room(id: String): SummonRoom? =
+    rooms.firstOrNull { it.id == id }
+        ?: shelvedRooms.firstOrNull { it.id == id }
+        ?: archivedRooms.firstOrNull { it.id == id }
 fun SummonStore.bot(id: String): SummonBot? = bots.firstOrNull { it.id == id }
 fun SummonStore.name(message: SummonMessage): String {
     if (message.isOwn) return userDisplayName
@@ -127,6 +130,7 @@ internal fun SummonStore.applyWorkState(roomId: String, workState: SummonRoomWor
     }
     roomExecutions = roomExecutions + (roomId to workState.liveExecutions)
     rooms = rooms.map { if (it.id == roomId) it.copy(workState = workState, tasks = wsTasks ?: it.tasks) else it }
+    shelvedRooms = shelvedRooms.map { if (it.id == roomId) it.copy(workState = workState, tasks = wsTasks ?: it.tasks) else it }
     archivedRooms = archivedRooms.map { if (it.id == roomId) it.copy(workState = workState, tasks = wsTasks ?: it.tasks) else it }
 }
 

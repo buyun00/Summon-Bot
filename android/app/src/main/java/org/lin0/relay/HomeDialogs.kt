@@ -26,6 +26,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,32 +57,61 @@ internal fun HomeContext.HomeOverlays(
 @Composable
 private fun HomeContext.ArchiveDialog() {
     if (ui.showArchived) {
+        var search by remember { mutableStateOf("") }
+        val combined = remember(store.shelvedRooms, store.archivedRooms) {
+            (store.shelvedRooms + store.archivedRooms)
+                .filter { it.isGroup }
+                .sortedByDescending { it.lastMessage?.createdAt ?: it.updatedAt ?: it.shelvedAt ?: it.archivedAt ?: it.createdAt.orEmpty() }
+        }
+        val query = search.trim()
+        val filtered = if (query.isEmpty()) combined else combined.filter { it.name.contains(query, ignoreCase = true) }
         AlertDialog(
             onDismissRequest = { ui.showArchived = false },
-            title = { Text("归档群助手") },
+            title = { Text("群助手") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    store.archivedRooms.forEach { archivedRoom ->
+                    OutlinedTextField(
+                        value = search,
+                        onValueChange = { search = it },
+                        placeholder = { Text("搜索群助手内的会话") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (filtered.isEmpty()) {
+                        Text("没有匹配的已收纳会话", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                    }
+                    filtered.forEach { targetRoom ->
+                        val tag = when {
+                            targetRoom.isArchived -> "已停用"
+                            targetRoom.isFocus -> "轻量"
+                            targetRoom.resolvedShelfPolicy == "quiet_background" -> "静默"
+                            else -> "已收纳"
+                        }
                         Row(
                             Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable {
                                     ui.showArchived = false
-                                    onOpenRoom(archivedRoom.id)
+                                    onOpenRoom(targetRoom.id)
                                 }
                                 .padding(horizontal = 6.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            RoomAvatar(archivedRoom, store.bots, 36.dp, showOutline = false)
+                            RoomAvatar(targetRoom, store.bots, 36.dp, showOutline = false)
                             Column(Modifier.weight(1f)) {
-                                Text(archivedRoom.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${archivedRoom.members.size} 位成员", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                                Text(targetRoom.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("$tag · ${targetRoom.members.size} 位成员", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
                             }
                             TextButton(onClick = {
-                                scope.launch { runCatching { store.restoreRoom(archivedRoom) } }
-                            }) { Text("恢复") }
+                                scope.launch {
+                                    runCatching {
+                                        if (targetRoom.isArchived) store.restoreRoom(targetRoom)
+                                        else store.unshelveRoom(targetRoom)
+                                    }
+                                }
+                            }) { Text(if (targetRoom.isArchived) "移出停用" else "拉回") }
                         }
                     }
                 }
@@ -91,13 +124,21 @@ private fun HomeContext.ArchiveDialog() {
 @Composable
 private fun HomeContext.ConversationActions() {
     ui.actionEntry?.let { entry ->
+        val effectivePinned = if (entry.isSystem) org.isPinned(entry.key) else entry.room.isPinnedByPolicy
         ConversationPreviewActionDialog(
             entry = entry,
             bots = store.bots,
             org = org,
+            isPinnedOverride = effectivePinned,
             onDismiss = { ui.actionEntry = null },
             onTogglePin = {
-                updateOrg(org.togglePin(entry.key))
+                if (entry.isSystem || entry.isFocus || entry.isArchived) {
+                    updateOrg(org.togglePin(entry.key))
+                } else {
+                    val nextPolicy = if (effectivePinned) "auto" else "pinned"
+                    updateOrg(if (nextPolicy == "pinned") org.copy(pinnedKeys = (org.pinnedKeys - entry.key) + entry.key) else org.copy(pinnedKeys = org.pinnedKeys - entry.key))
+                    scope.launch { runCatching { store.setRoomShelfPolicy(entry.room, nextPolicy) } }
+                }
                 ui.actionEntry = null
             },
             onMoveToFolder = { folderId ->
@@ -114,6 +155,20 @@ private fun HomeContext.ConversationActions() {
                 ui.actionEntry = null
                 ui.detailsTarget = HomeDetailsTarget.Room(entry.roomId)
             },
+            onPromote = if (entry.isFocus && !entry.isArchived) {
+                {
+                    val target = entry.room
+                    ui.actionEntry = null
+                    scope.launch { runCatching { store.promoteRoom(target) } }
+                }
+            } else null,
+            onShelve = if (!entry.isHub && !entry.isSystem && !entry.isArchived && !entry.isShelved && !effectivePinned) {
+                {
+                    val target = entry.room
+                    ui.actionEntry = null
+                    scope.launch { runCatching { store.shelveRoom(target) } }
+                }
+            } else null,
             onArchive = if (entry.room.archivable && !entry.room.isArchived) {
                 {
                     ui.actionEntry = null
@@ -134,13 +189,13 @@ private fun HomeContext.ArchiveConfirmation() {
         val activeTasks = targetRoom.tasks.count { it.status in setOf("active", "waiting") }
         AlertDialog(
             onDismissRequest = { ui.archiveTargetRoom = null },
-            title = { Text("确认归档群聊") },
+            title = { Text("确认停用并封存群聊") },
             text = {
                 Text(
                     if (activeTasks > 0)
-                        "「${targetRoom.name}」当前有 $activeTasks 个未结束任务，归档会立即中止在途执行并暂停 Bot 自动唤醒。历史记录将保留在归档群助手中。"
+                        "「${targetRoom.name}」当前有 $activeTasks 个未结束任务，停用封存会立即中止在途执行并暂停 Bot 自动唤醒。历史记录将保留在群助手中。"
                     else
-                        "将「${targetRoom.name}」收进归档群助手并暂停 Bot 自动唤醒？历史记录与资料全部保留，随时可移出归档。"
+                        "将「${targetRoom.name}」停用封存并暂停 Bot 自动唤醒与 Webhook？历史记录与资料全部保留，随时可移出停用。"
                 )
             },
             confirmButton = {
@@ -148,7 +203,7 @@ private fun HomeContext.ArchiveConfirmation() {
                     val roomToArchive = targetRoom
                     ui.archiveTargetRoom = null
                     scope.launch { runCatching { store.archiveRoom(roomToArchive) } }
-                }) { Text("确认归档", color = Color(0xFFE53935)) }
+                }) { Text("确认停用", color = Color(0xFFE53935)) }
             },
             dismissButton = {
                 TextButton(onClick = { ui.archiveTargetRoom = null }) { Text("取消") }

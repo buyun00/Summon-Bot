@@ -67,6 +67,7 @@ suspend fun SummonStore.refresh(includeRemote: Boolean = true) {
         }
         activeNodeID?.let { id ->
             remoteNodeRooms = remoteNodeRooms + (id to rooms)
+            remoteNodeShelvedRooms = remoteNodeShelvedRooms + (id to shelvedRooms)
             remoteNodeBots = remoteNodeBots + (id to bots)
         }
         errorMessage = null
@@ -114,6 +115,11 @@ internal fun SummonStore.startStream() {
                                                 roomMemoryRevisions = roomMemoryRevisions + (key to ((roomMemoryRevisions[key] ?: 0) + 1))
                                             }
                                             "host_experience" -> hostExperienceRevision += 1
+                                            "focus_detached" -> {
+                                                event.payload?.let { lastFocusDetached = it }
+                                                activeRoomID?.let { scheduleActiveRoomRefresh(it, 60L) }
+                                                scheduleRefresh(includeRemote = false, delayMs = 60L)
+                                            }
                                             else -> {
                                                 activeRoomID?.takeIf { event.roomID == null || it == event.roomID }?.let { scheduleActiveRoomRefresh(it) }
                                                 scheduleRefresh(includeRemote = false, delayMs = if (event.roomID == null) 180L else 1500L)
@@ -126,6 +132,11 @@ internal fun SummonStore.startStream() {
                                             roomMemoryRevisions = roomMemoryRevisions + (key to ((roomMemoryRevisions[key] ?: 0) + 1))
                                         }
                                         "host_experience" -> hostExperienceRevision += 1
+                                        "focus_detached" -> {
+                                            event.payload?.let { lastFocusDetached = it }
+                                            activeRoomID?.let { scheduleActiveRoomRefresh(it, 60L) }
+                                            scheduleRefresh(delayMs = 60L)
+                                        }
                                         else -> {
                                             activeRoomID?.takeIf { event.roomID == null || it == event.roomID }?.let { scheduleActiveRoomRefresh(it) }
                                             scheduleRefresh(delayMs = if (event.roomID == null) 180L else 1500L)
@@ -202,6 +213,7 @@ private fun SummonStore.scheduleRemoteRefresh(id: String) {
                     if (connection != connectionGeneration) return@launch
                     if (node == activeNodeID || onlineNodes.none { it.id == node }) continue
                     remoteNodeRooms = remoteNodeRooms + (node to snapshot["rooms"].array.orEmpty().map { SummonRoom.parse(it) })
+                    remoteNodeShelvedRooms = remoteNodeShelvedRooms + (node to snapshot["shelvedRooms"].array.orEmpty().map { SummonRoom.parse(it) })
                     remoteNodeBots = remoteNodeBots + (node to snapshot["bots"].array.orEmpty().map(SummonBot::parse))
                 }
             }
@@ -222,9 +234,10 @@ internal fun SummonStore.scheduleRefresh(includeRemote: Boolean = true, delayMs:
 }
 
 private fun SummonStore.applyServerState(state: SummonJson, requestedVersions: Map<String, Int>) {
-    val newerRooms = (rooms + archivedRooms).filter { requestedVersions[it.id] != roomVersions[it.id] }
+    val newerRooms = (rooms + shelvedRooms + archivedRooms).filter { requestedVersions[it.id] != roomVersions[it.id] }
     bots = (state["bots"].array ?: throw SummonApiException.invalidResponse).map(SummonBot::parse)
     rooms = (state["rooms"].array ?: throw SummonApiException.invalidResponse).map { SummonRoom.parse(it) }
+    shelvedRooms = state["shelvedRooms"].array.orEmpty().map { SummonRoom.parse(it) }
     archivedRooms = state["archivedRooms"].array.orEmpty().map { SummonRoom.parse(it) }
     newerRooms.filter { room(it.id) != null }.forEach(::upsertRoom)
     val previousRoomTasks = roomTasks
@@ -246,9 +259,10 @@ private fun SummonStore.applyServerState(state: SummonJson, requestedVersions: M
         }
     }
     rooms = rooms.map(::mergeWork)
+    shelvedRooms = shelvedRooms.map(::mergeWork)
     archivedRooms = archivedRooms.map(::mergeWork)
     roomWorkStates = updatedWorkStates
-    roomTasks = (rooms + archivedRooms).associate { r ->
+    roomTasks = (rooms + shelvedRooms + archivedRooms).associate { r ->
         r.id to (updatedWorkStates[r.id]?.tasks ?: r.tasks)
     }.filterValues { it.isNotEmpty() }
     if (state["modelSettings"].obj != null) modelSummary = state["modelSettings"]
@@ -261,8 +275,8 @@ private fun SummonStore.applyServerState(state: SummonJson, requestedVersions: M
 }
 
 private fun SummonStore.clearOfflineNodes() {
-    rooms = emptyList(); archivedRooms = emptyList(); bots = emptyList()
-    remoteNodeRooms = emptyMap(); remoteNodeBots = emptyMap()
+    rooms = emptyList(); shelvedRooms = emptyList(); archivedRooms = emptyList(); bots = emptyList()
+    remoteNodeRooms = emptyMap(); remoteNodeShelvedRooms = emptyMap(); remoteNodeBots = emptyMap()
     protocolReady = false
     protocolNotice = "当前没有在线电脑。请在任意电脑启动 Summon Bot 并登录同一账号。"
     errorMessage = null

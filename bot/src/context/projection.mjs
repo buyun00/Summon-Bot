@@ -319,6 +319,7 @@ export function projectRoomInputs({ events, roomId, userName, store, boundary, v
   const publicMessageCount = (boundary.history?.length || 0) + (boundary.publicRoom?.tailMessages?.length || 0);
   const isHubOrigin = roomRecord?.origin_room?.id === summonHubRoomId;
   const isNewEmptyGroup = roomRecord?.mode === 'group'
+    && roomRecord?.room_lifecycle !== 'focus'
     && !isBuiltinSystemRoom(roomId)
     && (!roomRecord?.origin_room || isHubOrigin)
     && !hasSpecialistMember

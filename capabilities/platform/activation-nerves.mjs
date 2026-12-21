@@ -656,6 +656,7 @@ export class ActivationNerves {
       platform: this.platform,
     }).filter(t => {
       if (t.meta?.dream_mode || String(t.subject || '').startsWith('dream:')) return false;
+      if (t.meta?.attention_surface === true || String(t.subject || '').startsWith('room:lifecycle:')) return false;
       if (t.effective_energy < 0.25) return false;
       if (type === 'room_entered' && eventRoomId) {
         return t.room_id === eventRoomId;

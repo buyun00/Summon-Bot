@@ -9,6 +9,7 @@ import { SelfUpdateService } from '../services/self-update.mjs';
 import { ActivationNerves } from './activation-nerves.mjs';
 import { AttentionField } from './attention-field.mjs';
 import { AttentionScheduler } from './attention-scheduler.mjs';
+import { AttentionSurface } from './attention-surface.mjs';
 import { CognitionResolver } from './cognition-resolver.mjs';
 import { CognitionStore } from './cognition-store.mjs';
 import { Executions } from './executions.mjs';
@@ -94,22 +95,31 @@ export function createAttentionServices(host) {
   const capabilityProfile = new CapabilityProfile({
     dataRoot, engines, models, nerves, workEngines: options => host.workEngines(options),
   });
+  const attentionSurface = new AttentionSurface({
+    store, field, cognitionStore,
+    tasks: host.tasks,
+    executions,
+    getRoom: () => host.room,
+    getRuntime: () => host.runtime,
+    getNerves: () => nerves,
+    emit,
+  });
   const attentionScheduler = new AttentionScheduler({
     cognitionStore, cognitionResolver,
     platform: {
-      store, dataRoot, models, engines, calls, resources, executions, nerves, field, isActiveSession,
+      store, dataRoot, models, engines, calls, resources, executions, nerves, field, attentionSurface, isActiveSession,
       get runtime() { return host.runtime; },
       get draining() { return host.draining; },
     },
   });
   resources.setForegroundHook(info => attentionScheduler.preemptForForeground(info));
-  return { field, attentionScheduler, nerves, capabilityProfile };
+  return { field, attentionSurface, attentionScheduler, nerves, capabilityProfile };
 }
 
 export function createHostIntegrations(host) {
-  const { store, dataRoot, releaseRoot, emit, deliveries, resources, nerves } = host;
+  const { store, dataRoot, releaseRoot, emit, deliveries, resources, nerves, attentionSurface } = host;
   const webhooks = new WebhookManager({
-    store, dataRoot, emit, deliveries, nerves,
+    store, dataRoot, emit, deliveries, nerves, attentionSurface,
     get runtime() { return host.runtime; },
     get room() { return host.room; },
     get secrets() { return host.secrets; },
@@ -129,11 +139,11 @@ export function createHostIntegrations(host) {
 }
 
 export function createRoomServices(host) {
-  const { store, emit, manager, calls, executions, deliveries, tasks, cognitionResolver, cognitionStore } = host;
+  const { store, emit, manager, calls, executions, deliveries, tasks, cognitionResolver, cognitionStore, attentionSurface } = host;
   const getRoom = () => host.room;
   const getRuntime = () => host.runtime;
   const lifecycle = new ExecutionLifecycle({
-    store, emit, manager, calls, executions, deliveries, tasks, cognitionResolver, cognitionStore,
+    store, emit, manager, calls, executions, deliveries, tasks, cognitionResolver, cognitionStore, attentionSurface,
     getRoom, getRuntime, getFiles: () => host.files, getExec: () => host.exec,
     assertSessionAuthority: session => host.assertSessionAuthority(session),
   });

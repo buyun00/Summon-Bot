@@ -69,6 +69,42 @@ internal fun HubCardRow(
     val foldState = remember(message.id) { mutableStateOf(false) }
 
     val kind = card["kind"].string ?: "relay"
+    if (kind == "focus_handoff") {
+        val targetId = card["target_room_id"].string
+        val targetRoom = targetId?.let { store.room(it) }
+        val label = targetRoom?.name ?: card["title"].string ?: "轻量主题"
+        val enabled = targetRoom != null && onJumpRoom != null
+        val pillText = if (targetRoom == null) "已展开「$label」· 已删除" else "已单独展开「$label」"
+        Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
+            Surface(
+                shape = CircleShape,
+                color = palette.surface.copy(alpha = if (enabled) 0.9f else 0.55f),
+                border = BorderStroke(0.6.dp, palette.hairline),
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .then(if (enabled) Modifier.clickable { onJumpRoom!!(targetRoom!!.id) } else Modifier),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Surface(shape = CircleShape, color = Color(0xFF0A84FF).copy(alpha = if (enabled) 0.85f else 0.35f), modifier = Modifier.size(6.dp)) {}
+                    Text(
+                        pillText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (enabled) palette.textSecondary else palette.textTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (enabled) {
+                        Text("›", style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
+                    }
+                }
+            }
+        }
+        return
+    }
     val status = card["status"].string ?: "open"
     val isActed = status != "open"
     val isUrgent = card["urgent"].bool == true

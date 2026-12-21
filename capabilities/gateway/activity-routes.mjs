@@ -1,6 +1,7 @@
 import { botRecords } from '../bot-management/service.mjs';
 import { readHostExperience } from '../memory/store.mjs';
 import { roleCatalog, summonHubRoomId } from '../bot-management/roles.mjs';
+import { isSurfaceLifecycleTension } from '../platform/attention-surface.mjs';
 import { protocolVersion, user } from '../platform/contract.mjs';
 import { readUserProfile } from '../platform/user-profile.mjs';
 import { runCardAction } from './card-actions.mjs';
@@ -68,7 +69,8 @@ export function buildState({ platform, room, models, historyEpoch, userContext }
       stamina: models.engineStaminaSummary?.(item, catalog, modelSettings?.tanks) || null,
     })),
     roles: roleCatalog,
-    rooms: allRooms.filter(item => !item.archived_at),
+    rooms: allRooms.filter(item => !item.archived_at && !item.shelved_at),
+    shelvedRooms: allRooms.filter(item => !item.archived_at && Boolean(item.shelved_at)),
     archivedRooms: allRooms.filter(item => Boolean(item.archived_at)),
     modelSettings,
     onboarding: platform.onboardingState(catalog),
@@ -79,7 +81,7 @@ export function buildState({ platform, room, models, historyEpoch, userContext }
     openIdeas,
     mandates: platform.cognitionStore?.listMandates?.() || [],
     fieldSummary: {
-      active_tensions: platform.field?.listTensions({ actor: user, platform }).length || 0,
+      active_tensions: (platform.field?.listTensions({ actor: user, platform }) || []).filter(t => !isSurfaceLifecycleTension(t)).length,
       open_ideas: openIdeas.length,
       active_mandates: (platform.cognitionStore?.listMandates?.({ status: 'active' }) || []).length,
     },
@@ -153,7 +155,7 @@ function fieldOverview(platform, params) {
   const mandates = platform.cognitionStore.listMandates({ room_id: roomFilter });
   const decisions = platform.cognitionStore.listDecisions({ room_id: roomFilter, limit: 100 });
   return {
-    tensions: platform.field.listTensions({ actor: user, platform, room_id: roomFilter, includeClosed }),
+    tensions: (platform.field.listTensions({ actor: user, platform, room_id: roomFilter, includeClosed }) || []).filter(t => !isSurfaceLifecycleTension(t)),
     ideas: platform.field.listIdeas({ room_id: roomFilter, includeClosed }),
     mandates,
     cognition_summary: {

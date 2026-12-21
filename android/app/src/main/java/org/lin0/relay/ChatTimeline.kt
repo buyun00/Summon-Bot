@@ -68,9 +68,9 @@ internal fun ChatRoomContext.rememberTimeline(hubFilter: String): ChatTimeline {
             }
         }
     }
-    val hubLiveQuestions = remember(isHub, store.rooms) {
+    val hubLiveQuestions = remember(isHub, store.rooms, store.shelvedRooms) {
         if (!isHub) emptyList()
-        else store.rooms.filter { !it.isArchived && !it.isHub }.flatMap { r ->
+        else (store.rooms + store.shelvedRooms).filter { !it.isArchived && !it.isHub }.flatMap { r ->
             val list = r.pendingPrompts.ifEmpty { listOfNotNull(r.pendingPrompt) }
             list.map { p -> r to p }
         }
@@ -81,8 +81,12 @@ internal fun ChatRoomContext.rememberTimeline(hubFilter: String): ChatTimeline {
     val showHubLiveQuestions = isHub && (hubFilter == "all" || hubFilter == "question") && hubLiveQuestions.isNotEmpty()
     val showHubLiveIdeas = isHub && (hubFilter == "all" || hubFilter == "idea") && hubLiveIdeas.isNotEmpty()
     val visibleMessages = remember(messages, isHub, hubFilter) {
+        val foldedBySignpost = if (isHub) {
+            messages.flatMap { it.card?.takeIf { c -> c["kind"].string == "focus_handoff" }?.get("folded_message_ids")?.array.orEmpty().mapNotNull { id -> id.string } }.toSet()
+        } else emptySet()
         messages.filter { msg ->
             if (msg.isInternalOnly) false
+            else if (!msg.foldedIntoRoomId.isNullOrBlank() || msg.id in foldedBySignpost) false
             else if (isHub && isLegacySupersededHubCard(msg)) false
             else if (isHub && hubFilter != "all") {
                 if (hubFilter == "question" || hubFilter == "idea") false

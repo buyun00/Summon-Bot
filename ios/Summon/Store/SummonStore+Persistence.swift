@@ -7,6 +7,7 @@ extension SummonStore {
         var historyEpoch: String?
         var bots: [SummonBot]
         var rooms: [SummonRoom]
+        var shelvedRooms: [SummonRoom]? = nil
         var messageHistory: [String: [SummonMessage]]
         var summaries: [String: [SummonMessageSummary]]?
         var savedAt: Date

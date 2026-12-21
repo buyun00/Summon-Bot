@@ -188,9 +188,14 @@ function buildRequestTail(turn, { sameRun, currentUserName, forkPublicTail, room
   const roomIdForScope = conversation.space?.kind === 'room' ? conversation.space.id : null;
   const roomRecForScope = roomIdForScope ? engine.platform.store?.get?.('rooms', roomIdForScope) : null;
   const roomWsForScope = roomIdForScope ? (engine.platform.roomWorkspaces?.(roomIdForScope) || null) : null;
+  const roomAttention = roomRecForScope?.room_lifecycle === 'focus'
+    ? (engine.platform.attentionSurface?.projectRoomAttention?.(roomRecForScope) || null)
+    : null;
   const roomScope = roomRecForScope ? {
     roomId: roomRecForScope.id,
     roomName: roomRecForScope.name || '',
+    roomLifecycle: roomRecForScope.room_lifecycle || 'project',
+    promoteSuggested: Boolean(roomAttention?.promote_suggested),
     workspaceNames: (roomWsForScope?.attachedWorkspaces || []).map(w => w?.name).filter(Boolean),
     workspacePaths: (roomWsForScope?.attachedWorkspaces || []).map(w => w?.path).filter(Boolean),
   } : null;

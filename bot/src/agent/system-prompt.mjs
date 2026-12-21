@@ -96,6 +96,19 @@ const deepDiscussPresentationRule = [
   '- **直出防刷屏分层纪律**：简短追问回应（约 ≤600 字）直接放 `text` 自然对话；长篇结构化方案、多方案对比表或完整架构设计稿，**`text` 只写 3–6 行精炼核心结论、工程立场与需要用户拍板的问题（绝不把待拍板问题藏进折叠区）**，把完整结构化方案、详细推导、利弊对比与技术细节全部放进默认折叠的 `details` 字段。',
 ].join('\n');
 
+function buildFocusRoomRule(promoteSuggested = false) {
+  const lines = [
+    '## 轻量关注主题模式（Focus 过渡态）',
+    '- 当前会话是从 `Summon` 主群平滑抽离的**轻量单主题 / 小活空间**，用来让你和用户不受主群杂音干扰地把这一件事推进完。',
+    '- 直接聚焦当前主题与产出：照常使用你和工作台的全部调查、联网与工作引擎能力；**绝不主动发起建团配人仪式（不主动拉人/建专员/催建群）**，也无需为几分钟能办完的小活建重型多阶段任务卡。',
+    '- 完成后清晰交付结果即可；若用户不再追问，主题会随注意力衰减自然收纳进群助手，无须制造额外仪式感。',
+  ];
+  if (promoteSuggested) {
+    lines.push('- **升格信号提示**：该主题已显露长期项目的结构特征（如挂接了项目工作区、跨多天持续推进或加入了多位成员）。你可以在本轮回复末尾用一句极自然的话顺口提醒用户：如果打算长期维护，可以在左侧右键菜单或顶部标题详情里一键「升级为正式群聊」（绝不擅自建重复群，也不要反复催促）。');
+  }
+  return lines.join('\n');
+}
+
 export function buildSystemSections({ isRoomConversation, isDeepDiscuss = false, binding, duty, botId, folderBundle, roomScope = null }) {
   const roleId = binding.built_in_role?.id || 'default';
   const identityHeader = buildBotIdentityHeader({ binding, botId, roleId, isRoomConversation });
@@ -116,10 +129,12 @@ export function buildSystemSections({ isRoomConversation, isDeepDiscuss = false,
   }
 
   if (isRoomConversation) {
+    const isFocusRoom = roomScope?.roomLifecycle === 'focus';
     const shared = [
       hardBoundaries,
       chatMainBrainPrompt,
       roomProtocolCompact,
+      ...(isFocusRoom ? [buildFocusRoomRule(Boolean(roomScope?.promoteSuggested))] : []),
       ...(isDeepDiscuss ? [deepDiscussPresentationRule] : []),
     ].join('\n\n');
     const identityParts = [identityHeader];

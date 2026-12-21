@@ -73,7 +73,11 @@ export class SummonPlatform {
     this.attachments ??= room?.attachments;
     this.files = new Files({ store: this.store, room, attachments: this.attachments, dataRoot: this.dataRoot,
       canReadSpace: (actor, space, context) => this.canReadSpace(actor, space, context),
-      canWriteSpace: (actor, space, context) => this.canReadSpace(actor, space, context),
+      canWriteSpace: (actor, space, context) => {
+        if (!this.canReadSpace(actor, space, context)) return false;
+        if (space?.kind === 'room' && this.store.get('rooms', space.id)?.archivedAt) return false;
+        return true;
+      },
       canReadReference: (ref, context) => this.canReadReference(ref, context),
       projectFileAccess: (ref, context, write) => this.projects.fileAccess(ref, context, write),
       projectFileDirectories: () => this.projects.protectedDirectories(),
@@ -197,7 +201,9 @@ export class SummonPlatform {
     this.deliveries.consume(botId, id, receipt);
     this.checkUnansweredFallbacks();
   }
-  recordReceipt(callId, facts, sessionId) { return this.executions.receipt(sessionId, callId, facts); }
+  recordReceipt(callId, facts, sessionId) {
+    return this.executions.receipt(sessionId, callId, facts);
+  }
   roomMembers(id) { return this.deliveries.roomMembers(id); }
 
   accessFor(actor) {
@@ -409,6 +415,26 @@ export class SummonPlatform {
 
   async restoreRoom(roomId, revision, actor = user) {
     return this.lifecycle.restoreRoom(roomId, revision, actor);
+  }
+
+  promoteRoom(roomId, revision, actor = user) {
+    return this.lifecycle.promoteRoom(roomId, revision, actor);
+  }
+
+  shelveRoom(roomId, revision, actor = user) {
+    return this.lifecycle.shelveRoom(roomId, revision, actor);
+  }
+
+  unshelveRoom(roomId, revision, actor = user) {
+    return this.lifecycle.unshelveRoom(roomId, revision, actor);
+  }
+
+  setRoomShelfPolicy(roomId, policy, revision, actor = user) {
+    return this.lifecycle.setRoomShelfPolicy(roomId, policy, revision, actor);
+  }
+
+  dismissPromoteSuggestion(roomId, actor = user) {
+    return this.lifecycle.dismissPromoteSuggestion(roomId, actor);
   }
 
   async stopRoom(roomId, actor = user, options = {}) {

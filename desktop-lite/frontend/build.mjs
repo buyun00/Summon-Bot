@@ -496,7 +496,7 @@ export function persistClientSession(force = false) {
       [
         '  if (isSummonHubRoom(room) && ui.hubCrossReply) {',
         '    const cr = ui.hubCrossReply;',
-        '    const targetRoom = cr.roomId ? (state.rooms || []).find(r => r.id === cr.roomId && !r.archived_at) : null;',
+        '    const targetRoom = cr.roomId ? [...(state.rooms || []), ...(state.shelvedRooms || [])].find(r => r.id === cr.roomId && !r.archived_at) : null;',
         '    const broken = Boolean(cr.invalid || !cr.roomId || ((ui.stateSnapshot || ui.protocolReady) && (!targetRoom || isSummonHubRoom(targetRoom))));',
         '    inlineQuoteItems.push(`<div class="composer-inline-quote is-reply is-cross-room${broken ? " is-broken" : ""}"${broken ? \' role="alert"\' : ""}>',
         '      <div class="composer-quote-body">',
@@ -519,7 +519,7 @@ export function persistClientSession(force = false) {
       ].join('\n'),
       [
         '  const composerPlaceholder = isSummonHubRoom(room) && ui.hubCrossReply',
-        '    ? (ui.hubCrossReply.invalid || ((ui.stateSnapshot || ui.protocolReady) && !(state.rooms || []).some(r => r.id === ui.hubCrossReply.roomId && !r.archived_at))',
+        '    ? (ui.hubCrossReply.invalid || ((ui.stateSnapshot || ui.protocolReady) && ![...(state.rooms || []), ...(state.shelvedRooms || [])].some(r => r.id === ui.hubCrossReply.roomId && !r.archived_at))',
         '        ? "跨群回复目标已失效，草稿已保留（点上方 × 解除锁定）"',
         '        : `直接回复到「${ui.hubCrossReply.roomName}」…`)',
       ].join('\n'),
@@ -698,8 +698,8 @@ window.SummonLiteCommitSession = () => commitSession(clientSessionSnapshot, pers
       out,
       label,
       'import-activeNodeId-in-navigation',
-      'import { DRAFT_ROOM_ID, botById, composerKey, roomById, state, ui } from \'./state.js\';',
-      'import { DRAFT_ROOM_ID, activeNodeId, botById, composerKey, roomById, state, ui } from \'./state.js\';',
+      'import { DRAFT_ROOM_ID, botById, composerKey, isFocusRoom, roomById, state, ui } from \'./state.js\';',
+      'import { DRAFT_ROOM_ID, activeNodeId, botById, composerKey, isFocusRoom, roomById, state, ui } from \'./state.js\';',
     );
     out = replaceExactOnce(
       out,
@@ -747,6 +747,7 @@ window.SummonLiteCommitSession = () => commitSession(clientSessionSnapshot, pers
         '    if (!switched || nodeId !== hub.state.activeNodeId) return;',
         '    resetNodeView(nodeId);',
         "    ui.navigationSeq++; ui.creatingRoom = false; ui.roomId = id; ui.view = 'chat'; ui.mobileRoom = true;",
+        '  if (isFocusRoom(roomById(id))) ui.focusDropdownOpen = true;',
         '    ui.menu = null; ui.hubCrossReply = null; ui.draftIdeaTweak = null; ui.detailOpen = false; ui.profileBotId = null; ui.avatarEditing = false;',
         "    ui.roomSuspendedRuns = []; ui.roomActivities = []; ui.roomTasks = []; ui.roomWorkState = null; ui.workMenuOpen = false; ui.roomDrawerMode = 'plan'; ui.openRoomExecution = null; ui.activityTickerIndex = 0;",
         "    location.hash = 'chat';",
@@ -757,6 +758,7 @@ window.SummonLiteCommitSession = () => commitSession(clientSessionSnapshot, pers
         '    return;',
         '  }',
         "  ui.navigationSeq++; ui.creatingRoom = false; ui.roomId = id; ui.view = 'chat'; ui.mobileRoom = true;",
+        '  if (isFocusRoom(roomById(id))) ui.focusDropdownOpen = true;',
         '  ui.menu = null; ui.hubCrossReply = null; ui.draftIdeaTweak = null; ui.detailOpen = false; ui.profileBotId = null; ui.avatarEditing = false;',
       ].join('\n'),
       [
@@ -765,6 +767,7 @@ window.SummonLiteCommitSession = () => commitSession(clientSessionSnapshot, pers
         '    return;',
         '  }',
         "  ui.navigationSeq++; ui.creatingRoom = false; ui.roomId = id; ui.view = 'chat'; ui.mobileRoom = true;",
+        '  if (isFocusRoom(roomById(id))) ui.focusDropdownOpen = true;',
         '  ui.menu = null; ui.draftIdeaTweak = null; ui.detailOpen = false; ui.profileBotId = null; ui.avatarEditing = false;',
       ].join('\n'),
     );

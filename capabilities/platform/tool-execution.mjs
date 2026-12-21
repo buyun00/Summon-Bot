@@ -1,3 +1,4 @@
+import { groupLeadRole, summonHubRoomId } from '../bot-management/roles.mjs';
 import { waitRecords } from './calls.mjs';
 import { idOf, identity, readTools, reject, validateTool } from './contract.mjs';
 import { localWebBridge, manageHub } from './hub-settings.mjs';
@@ -29,6 +30,38 @@ function write(changes, name, args, context, call, workspaceFile, postCommit = n
       };
     }
     return room;
+  }
+  if (name === 'detach_to_focus') {
+    if (context.session) reject('room_forbidden', 'A Session cannot detach Hub topics to Focus', 403);
+    if (actor.kind === 'bot') {
+      const inHubMain = context.conversation?.kind === 'room'
+        && context.conversation?.space?.id === summonHubRoomId
+        && !context.conversation?.work_channel;
+      const hubRoom = changes.store.get('rooms', summonHubRoomId);
+      const callerBot = changes.store.get('platform-bots', actor.id);
+      const isHubLead = Boolean(hubRoom?.lead_bot_id === actor.id || callerBot?.built_in_role?.id === groupLeadRole);
+      if (!inHubMain || !isHubLead) {
+        reject('detach_forbidden', 'detach_to_focus is only available to the Summon lead main conversation inside the Summon Hub room', 403);
+      }
+    }
+    const detached = changes.getRoom().detachToFocus(args, actor.id, { id: call.id, deferEmit: Boolean(postCommit) });
+    changes.calls.bind(call.id, { target: { kind: 'room', id: detached.room.id } });
+    postCommit?.push(() => {
+      try { detached.emitEvents?.(); } catch {}
+      try { changes.getRuntime?.()?.wake?.(); } catch {}
+      try { changes.attentionSurface?.reconcile?.(Date.now(), { force: true, protectRoomIds: [detached.room.id] }); } catch {}
+    });
+    return {
+      ...detached.room,
+      signpost_message_id: detached.signpost_message_id,
+      carried_count: detached.carried_count,
+      folded_message_ids: detached.folded_message_ids,
+      trigger_message_id: detached.trigger_message_id,
+      dispatched: detached.dispatched,
+      handoff_guidance: detached.dispatched
+        ? '已将该话题平滑抽离至 Summon 主群下拉的轻量主题，主群原位已留极轻路标且新主题的 Summon 分身已自动接棒。请勿在主群重复回复或再开工作会话，直接静默结束本轮即可。'
+        : '已将该话题归整抽离至 Summon 主群下拉的轻量主题并留下主群路标（当前未附带新任务交接，新主题未额外唤醒）。请勿在主群重复回复，直接静默结束本轮即可。',
+    };
   }
   if (name === 'configure_room') {
     const id = idOf(args.room, 'room');
@@ -197,7 +230,7 @@ function createBot({ store, calls, manager, emit, authority }, args, context, re
 function completedWrite(name, result, record, trackedActivity) {
   if (trackedActivity) {
     trackedActivity.status = 'completed';
-    if (result?.id && (name === 'configure_room' || name === 'create_room')) trackedActivity.target = { kind: 'room', id: result.id };
+    if (result?.id && (name === 'configure_room' || name === 'create_room' || name === 'detach_to_focus')) trackedActivity.target = { kind: 'room', id: result.id };
   }
   return { result, call_id: record.id };
 }

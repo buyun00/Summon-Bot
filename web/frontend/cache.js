@@ -6,7 +6,7 @@
   const roomPrefix = roomScope('');
   const databaseName = 'summon-state-v1';
   const collectionPaths = {
-    state: ['bots', 'archivedBots', 'rooms', 'archivedRooms', 'executions', 'files', 'wakeups', 'connections'],
+    state: ['bots', 'archivedBots', 'rooms', 'shelvedRooms', 'archivedRooms', 'executions', 'files', 'wakeups', 'connections'],
     room: ['messages'],
   };
   const valuePaths = {

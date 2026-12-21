@@ -105,6 +105,291 @@ html.dark .summon-hub-row.selected {
 .summon-hub-row:hover .contact-copy.summon-hub-copy {
   translate: none;
 }
+.summon-hub-card-wrap.has-focus-toggle .contact-copy.summon-hub-copy > .contact-heading {
+  padding-right: 42px;
+}
+.hub-focus-toggle {
+  position: absolute;
+  top: 13px;
+  right: 11px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--muted);
+  font: inherit;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+.hub-focus-toggle:hover {
+  background: color-mix(in srgb, var(--ink) 11%, transparent);
+  color: var(--ink);
+}
+.hub-focus-toggle.is-live {
+  color: var(--ink);
+}
+.hub-focus-toggle-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--ok, #477a54);
+  flex: none;
+  animation: hubFocusPulse 2s ease-in-out infinite;
+}
+.hub-focus-chevron {
+  font-style: normal;
+  font-size: 10px;
+  opacity: 0.72;
+}
+.hub-focus-dropdown {
+  margin: 8px 4px 2px 24px;
+  padding: 1px 0 1px 11px;
+  border-left: 1.5px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.hub-focus-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: 9px;
+  transition: background 140ms ease;
+}
+.hub-focus-item:hover {
+  background: var(--hover);
+}
+.hub-focus-item.selected {
+  background: var(--active);
+}
+.hub-focus-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: calc(13px * var(--ui-font-scale, 1));
+  font-weight: 460;
+  text-align: left;
+  cursor: pointer;
+}
+.hub-focus-item:hover .hub-focus-btn,
+.hub-focus-item.selected .hub-focus-btn,
+.hub-focus-item.is-working .hub-focus-btn {
+  color: var(--ink);
+}
+.hub-focus-item.selected .hub-focus-btn {
+  font-weight: 560;
+}
+.hub-focus-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex: none;
+}
+.hub-focus-dot.is-running {
+  background: var(--ok, #477a54);
+  animation: hubFocusPulse 1.8s ease-in-out infinite;
+}
+.hub-focus-dot.is-pending {
+  background: #c78b36;
+}
+.hub-focus-dot.is-idle {
+  background: color-mix(in srgb, var(--ink) 24%, transparent);
+}
+.hub-focus-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hub-focus-timer {
+  flex: none;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  transition: opacity 120ms ease;
+}
+.hub-focus-more {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 130ms ease, background 130ms ease, color 130ms ease;
+}
+.hub-focus-item:hover .hub-focus-more,
+.hub-focus-item:focus-within .hub-focus-more {
+  opacity: 1;
+  pointer-events: auto;
+}
+.hub-focus-item:hover .hub-focus-timer,
+.hub-focus-item:focus-within .hub-focus-timer {
+  opacity: 0;
+}
+.hub-focus-more:hover {
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+  color: var(--ink);
+}
+.app-shell.sidebar-collapsed .hub-focus-toggle,
+.app-shell.sidebar-collapsed .hub-focus-dropdown {
+  display: none !important;
+}
+@keyframes hubFocusPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.42; transform: scale(0.86); }
+}
+
+/* Quiet centered focus handoff signpost inside Hub timeline */
+.focus-handoff-divider {
+  display: flex;
+  justify-content: center;
+  padding: 6px 12px;
+}
+.focus-handoff-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: min(100%, 420px);
+  padding: 5px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 78%, transparent);
+  color: var(--muted);
+  font: inherit;
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+.focus-handoff-pill:hover {
+  background: var(--surface);
+  border-color: var(--pill-border);
+  color: var(--ink);
+}
+.focus-handoff-pill > span:nth-child(2) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.focus-handoff-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--ok, #477a54);
+  flex: none;
+  opacity: 0.78;
+}
+.focus-handoff-arrow {
+  font-size: 13px;
+  line-height: 1;
+  opacity: 0.65;
+  flex: none;
+}
+
+/* Focus & Shelf controls inside native detail drawer */
+.focus-detail-card {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 76%, var(--bg));
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.focus-detail-card.is-promote-suggested {
+  border-color: color-mix(in srgb, var(--ok, #477a54) 38%, var(--line));
+}
+.focus-detail-note-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+.focus-detail-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.shelf-policy-card {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.shelf-policy-segment {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--hover);
+}
+.shelf-policy-btn {
+  border: 0;
+  border-radius: 8px;
+  padding: 6px 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 520;
+  cursor: pointer;
+  transition: background 130ms ease, color 130ms ease;
+}
+.shelf-policy-btn:hover {
+  color: var(--ink);
+}
+.shelf-policy-btn.is-active {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+.shelf-policy-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
 .hub-filter-pill {
   display: inline-flex;
   align-items: center;

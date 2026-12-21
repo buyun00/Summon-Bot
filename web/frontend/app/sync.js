@@ -4,15 +4,148 @@ import { protocolMessage, readList, showConnection } from './client.js';
 import { api, loadCurrent, refreshOpenSettingsBody, render, scheduleRender, toast } from './commands.js';
 import { defaultGroupRoom } from './conversation-list.js';
 import { $ } from './dom.js';
+import { getComposerText } from './input-size.js';
+import { selectRoom } from './navigation.js';
+import { isPresenceWindowFocused } from './presence.js';
 import {
   loadRoomDetails, loadRoomMemory, loadRoomMessages, loadSummonDetail, projectRoomSnapshot,
   requestSyncedSnapshot, restoreRoomMessages,
 } from './room-data.js';
-import { persistClientSession } from './session.js';
+import { homeOrg, persistClientSession, saveHomeOrg } from './session.js';
 import { renderModelsView } from './settings.js';
-import { directRoom, isSummonHubRoom, protocolVersion, roomById, state, ui } from './state.js';
+import {
+  BOT_MAINTENANCE_ROOM_ID, SUMMON_HUB_ROOM_ID, activeNodeId, attachmentDrafts, composerKey, directRoom, isFocusRoom,
+  isSummonHubRoom, protocolVersion, roomById, roomPath, roomShelfPolicy, state, ui,
+} from './state.js';
 
 let roomTimer, refreshTimer, syncRetryAt = 0, syncRetryDelay = 0;
+let activeRefreshPromise = null;
+const migratingPinNodes = new Set();
+
+function pinMigrationStorageKey(nodeId) {
+  return `summon:pinMigrated:v1:${nodeId || 'local'}`;
+}
+
+function isPinMigrated(nodeId) {
+  try { return localStorage.getItem(pinMigrationStorageKey(nodeId)) === '1'; } catch { return false; }
+}
+
+function markPinMigrated(nodeId) {
+  try { localStorage.setItem(pinMigrationStorageKey(nodeId), '1'); } catch {}
+}
+
+function syncLocalPinsWithServer(rooms = [], shelvedRooms = []) {
+  if (!ui.protocolReady) return;
+  const nodeId = activeNodeId() || 'local';
+  const allRooms = [...(rooms || []), ...(shelvedRooms || [])];
+  const byId = new Map(allRooms.filter(r => r?.id).map(r => [r.id, r]));
+
+  if (!isPinMigrated(nodeId)) {
+    if (migratingPinNodes.has(nodeId)) return;
+    const pinnedSet = new Set(Array.isArray(homeOrg.pinnedKeys) ? homeOrg.pinnedKeys : []);
+    const toMigrate = [];
+    for (const room of allRooms) {
+      if (!room?.id || room.is_hub || room.is_maintenance || room.id === BOT_MAINTENANCE_ROOM_ID || isFocusRoom(room)) continue;
+      const matchesLocalPin = pinnedSet.has(`room:${room.id}`) || (nodeId !== 'local' && pinnedSet.has(`room:${nodeId}:${room.id}`));
+      if (matchesLocalPin && roomShelfPolicy(room) === 'auto') {
+        toMigrate.push(room);
+      }
+    }
+    if (!toMigrate.length) {
+      markPinMigrated(nodeId);
+    } else {
+      migratingPinNodes.add(nodeId);
+      void Promise.allSettled(
+        toMigrate.map(room => api(roomPath(room.id) + '/shelf-policy', 'PATCH', { shelf_policy: 'pinned', revision: room.revision })),
+      ).then(results => {
+        migratingPinNodes.delete(nodeId);
+        if (results.every(r => r.status === 'fulfilled')) {
+          markPinMigrated(nodeId);
+          scheduleRefresh(150);
+        }
+      });
+      return;
+    }
+  }
+
+  // After one-shot migration, server shelf_policy is the source of truth for pinned state;
+  // prune stale local pinnedKeys for rooms on this node that are no longer pinned on server.
+  if (Array.isArray(homeOrg.pinnedKeys) && homeOrg.pinnedKeys.length) {
+    let changed = false;
+    const nextKeys = homeOrg.pinnedKeys.filter(key => {
+      if (!key.startsWith('room:')) return true;
+      const parts = key.split(':');
+      const keyNode = parts.length === 3 ? parts[1] : null;
+      const keyRoomId = parts.at(-1);
+      if (keyNode && keyNode !== nodeId) return true;
+      const room = byId.get(keyRoomId);
+      if (!room) return true;
+      if (roomShelfPolicy(room) !== 'pinned') {
+        changed = true;
+        return false;
+      }
+      return true;
+    });
+    if (changed) {
+      homeOrg.pinnedKeys = nextKeys;
+      saveHomeOrg();
+    }
+  }
+}
+
+function canGentleAutoFollowHub(triggerMessageId) {
+  if (!triggerMessageId) return false;
+  if (ui.view !== 'chat' || ui.creatingRoom || !isSummonHubRoom(ui.roomId)) return false;
+  if (document.hidden || !isPresenceWindowFocused()) return false;
+  if (ui.hubCrossReply || ui.replyTo) return false;
+  if (attachmentDrafts(SUMMON_HUB_ROOM_ID).length > 0) return false;
+  if (ui.sendingRooms.has(composerKey(SUMMON_HUB_ROOM_ID))) return false;
+  const inputEl = $('#message-input');
+  if (inputEl?._composing) return false;
+  const liveText = inputEl ? getComposerText(inputEl).trim() : '';
+  const storedDraft = String(ui.drafts[composerKey(SUMMON_HUB_ROOM_ID)] || '').trim();
+  if (liveText || storedDraft) return false;
+  const messages = ui.messages || [];
+  const latestUser = [...messages].reverse().find(m => m && m.senderId === 'user' && !m.foldedIntoRoomId);
+  if (latestUser?.id === triggerMessageId) return true;
+  if (messages.some(m => m && m.id === triggerMessageId)) return false;
+  const signpostIdx = messages.findIndex(m => m?.card?.kind === 'focus_handoff' && m.card.trigger_message_id === triggerMessageId);
+  if (signpostIdx >= 0) {
+    const newerUserAfterSignpost = messages.slice(signpostIdx + 1).some(m => m && m.senderId === 'user' && !m.foldedIntoRoomId);
+    return !newerUserAfterSignpost;
+  }
+  return Boolean(ui.lastSentHubMessageId && ui.lastSentHubMessageId === triggerMessageId && !latestUser);
+}
+
+async function ensureFreshStateForRoom(targetRoomId, generation) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (generation !== ui.nodeGeneration) return false;
+    if (activeRefreshPromise) {
+      try { await activeRefreshPromise; } catch {}
+    }
+    if (generation !== ui.nodeGeneration) return false;
+    if (attempt > 0 && roomById(targetRoomId)) return true;
+    await refresh(false, false);
+    if (generation !== ui.nodeGeneration) return false;
+    if (roomById(targetRoomId)) return true;
+  }
+  return Boolean(roomById(targetRoomId));
+}
+
+async function handleFocusDetached(change) {
+  const targetRoomId = change?.target_room_id;
+  if (!targetRoomId) return;
+  const triggerId = change.trigger_message_id || null;
+  const startNavSeq = ui.navigationSeq;
+  const startGen = ui.nodeGeneration;
+  ui.focusDropdownOpen = true;
+  const shouldFollow = canGentleAutoFollowHub(triggerId);
+  const found = await ensureFreshStateForRoom(targetRoomId, startGen);
+  if (!found || startGen !== ui.nodeGeneration) return;
+  if (shouldFollow && ui.navigationSeq === startNavSeq && canGentleAutoFollowHub(triggerId) && roomById(targetRoomId)) {
+    await selectRoom(targetRoomId);
+  }
+}
 
 export function scheduleRoomRead(delay = 60) {
   if (ui.view !== 'chat' || !ui.roomId || !ui.protocolReady || !navigator.onLine) return;
@@ -31,6 +164,10 @@ export function scheduleRoomRead(delay = 60) {
 }
 
 export function syncActiveView(change) {
+  if (change?.type === 'focus_detached') {
+    void handleFocusDetached(change);
+    return;
+  }
   if (!change?.roomId || change.roomId === ui.roomId) scheduleRoomRead();
   scheduleRefresh(change?.roomId ? 1500 : 350);
 }
@@ -46,9 +183,11 @@ function applyStateSnapshot(synced, activeID, generation) {
   ui.stateSnapshot = synced.snapshot; ui.stateCursor = synced.cursor;
   Object.assign(state, synced.snapshot, {
     rooms:[...synced.snapshot.rooms],
+    shelvedRooms:[...(synced.snapshot.shelvedRooms || [])],
     archivedRooms:[...(synced.snapshot.archivedRooms || [])],
     openIdeas:[...(synced.snapshot.openIdeas || [])],
   });
+  syncLocalPinsWithServer(state.rooms, state.shelvedRooms);
   const latestRoom = ui.messageCache.get(activeID);
   if (activeID === ui.roomId && latestRoom) projectRoomSnapshot(latestRoom.snapshot);
   const nextFieldSig = JSON.stringify({ fieldSummary: state.fieldSummary, openIdeas: state.openIdeas, proactiveSettings: state.proactiveSettings });
@@ -84,6 +223,8 @@ export async function refresh(force = false, syncRoom = true) {
   if (ui.refreshing) { ui.refreshAgain = true; return; }
   ui.refreshing = true;
   const generation = ui.nodeGeneration;
+  let resolveRefresh;
+  activeRefreshPromise = new Promise(resolve => { resolveRefresh = resolve; });
   try {
     if (!await handshake()) {
       if (generation !== ui.nodeGeneration) return;
@@ -110,8 +251,8 @@ export async function refresh(force = false, syncRoom = true) {
       await restoreRoomMessages(ui.roomId);
       if (generation !== ui.nodeGeneration) return;
     }
-    if (ui.archiveDrawerOpen && !(state.archivedRooms || []).length) ui.archiveDrawerOpen = false;
-    const visibleRooms = new Set([...state.rooms, ...(state.archivedRooms || [])].map(room => room.id));
+    if (ui.archiveDrawerOpen && !(state.shelvedRooms || []).length && !(state.archivedRooms || []).length) ui.archiveDrawerOpen = false;
+    const visibleRooms = new Set([...state.rooms, ...(state.shelvedRooms || []), ...(state.archivedRooms || [])].map(room => room.id));
     for (const id of ui.messageCache.keys()) if (!visibleRooms.has(id)) {
       ui.messageCache.delete(id);
       void globalThis.SummonCache?.removeRoom(id);
@@ -135,6 +276,8 @@ export async function refresh(force = false, syncRoom = true) {
     render();
   } finally {
     ui.refreshing = false;
+    activeRefreshPromise = null;
+    resolveRefresh?.();
     if (ui.refreshAgain || !ui.streamConnected) { ui.refreshAgain = false; scheduleRefresh(); }
   }
 }
@@ -209,7 +352,7 @@ async function handshake() {
       }
     };
     stream.onmessage = onStream;
-    for (const type of ['change', 'state', 'message', 'room', 'room_memory', 'delivery', 'execution', 'onboarding', 'workspace', 'engine', 'user_profile', 'host_profile', 'host_experience', 'ui_preferences', 'field', 'proactive_settings']) stream.addEventListener(type, onStream);
+    for (const type of ['change', 'state', 'message', 'room', 'room_memory', 'focus_detached', 'delivery', 'execution', 'onboarding', 'workspace', 'engine', 'user_profile', 'host_profile', 'host_experience', 'ui_preferences', 'field', 'proactive_settings']) stream.addEventListener(type, onStream);
     stream.onerror = () => { ui.streamConnected = false; scheduleRefresh(); };
   }
   return true;

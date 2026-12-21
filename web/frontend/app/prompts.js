@@ -19,7 +19,7 @@ export function resolvePromptTarget(msgId, explicitRoomId = null) {
     const local = timeline.find(item => item.id === msgId);
     if (local?.prompt) return { room: currentRoom, message: local, crossRoom: false };
   }
-  for (const r of (state.rooms || [])) {
+  for (const r of [...(state.rooms || []), ...(state.shelvedRooms || [])]) {
     if (explicitRoomId && r.id !== explicitRoomId) continue;
     const list = Array.isArray(r.pending_prompts) ? r.pending_prompts : (r.pending_prompt ? [r.pending_prompt] : []);
     const hit = list.find(p => p.message_id === msgId && p.prompt?.questions?.length);

@@ -1,6 +1,7 @@
 import { collectBotContextBundle, listBotPrivateMemoryCatalog } from '../../../capabilities/bot-management/folders.mjs';
 import { builtInInstructions } from '../../../capabilities/bot-management/roles.mjs';
 import { listMemberTemporaryFocus } from '../../../capabilities/bot-management/service.mjs';
+import { isSurfaceLifecycleTension } from '../../../capabilities/platform/attention-surface.mjs';
 import { buildRoomStateSummary } from '../../../capabilities/platform/room-state-summary.mjs';
 import { readHostProfile, readRoomMemory, summarizeMemoryCatalog } from '../../../capabilities/memory/store.mjs';
 import { runtimeRecords as R } from '../storage/runtime-records.mjs';
@@ -667,7 +668,7 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
       actor: { kind: 'bot', id: conversation.bot_id },
       platform,
       ...(roomId ? { room_id: roomId } : {}),
-    }).map(t => ({
+    }).filter(t => !isSurfaceLifecycleTension(t)).map(t => ({
       id: t.id,
       revision: t.revision,
       domain: t.domain,

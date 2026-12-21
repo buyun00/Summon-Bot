@@ -99,6 +99,45 @@ suspend fun SummonStore.restoreRoom(room: SummonRoom) {
     refresh()
 }
 
+suspend fun SummonStore.promoteRoom(room: SummonRoom) {
+    val revision = room.revision ?: throw SummonApiException.invalidResponse
+    val updated = SummonRoom.parse(request(roomPath(room.id) + "/promote", "POST", SummonJson.obj("revision" to revision.numOrNull())))
+    upsertRoom(updated)
+    refresh(includeRemote = false)
+}
+
+suspend fun SummonStore.shelveRoom(room: SummonRoom) {
+    val revision = room.revision ?: throw SummonApiException.invalidResponse
+    val updated = SummonRoom.parse(request(roomPath(room.id) + "/shelve", "POST", SummonJson.obj("revision" to revision.numOrNull())))
+    upsertRoom(updated)
+    refresh(includeRemote = false)
+}
+
+suspend fun SummonStore.unshelveRoom(room: SummonRoom) {
+    val revision = room.revision ?: throw SummonApiException.invalidResponse
+    val updated = SummonRoom.parse(request(roomPath(room.id) + "/unshelve", "POST", SummonJson.obj("revision" to revision.numOrNull())))
+    upsertRoom(updated)
+    refresh(includeRemote = false)
+}
+
+suspend fun SummonStore.setRoomShelfPolicy(room: SummonRoom, policy: String) {
+    val revision = room.revision ?: throw SummonApiException.invalidResponse
+    val updated = SummonRoom.parse(
+        request(
+            roomPath(room.id) + "/shelf-policy",
+            "PATCH",
+            SummonJson.obj("shelf_policy" to SummonJson.Str(policy), "revision" to revision.numOrNull()),
+        ),
+    )
+    upsertRoom(updated)
+    refresh(includeRemote = false)
+}
+
+suspend fun SummonStore.dismissPromoteSuggestion(room: SummonRoom) {
+    val updated = SummonRoom.parse(request(roomPath(room.id) + "/dismiss-promote", "POST", SummonJson.obj()))
+    upsertRoom(updated)
+}
+
 suspend fun SummonStore.deleteGroup(room: SummonRoom) {
     val revision = room.revision ?: throw SummonApiException.invalidResponse
     request(roomPath(room.id), "DELETE", SummonJson.obj("revision" to revision.numOrNull()))
@@ -107,6 +146,7 @@ suspend fun SummonStore.deleteGroup(room: SummonRoom) {
 
 private fun SummonStore.removeLocalRoom(id: String) {
     rooms = rooms.filterNot { it.id == id }
+    shelvedRooms = shelvedRooms.filterNot { it.id == id }
     archivedRooms = archivedRooms.filterNot { it.id == id }
     if (activeRoomID == id) activeRoomID = null
     schedulePersistence()

@@ -169,6 +169,7 @@ export async function startGateway(options = {}) {
     if (type === 'room' && payload?.id) event.roomId = payload.id;
     if (type === 'room_memory' && payload?.roomId) event.roomId = payload.roomId;
     if (type === 'execution' && payload?.room_id) event.roomId = payload.room_id;
+    if (type === 'focus_detached' && payload) Object.assign(event, payload);
     const line = `data: ${JSON.stringify(event)}\n\n`;
     for (const client of clients) {
       if (client.writableLength > 65536) client.destroy();

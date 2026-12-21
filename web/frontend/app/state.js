@@ -44,10 +44,10 @@ export const NEW_GROUP_SUGGESTIONS = [
     prompt: '我想建一个专题研究与方案写作群，用来收集资料、推演方案并长期维护专业文档。',
   },
 ];
-export const state = { bots: [], archivedBots: [], engines: [], roles: [], rooms: [], archivedRooms: [], executions: [], files: [], wakeups: [], workspaces: [], hostProfile: { content: '', updated_at: null, loaded: false }, userProfile: null, proactiveSettings: null, openIdeas: [], fieldSummary: { active_tensions: 0, open_ideas: 0 }, fieldOverview: null };
+export const state = { bots: [], archivedBots: [], engines: [], roles: [], rooms: [], shelvedRooms: [], archivedRooms: [], executions: [], files: [], wakeups: [], workspaces: [], hostProfile: { content: '', updated_at: null, loaded: false }, userProfile: null, proactiveSettings: null, openIdeas: [], fieldSummary: { active_tensions: 0, open_ideas: 0 }, fieldOverview: null };
 export const ui = {
   view:'chat', lastPanelView:'overview', settingsTab:'general', returnToSettingsTab:null, hostProfileSaving:false, userProfileSaving:false, fieldModalLoading:false, fieldOverviewTab:'all', roomId:null, creatingRoom:false, creatingRoomBusy:false, draftWorkspaceIds:[],
-  hubFilter:'all', summonDetail:null, summonDetailLoading:false, hubShowWebhooks:false,
+  hubFilter:'all', summonDetail:null, summonDetailLoading:false, hubShowWebhooks:false, focusDropdownOpen:true, lastSentHubMessageId:null,
   exitingHubItems:new Map(), hubIdeaBusy:new Set(), hubCrossReply:null, draftIdeaTweak:null,
   messages:[], roomActivities:[], roomTasks:[], roomWorkState:null, roomStopEpochByRoom:{}, workMenuOpen:false, expandedDoneStagesByTask:{}, selectedTaskIdByRoom:{}, draftTaskByRoom:{}, roomDrawerMode:'plan', optimisticRoomWork:{}, roomWorkEpoch:{}, roomSuspendedRuns:[], activityTickerIndex:0, mobileRoom:false, draftReplies:{}, drafts:{}, draftTargets:{}, draftAttachments:{},
   draftReferences:{}, localMessages:{}, loading:true, refreshing:false, streamConnected:false, connectionNotice:'',
@@ -68,7 +68,7 @@ export const workspaceById = id => {
   if (!id) return null;
   const host = (state.workspaces || []).find(item => item.id === id);
   if (host) return host;
-  for (const r of [...(state.rooms || []), ...(state.archivedRooms || [])]) {
+  for (const r of [...(state.rooms || []), ...(state.shelvedRooms || []), ...(state.archivedRooms || [])]) {
     if (r?.room_workspace?.id === id) return r.room_workspace;
     const att = (r?.attached_workspaces || []).find(item => item?.id === id);
     if (att) return att;
@@ -90,6 +90,16 @@ export const ROOM_PRESENTATION_LABELS = {
   work: '工作模式',
   companion: '随身陪伴',
 };
+export const ROOM_SHELF_POLICY_LABELS = {
+  auto: '自动收纳',
+  pinned: '置顶常驻',
+  quiet_background: '后台静默',
+};
+export function roomShelfPolicy(room) {
+  const p = room?.shelf_policy;
+  if (['auto', 'pinned', 'quiet_background'].includes(p)) return p;
+  return (isSummonHubRoom(room) || room?.id === BOT_MAINTENANCE_ROOM_ID) ? 'pinned' : 'auto';
+}
 export function roomInitiativePolicy(room) {
   const p = room?.initiative_policy;
   if (['important_only', 'ambient', 'off'].includes(p)) return p;
@@ -113,7 +123,15 @@ export function botById(id) {
 
 export function isArchivedRoom(room) { return Boolean(room?.archived_at); }
 
-export function roomById(id) { return state.rooms.find(room => room.id === id) || (state.archivedRooms || []).find(room => room.id === id); }
+export function isShelvedRoom(room) { return Boolean(room?.shelved_at && !room?.archived_at); }
+
+export function isFocusRoom(room) { return room?.room_lifecycle === 'focus'; }
+
+export function roomById(id) {
+  return state.rooms.find(room => room.id === id)
+    || (state.shelvedRooms || []).find(room => room.id === id)
+    || (state.archivedRooms || []).find(room => room.id === id);
+}
 
 export function currentBot() {
   const room = roomById(ui.roomId);
@@ -128,7 +146,7 @@ export function isBuiltinGroupBot(bot) {
   return bot?.role_id === 'eggbot';
 }
 
-export const isProjectPlaybookRoom = room => Boolean(room && !directRoom(room) && !isSummonHubRoom(room) && room.id !== BOT_MAINTENANCE_ROOM_ID);
+export const isProjectPlaybookRoom = room => Boolean(room && !directRoom(room) && !isSummonHubRoom(room) && !isFocusRoom(room) && room.id !== BOT_MAINTENANCE_ROOM_ID);
 
 export const refType = { room:'会话', event:'消息', file:'文件', workspace_file:'工作区活文件', bot:'Bot', session:'执行会话', conversation:'内部对话', call:'调用', wakeup:'订阅' };
 

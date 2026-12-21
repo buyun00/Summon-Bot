@@ -186,6 +186,8 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
     var promptAnswer: SummonJSONValue?
     var card: SummonJSONValue? = nil
     var delivery_meta: SummonDeliveryMeta? = nil
+    var foldedIntoRoomId: String? = nil
+    var detachedFromMessageId: String? = nil
 
     var effectiveDeliveryMeta: SummonDeliveryMeta? {
         if let delivery_meta { return delivery_meta }
@@ -283,6 +285,8 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
         promptAnswer = try c.decodeIfPresent(SummonJSONValue.self, forKey: .promptAnswer)
         card = try c.decodeIfPresent(SummonJSONValue.self, forKey: .card)
         delivery_meta = try c.decodeIfPresent(SummonDeliveryMeta.self, forKey: .delivery_meta)
+        foldedIntoRoomId = try c.decodeIfPresent(String.self, forKey: .foldedIntoRoomId)
+        detachedFromMessageId = try c.decodeIfPresent(String.self, forKey: .detachedFromMessageId)
     }
 }
 
@@ -562,10 +566,21 @@ struct SummonWorkspaceRef: Codable, Identifiable, Equatable, Hashable, Sendable 
     var write: Bool? = true
 }
 
+struct SummonRoomAttention: Codable, Equatable, Sendable {
+    var energy: Double?
+    var last_evidence_at: String?
+    var keep_alive_locked: Bool?
+    var promote_suggested: Bool?
+}
+
 struct SummonRoom: Codable, Identifiable, Equatable, Sendable {
     var deletable: Bool?
     var archivable: Bool?
     var archived_at: String?
+    var room_lifecycle: String? = nil
+    var shelved_at: String? = nil
+    var shelf_policy: String? = nil
+    var attention: SummonRoomAttention? = nil
     var id: String
     var name: String
     var mode: String?
@@ -592,8 +607,24 @@ struct SummonRoom: Codable, Identifiable, Equatable, Sendable {
 
     var isHub: Bool { id == Self.summonHubRoomID }
     var isMaintenance: Bool { id == Self.botMaintenanceRoomID }
-    var isProjectPlaybookRoom: Bool { isGroup && !isHub && !isMaintenance }
+    var resolvedRoomLifecycle: String {
+        switch room_lifecycle {
+        case "hub", "focus", "project": return room_lifecycle ?? "project"
+        default: return isHub ? "hub" : "project"
+        }
+    }
+    var isFocus: Bool { resolvedRoomLifecycle == "focus" }
     var isArchived: Bool { !(archived_at ?? "").isEmpty }
+    var isShelved: Bool { !(shelved_at ?? "").isEmpty && !isArchived }
+    var resolvedShelfPolicy: String {
+        if isHub || isMaintenance { return "pinned" }
+        switch shelf_policy {
+        case "auto", "pinned", "quiet_background": return shelf_policy ?? "auto"
+        default: return "auto"
+        }
+    }
+    var isPinnedByPolicy: Bool { resolvedShelfPolicy == "pinned" && !isHub && !isMaintenance }
+    var isProjectPlaybookRoom: Bool { isGroup && !isHub && !isMaintenance && !isFocus }
     var resolvedInitiativePolicy: String {
         switch initiative_policy {
         case "important_only", "ambient", "off": return initiative_policy ?? "important_only"
@@ -679,6 +710,7 @@ struct SummonState: Decodable, Sendable {
     var historyEpoch: String?
     var bots: [SummonBot]
     var rooms: [SummonRoom]
+    var shelvedRooms: [SummonRoom]?
     var archivedRooms: [SummonRoom]?
     var modelSettings: SummonJSONValue?
     var userProfile: SummonUserProfile?
