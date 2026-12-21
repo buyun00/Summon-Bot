@@ -15,6 +15,8 @@ env_slots: []
 
 ## 聊天模型连接与 OAuth
 
+查阅厂商联网工具名、参数、协议限制和结果字段时，按需读取[聊天连接的官方联网搜索工具速查](references/web-search.md)，入口为 `read({ref:{kind:"capability",id:"settings"},path:"references/web-search.md"})`。表中列出的是厂商接口，当前连接能否使用仍以实际授权和调用证据为准。
+
 群聊、快读和独立 Pi 的模型连接都通过 `manage_settings` 的 `action` 管理。
 
 - `import_local_subscription` 的 `kind` 取 `codex` 或 `grok`，导入本机已登录的订阅，可用 `activate:true` 启用。`manage_settings({action:"save_model_connection",kind:"codex",name:"Codex"})` 新建订阅连接并返回 `saved_id`。API 连接的 `kind` 为 `api`。更新已有连接时传 `connection_id` 和要改的非敏感字段。
