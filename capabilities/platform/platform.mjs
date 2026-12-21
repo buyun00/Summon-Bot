@@ -320,6 +320,7 @@ export class SummonPlatform {
     return prepareSession({
       store, room, emit, calls, draining, deliveries, tasks, roomWork, models, cognitionStore, resources, attentionScheduler,
       getBot: id => this.getBot(id),
+      roomMembers: id => this.roomMembers(id),
       canUseModel: (actor, id) => this.canUseModel(actor, id),
       canReadReference: (ref, ctx) => this.canReadReference(ref, ctx),
       projectRoom: ctx => this.projectRoom(ctx),
