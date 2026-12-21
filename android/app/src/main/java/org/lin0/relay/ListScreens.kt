@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -70,6 +71,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -219,43 +221,50 @@ private fun BoxScope.HomeHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Box {
-                Surface(
-                    shape = CircleShape,
-                    color = palette.glassPill,
-                    border = BorderStroke(0.8.dp, palette.bubbleStroke),
-                    shadowElevation = 2.dp,
-                    modifier = Modifier.size(40.dp).clip(CircleShape).clickable { ui.menu = true }.semantics {
-                        contentDescription = "${store.userDisplayName}，菜单，${if (store.isConnected) "已连接" else "正在连接"}"
-                    },
-                ) {
-                    Box(Modifier.fillMaxSize()) {
-                        OwnerAvatar(
-                            name = store.userAvatarFallbackName,
-                            signedIn = store.hasOwnerIdentity,
-                            size = 34.dp,
-                            modifier = Modifier.align(Alignment.Center),
-                            avatarPath = store.userProfile?.normalizedAvatarPath,
-                        )
-                        Box(
-                            Modifier.align(Alignment.BottomEnd).padding(2.dp).size(9.dp).clip(CircleShape)
-                                .background(if (store.isConnected) palette.ok else palette.textTertiary)
-                                .border(1.6.dp, palette.background, CircleShape),
-                        )
-                        if (updater.state.downloaded != null) {
+            Row(
+                Modifier.weight(1f, fill = false),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box {
+                    Surface(
+                        shape = CircleShape,
+                        color = palette.glassPill,
+                        border = BorderStroke(0.8.dp, palette.bubbleStroke),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.size(40.dp).clip(CircleShape).clickable { ui.menu = true }.semantics {
+                            contentDescription = "${store.userDisplayName}，菜单，${if (store.isConnected) "已连接" else "正在连接"}"
+                        },
+                    ) {
+                        Box(Modifier.fillMaxSize()) {
+                            OwnerAvatar(
+                                name = store.userAvatarFallbackName,
+                                signedIn = store.hasOwnerIdentity,
+                                size = 34.dp,
+                                modifier = Modifier.align(Alignment.Center),
+                                avatarPath = store.userProfile?.normalizedAvatarPath,
+                            )
                             Box(
-                                Modifier.align(Alignment.TopEnd).padding(2.dp).size(9.dp).clip(CircleShape)
-                                    .background(palette.ok)
+                                Modifier.align(Alignment.BottomEnd).padding(2.dp).size(9.dp).clip(CircleShape)
+                                    .background(if (store.isConnected) palette.ok else palette.textTertiary)
                                     .border(1.6.dp, palette.background, CircleShape),
                             )
+                            if (updater.state.latest != null) {
+                                Box(
+                                    Modifier.align(Alignment.TopEnd).padding(2.dp).size(9.dp).clip(CircleShape)
+                                        .background(palette.ok)
+                                        .border(1.6.dp, palette.background, CircleShape),
+                                )
+                            }
                         }
                     }
+                    DropdownMenu(expanded = ui.menu, onDismissRequest = { ui.menu = false }, modifier = Modifier.width(236.dp).heightIn(max = menuHeight)) {
+                        UpdateAction(updater)
+                        QuotaActions(quotaTanks)
+                        NavigationActions(hiddenEntries, onOpenPanel)
+                    }
                 }
-                DropdownMenu(expanded = ui.menu, onDismissRequest = { ui.menu = false }, modifier = Modifier.width(236.dp).heightIn(max = menuHeight)) {
-                    UpdateAction(updater)
-                    QuotaActions(quotaTanks)
-                    NavigationActions(hiddenEntries, onOpenPanel)
-                }
+                HomeUpdatePill(updater)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Surface(
@@ -275,10 +284,73 @@ private fun BoxScope.HomeHeader(
 }
 
 @Composable
+private fun HomeContext.HomeUpdatePill(updater: SummonAppUpdater) {
+    val updateState = updater.state
+    val latest = updateState.latest ?: return
+    val ver = latest.version.takeIf { it.isNotBlank() }?.let { " v$it" }.orEmpty()
+    val ready = updateState.downloaded != null
+    val downloading = updateState.downloading
+    val containerColor = if (downloading) palette.ok.copy(alpha = 0.16f) else palette.ok
+    val contentColor = if (downloading) palette.ok else MaterialTheme.colorScheme.onSecondary
+    val border = if (downloading) BorderStroke(1.dp, palette.ok.copy(alpha = 0.55f)) else null
+    val label = when {
+        ready -> "安装$ver"
+        downloading -> if (updateState.progress > 0) "下载 ${updateState.progress}%" else "下载中…"
+        else -> "更新$ver"
+    }
+    val actionDesc = when {
+        ready -> "安装新版本$ver"
+        downloading -> "正在下载更新 ${updateState.progress}%，点击查看详情"
+        else -> "下载新版本$ver"
+    }
+    Surface(
+        shape = CircleShape,
+        color = containerColor,
+        border = border,
+        shadowElevation = if (downloading) 0.dp else 3.dp,
+        modifier = Modifier
+            .height(34.dp)
+            .clip(CircleShape)
+            .clickable {
+                when {
+                    ready -> updater.install(context)
+                    downloading -> openSheet(HomeSheet.Settings)
+                    else -> updater.download()
+                }
+            }
+            .semantics { contentDescription = actionDesc },
+    ) {
+        Row(
+            Modifier.padding(horizontal = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (downloading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(13.dp),
+                    strokeWidth = 1.8.dp,
+                    color = contentColor,
+                )
+            } else {
+                Icon(Icons.Filled.Download, null, tint = contentColor, modifier = Modifier.size(15.dp))
+            }
+            Text(
+                label,
+                color = contentColor,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
 private fun HomeContext.UpdateAction(updater: SummonAppUpdater) {
     val updateState = updater.state
+    val ver = updateState.latest?.version?.takeIf { it.isNotBlank() }?.let { " v$it" }.orEmpty()
     if (updateState.downloaded != null) {
-        val ver = updateState.latest?.version?.takeIf { it.isNotBlank() }?.let { " v$it" }.orEmpty()
         DropdownMenuItem(
             text = { Text("安装更新$ver", color = palette.ok) },
             leadingIcon = { Icon(Icons.Filled.Download, null, tint = palette.ok) },
@@ -289,8 +361,14 @@ private fun HomeContext.UpdateAction(updater: SummonAppUpdater) {
         DropdownMenuItem(
             text = { Text("正在下载更新 ${updateState.progress}%", color = palette.textSecondary) },
             leadingIcon = { Icon(Icons.Filled.Download, null, tint = palette.textSecondary) },
-            enabled = false,
-            onClick = {},
+            onClick = { ui.menu = false; openSheet(HomeSheet.Settings) },
+        )
+        HorizontalDivider(Modifier.padding(vertical = 4.dp), color = palette.hairline)
+    } else if (updateState.latest != null) {
+        DropdownMenuItem(
+            text = { Text("下载更新$ver", color = palette.ok) },
+            leadingIcon = { Icon(Icons.Filled.Download, null, tint = palette.ok) },
+            onClick = { ui.menu = false; updater.download() },
         )
         HorizontalDivider(Modifier.padding(vertical = 4.dp), color = palette.hairline)
     }

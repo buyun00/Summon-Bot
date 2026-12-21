@@ -18,7 +18,7 @@ Windows, macOS and Android compare the available builds by `buildNumber`, then b
 - **Tauri desktop** requests the local and GitHub manifests in parallel. The local request has a 1.2-second timeout. If the selected local download fails, Tauri can retry the GitHub package when it too is newer than the installed version.
 - **Android** checks localhost first, then GitHub, even when it finds a local APK. If the selected local download fails, it can retry with a newer-than-installed APK from GitHub.
 - **Web** checks localhost and merges the result with the release catalog. If the browser blocks localhost, the panel can still list GitHub packages. Each download button links to the chosen file. If that link fails, refresh the catalog before trying again.
-- **iOS** installs and updates through TestFlight. The `testflightUrl` in root `release.json` supplies the link in **Settings → Updates** and the GitHub Release table. For public testing, use Apple's `https://testflight.apple.com/join/<code>` link.
+- **iOS** checks GitHub Latest Release and installs/updates through TestFlight. The `testflightUrl` in root `release.json` supplies the link in **Settings → Updates**, in-app TestFlight redirects, and the GitHub Release table. For public testing, use Apple's `https://testflight.apple.com/join/<code>` link.
 
 A signed-in remote request to `GET /api/releases` returns the GitHub catalog and direct links. A local request compares the local and GitHub entries for each target. On localhost `?local=1` reads only local releases, and `?refresh=1` refreshes the GitHub catalog when requested.
 
@@ -74,8 +74,8 @@ Production builds upload their installers and platform manifests to one `client-
 
 - **Windows Tauri Desktop**: Installs per-user via NSIS EXE. Automatically checks for updates on startup and periodically and downloads in the background; once ready, an indicator dot appears on the bottom-left avatar and clicking **Install Update** in the avatar popup menu stops any self-managed local runtime, silently installs, and restarts automatically.
 - **macOS Tauri Desktop**: Automatically checks and downloads the notarized `arm64` DMG in the background; clicking **Install Update** in the avatar popup menu stops any self-managed local runtime, silently mounts the DMG, replaces the installed `.app` with the copy from the DMG, and relaunches (falling back to opening the downloaded DMG if the install directory is read-only).
-- **Android**: Checks for updates on foreground resume, automatically downloads newer APKs in the background, shows an indicator dot on the avatar with an **Install Update** entry in the avatar menu, and hands installation to the Android package installer.
-- **iOS** installs and updates through TestFlight's `Personal` internal group or the optional `Alpha Test` external group. [iOS release guide](IOS_TESTFLIGHT.md)
+- **Android**: Checks for updates on foreground resume and automatically downloads newer APKs in the background; displays a prominent top-left update pill next to the avatar (showing download progress or ready state) so tapping triggers downloading or hands installation directly to the Android package installer, with matching entries in the avatar menu and Settings.
+- **iOS**: Checks GitHub Latest Release on launch and foreground resume; displays a prominent top-left update pill next to the avatar when a newer release is available so tapping jumps straight to TestFlight, with matching manual check and TestFlight update actions in the avatar menu and Settings (**Client Updates**). [iOS release guide](IOS_TESTFLIGHT.md)
 
 ## 5. Production Boundaries
 

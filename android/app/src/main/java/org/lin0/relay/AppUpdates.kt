@@ -19,7 +19,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -94,10 +93,14 @@ class SummonAppUpdater(private val app: Context, private val scope: CoroutineSco
         return compareVersion(left.version, right.version)
     }
 
+    private fun isNewer(release: SummonClientRelease): Boolean {
+        if (release.buildNumber != BuildConfig.VERSION_CODE) return release.buildNumber > BuildConfig.VERSION_CODE
+        return compareVersion(release.version, BuildConfig.VERSION_NAME) > 0
+    }
+
     fun check(manual: Boolean = false) {
-        if (state.checking || state.downloading || (!manual && System.currentTimeMillis() - lastCheck < 4 * 60 * 60 * 1000L)) return
-        lastCheck = System.currentTimeMillis()
-        state = state.copy(checking = true, error = null)
+        if (state.checking || state.downloading || (!manual && lastCheck > 0L && System.currentTimeMillis() - lastCheck < 4 * 60 * 60 * 1000L)) return
+        state = state.copy(checking = true, error = if (manual) null else state.error)
         scope.launch {
             try {
                 val latest = withContext(Dispatchers.IO) {
@@ -111,9 +114,10 @@ class SummonAppUpdater(private val app: Context, private val scope: CoroutineSco
                         else -> local ?: remote
                     }
                 }
-                val available = latest?.takeIf { it.buildNumber > BuildConfig.VERSION_CODE }
+                lastCheck = System.currentTimeMillis()
+                val available = latest?.takeIf { isNewer(it) }
                 val cached = available?.let { release -> apkFile(release).takeIf { it.isFile && it.length() == release.size } }
-                state = state.copy(checking = false, checked = true, latest = available, downloaded = cached)
+                state = state.copy(checking = false, checked = true, latest = available, downloaded = cached, error = null)
                 if (available == null) {
                     withContext(Dispatchers.IO) { updateDirectory().listFiles()?.forEach { it.delete() } }
                 } else if (cached == null) {
@@ -121,7 +125,7 @@ class SummonAppUpdater(private val app: Context, private val scope: CoroutineSco
                 }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
-                state = state.copy(checking = false, error = "暂时无法检查更新，请稍后重试。")
+                state = state.copy(checking = false, error = if (manual) "暂时无法检查更新，请稍后重试。" else state.error)
             }
         }
     }
@@ -139,7 +143,7 @@ class SummonAppUpdater(private val app: Context, private val scope: CoroutineSco
                     try { saveApk(release) }
                     catch (error: Exception) {
                         if (error is CancellationException || !release.local) throw error
-                        val remote = readRelease(local = false)?.takeIf { it.buildNumber > BuildConfig.VERSION_CODE } ?: throw error
+                        val remote = readRelease(local = false)?.takeIf { isNewer(it) } ?: throw error
                         withContext(Dispatchers.Main) { state = state.copy(latest = remote, progress = 0) }
                         saveApk(remote)
                     }
@@ -208,20 +212,21 @@ class SummonAppUpdater(private val app: Context, private val scope: CoroutineSco
 @Composable
 fun ClientUpdateSettings(updater: SummonAppUpdater) {
     val context = LocalContext.current
+    val palette = LocalSummonPalette.current
     val state = updater.state
     Column(Modifier.fillMaxWidth().padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("客户端更新", style = MaterialTheme.typography.titleMedium)
-        Text("当前版本 ${BuildConfig.VERSION_NAME}", color = Color(0xFF8E8E93))
+        Text("当前版本 ${BuildConfig.VERSION_NAME}", color = palette.textSecondary)
         val status = when {
             state.checking -> "正在检查更新…"
-            state.downloading -> "正在下载 ${state.latest?.version} · ${state.progress}%"
-            state.downloaded != null -> "${state.latest?.version} 已下载，可覆盖更新。"
-            state.latest != null -> "发现新版本 ${state.latest.version}"
+            state.downloading -> "正在下载 v${state.latest?.version} · ${state.progress}%"
+            state.downloaded != null -> "v${state.latest?.version} 已下载，可直接覆盖安装。"
+            state.latest != null -> "发现新版本 v${state.latest.version}"
             state.checked -> "已是最新版本。"
             else -> "检查并下载最新 Android 客户端。"
         }
-        Text(status, style = MaterialTheme.typography.bodySmall)
-        state.error?.let { Text(it, color = Color(0xFFFF9F0A), style = MaterialTheme.typography.bodySmall) }
+        Text(status, style = MaterialTheme.typography.bodySmall, color = if (state.downloaded != null) palette.ok else palette.textSecondary)
+        state.error?.let { Text(it, color = palette.warn, style = MaterialTheme.typography.bodySmall) }
         if (state.downloading) LinearProgressIndicator(progress = { state.progress / 100f }, modifier = Modifier.fillMaxWidth())
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = { updater.check(manual = true) }, enabled = !state.checking && !state.downloading) { Text("检查更新") }

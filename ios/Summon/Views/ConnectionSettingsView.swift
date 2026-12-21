@@ -5,6 +5,7 @@ import UIKit
 struct ConnectionSettingsView: View {
     var embedded = false
     @Environment(SummonStore.self) private var store
+    @Environment(SummonAppUpdater.self) private var updater
     @Environment(\.dismiss) private var dismiss
     @State private var userName = ""
     @State private var didEditName = false
@@ -216,6 +217,45 @@ struct ConnectionSettingsView: View {
                         } label: {
                             Label("后台运行诊断", systemImage: "waveform.path.ecg")
                         }
+                    }
+                }
+                Section("客户端更新") {
+                    LabeledContent("当前版本", value: appVersion)
+                    if updater.checking {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("正在检查更新…")
+                                .summonFont(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if let latest = updater.latest {
+                        Text("发现新版本 v\(latest.version)，可前往 TestFlight 更新。")
+                            .summonFont(.footnote)
+                            .foregroundStyle(SummonTheme.ok)
+                    } else if updater.checked {
+                        Text("已是最新版本。")
+                            .summonFont(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("检查最新版本并通过 TestFlight 更新。")
+                            .summonFont(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let updateError = updater.error {
+                        InlineError(message: updateError)
+                    }
+                    Button("检查更新") {
+                        updater.check(manual: true)
+                    }
+                    .disabled(updater.checking)
+                    Button {
+                        updater.openTestFlight()
+                    } label: {
+                        Label(
+                            updater.latest.map { "前往 TestFlight 更新 v\($0.version)" } ?? "打开 TestFlight",
+                            systemImage: "arrow.up.forward.app"
+                        )
+                        .foregroundStyle(updater.hasUpdate ? SummonTheme.ok : Color.primary)
                     }
                 }
                 Section {

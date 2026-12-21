@@ -52,6 +52,10 @@ enum SummonTheme {
         light: (0.373, 0.482, 0.416, 1), // #5F7B6A
         dark: (0.498, 0.761, 0.627, 1)   // #7FC2A0
     )
+    static let onOk = dynamic(
+        light: (0.985, 0.976, 0.961, 1), // #FAF8F4
+        dark: (0.043, 0.047, 0.063, 1)   // #0B0C10
+    )
     static let warn = dynamic(
         light: (0.776, 0.490, 0.231, 1), // #C67D3B
         dark: (0.890, 0.655, 0.392, 1)   // #E3A764

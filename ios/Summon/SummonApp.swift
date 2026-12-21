@@ -4,6 +4,7 @@ import SwiftUI
 struct SummonApp: App {
     @UIApplicationDelegateAdaptor(SummonAppDelegate.self) private var appDelegate
     @State private var store = SummonStore()
+    @State private var updater = SummonAppUpdater()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -13,9 +14,16 @@ struct SummonApp: App {
                 else { ConversationListView() }
             }
                 .environment(store)
-                .task { await store.start() }
+                .environment(updater)
+                .task {
+                    updater.check()
+                    await store.start()
+                }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { Task { await store.reconnect() } }
+                    if phase == .active {
+                        updater.check()
+                        Task { await store.reconnect() }
+                    }
                     if phase == .background { store.disconnect() }
                 }
         }

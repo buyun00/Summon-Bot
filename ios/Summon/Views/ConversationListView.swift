@@ -25,6 +25,7 @@ private enum HomeSheet: Identifiable {
 
 struct ConversationListView: View {
     @Environment(SummonStore.self) var store
+    @Environment(SummonAppUpdater.self) private var updater
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(SummonDisplayKey.appearance) private var appearanceRaw = SummonAppearance.system.rawValue
     @State private var path: [ConversationRoute] = []
@@ -567,9 +568,39 @@ struct ConversationListView: View {
                             .overlay { Circle().strokeBorder(SummonTheme.background, lineWidth: 1.8) }
                             .offset(x: 1, y: 1)
                     }
+                    .overlay(alignment: .topTrailing) {
+                        if updater.hasUpdate {
+                            Circle().fill(SummonTheme.ok)
+                                .frame(width: 9, height: 9)
+                                .overlay { Circle().strokeBorder(SummonTheme.background, lineWidth: 1.8) }
+                                .offset(x: 1, y: -1)
+                        }
+                    }
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(store.userDisplayName)，菜单，\(store.isConnected ? "已连接" : "正在连接")")
+        }
+        if let latest = updater.latest {
+            ToolbarItem(placement: .topBarLeading) {
+                Button {
+                    updater.openTestFlight()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("更新 v\(latest.version)")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                    .foregroundStyle(SummonTheme.onOk)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(SummonTheme.ok, in: Capsule())
+                }
+                .buttonStyle(SummonPressStyle(compact: true))
+                .accessibilityLabel("发现新版本 v\(latest.version)，前往 TestFlight 更新")
+            }
         }
         ToolbarItem(placement: .topBarTrailing) {
             Button { path.append(.newGroup) } label: {
@@ -994,6 +1025,23 @@ struct ConversationListView: View {
             ? [GridItem(.flexible())]
             : [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
         return VStack(spacing: 4) {
+            if let latest = updater.latest {
+                Button {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
+                        showProfileMenu = false
+                    }
+                    updater.openTestFlight()
+                } label: {
+                    Label("TestFlight 更新 v\(latest.version)", systemImage: "arrow.down.circle.fill")
+                        .summonFont(.body, weight: .medium)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(SummonPressStyle())
+                .foregroundStyle(SummonTheme.ok)
+                Divider().padding(.vertical, 4)
+            }
             if !slots.isEmpty {
                 ZStack(alignment: .topTrailing) {
                     LazyVGrid(columns: columns, spacing: 6) {

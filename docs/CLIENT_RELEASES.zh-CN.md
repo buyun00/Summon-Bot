@@ -18,7 +18,7 @@ Windows、macOS 和 Android 比较可用发行物的 `buildNumber`，再比较�
 - **Tauri 桌面端**并行查询本机和 GitHub 清单。本机请求的超时为 1.2 秒。选中的本机包下载失败时，若 GitHub 包也高于已安装版本，桌面端可改从 GitHub 下载。
 - **Android** 先查本机，再查 GitHub，即使找到本机 APK 也会比较两方版本。选中的本机包下载失败时，可改从 GitHub 下载高于已安装版本的 APK。
 - **网页**先查询本机，再与发行目录合并。浏览器阻止访问本机时，面板仍可列出 GitHub 发行物。下载按钮直接链接到选中的文件，若链接失效，可刷新目录后重试。
-- **iOS** 通过 TestFlight 安装与更新。根目录 `release.json` 的 `testflightUrl` 为「设置 → 更新」及 GitHub Release 表格提供跳转链接。公开测试可填写 Apple 的 `https://testflight.apple.com/join/<邀请码>` 链接。
+- **iOS** 同步检测 GitHub Latest Release 版本并通过 TestFlight 安装与更新。根目录 `release.json` 的 `testflightUrl` 为「设置 → 更新」、iOS 客户端内跳转及 GitHub Release 表格提供链接。公开测试可填写 Apple 的 `https://testflight.apple.com/join/<邀请码>` 链接。
 
 已登录的远端请求 `GET /api/releases` 会取得 GitHub 目录及直链。本机请求会按平台比较本机与 GitHub 记录。在本机使用 `?local=1` 只读本机发行物，查询 GitHub 时可用 `?refresh=1` 刷新目录。
 
@@ -74,8 +74,8 @@ npm run release:web -- --committed-only
 
 - **Windows Tauri 桌面端**：通过 NSIS EXE 安装至当前用户目录。应用启动后与运行期间自动检查更新并在后台自动下载；就绪后左下角头像亮起提示点，点开头像弹窗菜单点击「安装更新」即可自动停服、静默覆盖并重启新版。
 - **macOS Tauri 桌面端**：同样在后台自动检查并下载签名公证后的 arm64 DMG；点开头像弹窗菜单点击「安装更新」后自动停服、静默挂载 DMG、用 DMG 中的 `.app` 替换已安装应用 并重启新版（目录不可写时自动兜底打开已下载的 DMG）。
-- **Android**：切回前台自动检查新版并在后台自动下载 APK；就绪后头像亮起提示点，点开头像菜单点击「安装更新」交由系统覆盖安装（首次需允许安装未知来源应用）。
-- **iOS** 通过 TestFlight 的 `Personal` 内部组或可选的 `Alpha Test` 外部组安装与更新。[iOS 发布指南](IOS_TESTFLIGHT.zh-CN.md)
+- **Android**：切回前台自动检查新版并在后台自动下载 APK；检测到更新或下载中时在首页左上角头像旁显示醒目更新胶囊，点击可直接触发下载或拉起系统覆盖安装（首次需允许安装未知来源应用）；头像菜单与设置页也提供对应入口。
+- **iOS**：启动及切回前台时自动同步检测 GitHub Latest Release；发现新版本后在首页左上角头像旁显示醒目更新胶囊，点击直接跳转 TestFlight 更新；头像菜单与设置页「客户端更新」同样支持手动检查与跳转 TestFlight（默认内部组 `Personal` 或可选外部组 `Alpha Test`）。[iOS 发布指南](IOS_TESTFLIGHT.zh-CN.md)
 
 ## 5. 正式环境边界
 
