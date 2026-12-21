@@ -423,7 +423,9 @@ export async function invokeTool(engine, job, name, modelCallId, args, signal, m
       ...(name === 'send' ? { replyCitations: job.replyCitations } : {}),
       ...((name === 'web_search' || name === 'find') && job.binding?.model ? { boundModel: job.binding.model } : {}),
     }));
-    if (name === 'web_search') job.replyCitations = result?.structured_citations || [];
+    if (name === 'web_search' && Array.isArray(result?.structured_citations) && result.structured_citations.length) {
+      job.replyCitations = [...(job.replyCitations || []), ...result.structured_citations];
+    }
     trackRoomActivity(engine, job, name, id, result);
     const returnWaits = !readTools.has(name) && result?.call_id === id
       ? (result.wait_refs ?? []).filter(wait => ['waiting', 'pending_delivery', 'received'].includes(wait.status)) : [];

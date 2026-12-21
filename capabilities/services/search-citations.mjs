@@ -1,11 +1,10 @@
 import { redactText } from '../shared/redaction.mjs';
-import { validatePublicFallbackUrl } from './web-search-fallback.mjs';
 
 // The private-use delimiters belong to the search protocol. A bare turn ID in
 // prose, a URL, or a code example is not a citation.
 const refId = /^turn\d+[A-Za-z_]+\d+$/;
 const marker = /\uE200cite((?:\uE202turn\d+[A-Za-z_]+\d+)+)\uE201/g;
-const fencedCode = /^ {0,3}(?<fence>\x60{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\k<fence>[ \t]*$/;
+const fencedCode = /^ {0,3}(?<fence>\x60{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\k<fence>[ \t]*\r?$/;
 const inlineCode = /(?<ticks>\x60+)[^\n]*?\k<ticks>/;
 const codeOrMarker = new RegExp([fencedCode, inlineCode, marker].map(re => re.source).join('|'), 'gm');
 
@@ -61,11 +60,15 @@ export function resolveCitationSpans(source, parts, finalText) {
 }
 
 function linkSource(source) {
-  const checked = validatePublicFallbackUrl(source?.url);
-  if (!checked.ok || redactText(checked.url) !== checked.url) return null;
+  if (typeof source?.url !== 'string' || !source.url.trim()) return null;
+  let parsed;
+  try { parsed = new URL(source.url.trim()); } catch { return null; }
+  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || !parsed.hostname) return null;
+  const url = parsed.toString();
+  if (redactText(url) !== url) return null;
   // Keep link destinations intact in all three Markdown parsers and table cells.
-  const href = checked.url.replace(/[()'\\|\x60]/g, ch => '%' + ch.charCodeAt(0).toString(16).toUpperCase());
-  const host = new URL(href).hostname;
+  const href = url.replace(/[()'\\|\x60]/g, ch => '%' + ch.charCodeAt(0).toString(16).toUpperCase());
+  const host = parsed.hostname;
   const title = typeof source.title === 'string' ? redactText(source.title)
     .replace(/[\s\uE200-\uE202\u202A-\u202E\u2066-\u2069]+/g, ' ').trim()
     .replace(/[\\\[\]*_~\x60|]/g, '\\$&') : '';
