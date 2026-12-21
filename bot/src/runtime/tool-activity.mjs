@@ -182,6 +182,10 @@ export function describeToolActivity(name, args = {}, platform = null) {
       return args.source === 'x'
         ? `正在检索 X 原帖：${compactActivityText(args.query || '', 18)}`
         : `正在实时联网搜索：${compactActivityText(args.query || '', 18)}`;
+    case 'detach_to_focus':
+      return args.title ? `正在展开轻量主题「${compactActivityText(args.title, 18)}」` : '正在展开轻量关注主题';
+    case 'promote_focus':
+      return args.title ? `正在原地升级为正式群「${compactActivityText(args.title, 18)}」` : '正在将当前轻量主题升级为正式群聊';
     case 'send':
       return args.prompt ? '正在发送确认卡片' : '正在整理并回复';
     default:

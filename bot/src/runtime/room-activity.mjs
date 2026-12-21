@@ -17,6 +17,19 @@ export class RunningJobs {
     return null;
   }
 
+  isRoomMainBusy(botId, roomId, inbox = null) {
+    if (!botId || !roomId) return false;
+    if (this.activeRoomMainJob(botId, roomId)) return true;
+    if (!inbox || !this.starting.size) return false;
+    for (const conversationId of this.starting.keys()) {
+      const conv = inbox.conversation(conversationId);
+      if (conv?.kind === 'room' && conv.space?.id === roomId && !conv.session_id && !conv.work_kind) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   applyFastReadDirective(botId, roomId, { runId, action, reason, source = 'fast_read' } = {}) {
     if (!action || action === 'continue') return false;
     const job = this.activeRoomMainJob(botId, roomId);

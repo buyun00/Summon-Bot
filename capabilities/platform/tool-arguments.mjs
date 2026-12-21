@@ -71,6 +71,22 @@ export class ToolArguments {
         }
         break;
       }
+      case 'promote_focus': {
+        if (args.room == null || args.room === '') {
+          if (currentRoomId) args.room = currentRoomId;
+          else reject('invalid_arguments', 'Invalid arguments for promote_focus: missing "room"');
+        } else {
+          args.room = this.handles.resolve(args.room, 'room', context);
+        }
+        if (Array.isArray(args.attached_workspaces)) {
+          args.attached_workspaces = args.attached_workspaces.map(item => (
+            typeof item === 'string' && !/^[a-zA-Z]:[\\/]|^\//.test(item)
+              ? this.handles.resolve(item, 'workspace', context, { roomId: currentRoomId })
+              : item
+          ));
+        }
+        break;
+      }
       case 'read':
         this.#read(args, context, currentRoomId);
         break;

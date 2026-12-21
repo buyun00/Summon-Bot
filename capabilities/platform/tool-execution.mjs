@@ -63,6 +63,38 @@ function write(changes, name, args, context, call, workspaceFile, postCommit = n
         : '已将该话题归整抽离至 Summon 主群下拉的轻量主题并留下主群路标（当前未附带新任务交接，新主题未额外唤醒）。请勿在主群重复回复，直接静默结束本轮即可。',
     };
   }
+  if (name === 'promote_focus') {
+    if (context.session) reject('room_forbidden', 'A Session cannot promote a Focus room', 403);
+    const targetRoomId = idOf(args.room, 'room');
+    if (actor.kind === 'bot') {
+      const inTargetRoomMain = context.conversation?.kind === 'room'
+        && context.conversation?.space?.id === targetRoomId
+        && !context.conversation?.work_channel;
+      const targetRoom = changes.store.get('rooms', targetRoomId);
+      const callerBot = changes.store.get('platform-bots', actor.id);
+      const isLead = Boolean(targetRoom?.lead_bot_id === actor.id || callerBot?.built_in_role?.id === groupLeadRole);
+      if (!inTargetRoomMain || !isLead) {
+        reject('promote_forbidden', 'promote_focus is only available to the Summon lead main conversation inside the target Focus room', 403);
+      }
+    }
+    const promoted = changes.lifecycle.promoteRoom(targetRoomId, args.revision, actor.id, {
+      title: args.title,
+      add_members: members(args.add_members),
+      attached_workspaces: args.attached_workspaces,
+      shelf_policy: args.shelf_policy,
+      deferEmit: Boolean(postCommit),
+    });
+    const promotedRoom = promoted.room || promoted;
+    changes.calls.bind(call.id, { target: { kind: 'room', id: promotedRoom.id } });
+    postCommit?.push(() => {
+      try { promoted.emitEvents?.(); } catch {}
+      try { changes.attentionSurface?.reconcile?.(Date.now(), { force: true, protectRoomIds: [promotedRoom.id] }); } catch {}
+    });
+    return {
+      ...promotedRoom,
+      handoff_guidance: '已将当前轻量关注主题原地升级为正式群聊（完整保留全部历史对话、文件与群工作区，并已从主群下拉移入正式群聊列表，未创建重复群）。请直接在本群回复用户确认并继续推进。',
+    };
+  }
   if (name === 'configure_room') {
     const id = idOf(args.room, 'room');
     if (context.session) reject('room_forbidden', 'A Session cannot modify Room membership or configuration', 403);
@@ -230,7 +262,7 @@ function createBot({ store, calls, manager, emit, authority }, args, context, re
 function completedWrite(name, result, record, trackedActivity) {
   if (trackedActivity) {
     trackedActivity.status = 'completed';
-    if (result?.id && (name === 'configure_room' || name === 'create_room' || name === 'detach_to_focus')) trackedActivity.target = { kind: 'room', id: result.id };
+    if (result?.id && (name === 'configure_room' || name === 'create_room' || name === 'detach_to_focus' || name === 'promote_focus')) trackedActivity.target = { kind: 'room', id: result.id };
   }
   return { result, call_id: record.id };
 }

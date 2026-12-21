@@ -85,12 +85,6 @@ export class DeliveryDispatcher {
       this.pulseGlance().enqueue(inbox, bot, route);
       return;
     }
-    if (this.fastRead()?.needsFastRead(inbox, bot, route)) {
-      const roomId = route.event.space.id;
-      if (!fastReadBatches.has(roomId)) fastReadBatches.set(roomId, []);
-      fastReadBatches.get(roomId).push(route);
-      return;
-    }
     if (!route.wait_id && route.event.type === 'message' && route.event.space?.kind === 'room' &&
         route.event.fallback_reason !== 'host_manual_fallback') {
       const existingReply = this.ledger.findCompletedRoomReply(bot.id, route.event.space.id, route.event_id);
@@ -98,6 +92,19 @@ export class DeliveryDispatcher {
         const { event: _event, ...stored } = route;
         inbox.store.putRecord(R.route, { ...stored, state: 'processed', processed_at: now(), public_reply: existingReply });
         this.ledger.consumeDeliveries(inbox, [route.event_id]);
+        return;
+      }
+    }
+    if (this.fastRead()?.needsFastRead(inbox, bot, route)) {
+      const roomId = route.event.space.id;
+      const bypassed = !fastReadBatches.has(roomId)
+        ? this.fastRead().tryDirectBypass?.(inbox, bot, route)
+        : null;
+      if (bypassed) {
+        route = bypassed;
+      } else {
+        if (!fastReadBatches.has(roomId)) fastReadBatches.set(roomId, []);
+        fastReadBatches.get(roomId).push(route);
         return;
       }
     }

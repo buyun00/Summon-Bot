@@ -23,6 +23,7 @@ export class BotWorkers {
       get closed() { return gate.closed; },
       checkInstallation: () => gate.checkInstallation(),
       activeRoomMainJob: (botId, roomId) => jobs.activeRoomMainJob(botId, roomId),
+      isRoomMainBusy: (botId, roomId, inbox) => jobs.isRoomMainBusy(botId, roomId, inbox),
       applyFastReadDirective: (botId, roomId, directive) => jobs.applyFastReadDirective(botId, roomId, directive),
       roomLivePresence: roomId => presence.roomLivePresence(roomId),
       setLiveActivity: (botId, roomId, options) => presence.setLiveActivity(botId, roomId, options),

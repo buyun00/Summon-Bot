@@ -28,6 +28,10 @@ function describeRoomWriteActivity(name, args) {
     const title = args.title ? `「${String(args.title).slice(0, 40)}」` : '';
     return { summary: `展开轻量主题${title}` };
   }
+  if (name === 'promote_focus') {
+    const title = args.title ? `「${String(args.title).slice(0, 40)}」` : '';
+    return { summary: `原地升级为正式群聊${title}` };
+  }
   if (name === 'configure_room') {
     const parts = [];
     if (args.title) parts.push(`改名「${args.title}」`);
@@ -147,7 +151,7 @@ export class RoomActivity {
   guardWrite(name, args, context, record) {
     if (context.actor.kind !== 'bot') return null;
     if (context.conversation?.kind !== 'room' || context.conversation?.space?.kind !== 'room') return null;
-    const structuralGuard = name === 'create_bot' || name === 'create_room' || name === 'configure_room' || name === 'detach_to_focus';
+    const structuralGuard = name === 'create_bot' || name === 'create_room' || name === 'configure_room' || name === 'detach_to_focus' || name === 'promote_focus';
     const trackActivity = structuralGuard || name === 'open_session';
     if (!trackActivity) return null;
     const roomId = context.conversation.space.id;
@@ -159,7 +163,7 @@ export class RoomActivity {
       const latestSeq = this.currentSequence(roomId);
       if (latestSeq > expectedSeq) {
         const newer = this.recent(roomId, expectedSeq, context.actor.id, context.origin?.own_run_activity_call_ids)
-          .filter(item => item.tool === 'create_bot' || item.tool === 'create_room' || item.tool === 'configure_room' || item.tool === 'detach_to_focus' || item.actor_id === 'user');
+          .filter(item => item.tool === 'create_bot' || item.tool === 'create_room' || item.tool === 'configure_room' || item.tool === 'detach_to_focus' || item.tool === 'promote_focus' || item.actor_id === 'user');
         if (newer.length) {
           const conflict = {
             executed: false,

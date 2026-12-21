@@ -127,8 +127,15 @@ export class ExecutionLifecycle {
     return result;
   }
 
-  promoteRoom(roomId, revision, actor = user) {
-    const saved = this.getRoom().promoteRoom(roomId, revision, actor, { publish: false });
+  promoteRoom(roomId, revision, actor = user, options = {}) {
+    const { title, add_members, attached_workspaces, shelf_policy, deferEmit = false } = options || {};
+    const saved = this.getRoom().promoteRoom(roomId, revision, actor, {
+      publish: false,
+      title,
+      add_members,
+      attached_workspaces,
+      shelf_policy,
+    });
     try {
       this.attentionSurface?.syncLifecycleHalfLife?.(saved.id, 'project');
       this.attentionSurface?.recordRoomEvidence?.(saved.id, {
@@ -138,6 +145,12 @@ export class ExecutionLifecycle {
         halfLifeHours: 168,
       });
     } catch {}
+    if (deferEmit) {
+      return {
+        room: this.getRoom().projectRoom(saved),
+        emitEvents: () => this.getRoom().publishRoom(this.store.get('rooms', saved.id) || saved),
+      };
+    }
     return this.getRoom().publishRoom(saved);
   }
 

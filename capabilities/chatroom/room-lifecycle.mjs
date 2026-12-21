@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { fail } from '../shared/validation.mjs';
 import { assertRevision, idOf, identity } from '../platform/contract.mjs';
-import { isBuiltinSystemRoom, summonHubRoomId } from '../bot-management/roles.mjs';
+import { groupLeadRole, isBuiltinSystemRoom, summonHubRoomId } from '../bot-management/roles.mjs';
 import {
   list, references, titleOf, normalizeRoomNameKey, refKey, directMembers, migrateLegacyRoomPolicy,
   VALID_INITIATIVE_POLICIES, VALID_ROOM_PRESENTATIONS, VALID_ROOM_LIFECYCLES, VALID_SHELF_POLICIES,
@@ -358,23 +358,53 @@ export class RoomLifecycle {
     });
   }
 
-  promote(id, revision, actor) {
+  promote(id, revision, actor, options = {}) {
     id = idOf(id, 'room');
-    if (identity(actor).kind !== 'user') fail('只有用户本人能将轻量主题升格为正式群聊', 403);
+    const actorIdentity = identity(actor);
+    const actorId = actorIdentity.id;
+    const add = new Set(list(options.add_members, '添加成员').map(member => identity(member).id));
+    const shelfPolicy = options.shelf_policy;
+    if (shelfPolicy !== undefined && !['auto', 'pinned'].includes(shelfPolicy)) {
+      fail('升格群聊的收纳策略必须为 auto 或 pinned');
+    }
     return this.store.transaction(() => {
-      const room = this.requireRoom(id, actor);
+      const room = this.requireRoom(id, actorId);
+      if (actorIdentity.kind !== 'user') {
+        const callerBot = this.getBot?.(actorId);
+        const isLead = Boolean(room.lead_bot_id === actorId || callerBot?.built_in_role?.id === groupLeadRole);
+        if (!isLead || !room.members.includes(actorId)) {
+          fail('只有用户本人或本轻量主题主控 Summon 能将其升格为正式群聊', 403);
+        }
+      }
       if (room.archivedAt) fail('该会话已停用归档，请先移出停用后再升格', 409);
       if (revision !== undefined) assertRevision(room.revision, revision);
       const currentLifecycle = room.room_lifecycle || defaultRoomLifecycle(room.id);
       if (currentLifecycle !== 'focus') fail('只有轻量关注主题可以升格为正式群聊', 409);
-      return this.store.save('rooms', {
+      const added = [...add].filter(member => !room.members.includes(member));
+      if (added.length) this.#validateMembers(added, actorId);
+      const members = added.length ? [...room.members, ...added] : room.members;
+      const nextName = titleOf(options.title, room.name);
+      if (options.title !== undefined && normalizeRoomNameKey(nextName) !== normalizeRoomNameKey(room.name)) {
+        this.#assertUniqueGroupName(nextName, id);
+      }
+      const updated = this.store.save('rooms', {
         id,
+        name: nextName,
+        members,
         room_lifecycle: 'project',
         shelved_at: null,
         promoted_at: new Date().toISOString(),
         promote_dismissed_at: null,
         revision: room.revision + 1,
+        ...(options.title !== undefined && room.auto_title_pending ? { auto_title_pending: false } : {}),
+        ...(shelfPolicy !== undefined ? { shelf_policy: shelfPolicy } : {}),
+        ...(options.attached_workspaces !== undefined
+          ? { attached_workspaces: this.bindAttachedWorkspaces(options.attached_workspaces, actorId, 'group') }
+          : {}),
       });
+      this.ensureRoomWorkspace?.(updated);
+      for (const member of added) if (member !== 'user') this.ensureBase(member, id);
+      return updated;
     });
   }
 

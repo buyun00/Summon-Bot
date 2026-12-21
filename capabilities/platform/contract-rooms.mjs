@@ -236,7 +236,7 @@ export const roomTools = [
         }),
       ] },
     }, ['bot', 'revision'])],
-  ['create_room', 'Create a Room with members, optional title, attached_workspaces (external host code/project directories; every Room also gets its own automatic default Room workspace for Summon docs/refs/artifacts), lead_bot, origin_room (auto-defaults to current Room when called from a Room), initiative_policy, room_presentation, and opening_message. When called from a Room with opening_message, the platform automatically delivers the kickoff to the new Room’s mentioned members or Summon lead so work runs inside the new Room — do NOT also open or continue work sessions for that new Room in the origin Room.',
+  ['create_room', 'Create a Room with members, optional title, attached_workspaces (external host code/project directories; every Room also gets its own automatic default Room workspace for Summon docs/refs/artifacts), lead_bot, origin_room (auto-defaults to current Room when called from a Room), initiative_policy, room_presentation, and opening_message. When called from a Room with opening_message, the platform automatically delivers the kickoff to the new Room’s mentioned members or Summon lead so work runs inside the new Room — do NOT also open or continue work sessions for that new Room in the origin Room. If you are inside a lightweight Focus room and the user wants to turn this ongoing topic into a formal group, call promote_focus to upgrade the current room in-place instead of calling create_room to spawn a duplicate group.',
     mObj({
       members: array(text),
       title: text,
@@ -279,4 +279,21 @@ export const roomTools = [
       opening_note: text,
       initial_half_life_hours: { type: 'number', minimum: 1, maximum: 720 },
     }, ['title', 'carry_message_ids'])],
+  ['promote_focus', 'Focus room lead only: promote the current lightweight Focus room in-place into a formal Project Group (preserving full message history, room workspace, and files, and moving it out of Summon’s Focus dropdown into the main Groups list with zero duplicate rooms). Use this whenever the user asks to turn this ongoing Focus topic into a formal group; optionally update title, add specialist members (add_members), attach external host project directories (attached_workspaces), or set shelf_policy ("auto" | "pinned") in one atomic step (omit room for current Focus room).',
+    mObj({
+      room: text,
+      revision: integer,
+      title: text,
+      add_members: array(text),
+      attached_workspaces: array(text),
+      shelf_policy: oneOf('auto', 'pinned'),
+    }),
+    object({
+      room: refOrId,
+      revision: integer,
+      title: text,
+      add_members: array(principal),
+      attached_workspaces: { anyOf: [array(refOrId), { type: 'null' }] },
+      shelf_policy: oneOf('auto', 'pinned'),
+    })],
 ];

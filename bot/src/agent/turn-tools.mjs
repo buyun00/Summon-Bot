@@ -244,15 +244,24 @@ export function createTurnTools(engine, job, model, { isPiSession, isRoomConvers
   const { inbox, conversation, runId } = job;
   const piWatch = isPiSession ? engine.getPiWatch(conversation.session_id) : null;
   let cycleExecCount = 0;
-  const piDisallowedTools = new Set(['send', 'configure_session', 'create_bot', 'create_room', 'detach_to_focus', 'configure_room', 'configure_bot', 'set_wakeup', 'record_memory', 'manage_settings', 'manage_update', 'manage_hub', 'manage_webhooks']);
+  const piDisallowedTools = new Set(['send', 'configure_session', 'create_bot', 'create_room', 'detach_to_focus', 'promote_focus', 'configure_room', 'configure_bot', 'set_wakeup', 'record_memory', 'manage_settings', 'manage_update', 'manage_hub', 'manage_webhooks']);
   const eggbotAllowedTools = new Set(['find', 'read', 'send', 'create_bot', 'configure_bot', 'create_room', 'configure_room', 'save_file', 'record_memory', 'manage_field', 'manage_settings']);
   // #09: Scope internal work conversations by work_kind so research/progress/team_management cannot bypass main conversation authority!
   const workKind = conversation?.work_kind || null;
+  const currentRoomRecord = (isRoomConversation && conversation?.space?.kind === 'room' && conversation.space.id)
+    ? engine.platform.store?.get?.('rooms', conversation.space.id)
+    : null;
   const canDetachToFocus = Boolean(
     isRoomConversation && !isPiSession && !isEggBot && !workKind
     && conversation?.space?.kind === 'room'
     && conversation.space.id === summonHubRoomId
     && job.binding?.built_in_role?.id === groupLeadRole,
+  );
+  const canPromoteFocus = Boolean(
+    isRoomConversation && !isPiSession && !isEggBot && !workKind
+    && currentRoomRecord
+    && currentRoomRecord.room_lifecycle === 'focus'
+    && (currentRoomRecord.lead_bot_id === conversation.bot_id || job.binding?.built_in_role?.id === groupLeadRole),
   );
   const workKindAllowedTools = {
     team_management: new Set(['find', 'read', 'send', 'web_search', 'open_session', 'create_bot', 'configure_bot', 'create_room', 'configure_room', 'save_file', 'record_memory', 'manage_field', 'manage_settings']),
@@ -271,9 +280,11 @@ export function createTurnTools(engine, job, model, { isPiSession, isRoomConvers
       : (isRoomConversation && isEggBot)
         ? engine.toolSpecs.filter(spec => eggbotAllowedTools.has(spec.name))
         : engine.toolSpecs;
-  const specs = canDetachToFocus
-    ? baseSpecs
-    : baseSpecs.filter(spec => spec.name !== 'detach_to_focus');
+  const specs = baseSpecs.filter(spec => {
+    if (spec.name === 'detach_to_focus' && !canDetachToFocus) return false;
+    if (spec.name === 'promote_focus' && !canPromoteFocus) return false;
+    return true;
+  });
   const tools = specs.map(({ name, description, inputSchema, toPlatformArgs }) => ({ name, label: name, description, parameters: inputSchema,
     execute: async (modelId, args, toolSignal) => {
       const platformArgs = toPlatformArgs ? toPlatformArgs(args) : args;

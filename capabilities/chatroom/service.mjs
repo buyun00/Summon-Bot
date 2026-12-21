@@ -529,8 +529,8 @@ export class ChatroomService {
     return publish ? this.#publishRoom(saved) : saved;
   }
 
-  promoteRoom(id, revision, actor, { publish = true } = {}) {
-    const saved = this.#lifecycle.promote(id, revision, actor);
+  promoteRoom(id, revision, actor, { publish = true, title, add_members, attached_workspaces, shelf_policy } = {}) {
+    const saved = this.#lifecycle.promote(id, revision, actor, { title, add_members, attached_workspaces, shelf_policy });
     return publish ? this.#publishRoom(saved) : saved;
   }
 

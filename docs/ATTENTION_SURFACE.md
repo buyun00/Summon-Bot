@@ -105,7 +105,7 @@ Currently, [`ChatroomService.send`](../capabilities/chatroom/service.mjs#L328), 
 - **Deterministic code layer (0-token, structural facts only)**: Computes `effectiveEnergy`, enforces the four keep-alive locks, executes ≤ 5 slot convergence and cooled-room shelving, and tracks structural promotion signals (e.g., distinct active calendar days).
 - **AI layer (pure semantic judgment)**:
   1. **When to detach (`Hub → Focus`)**: Main-room Summon judges semantically whether a topic has deepened or requires a multi-step background job—no hardcoded "after N turns" or character-count cutoffs;
-  2. **When to suggest promotion (`Focus → Project`)**: When a Focus item sustains multi-day re-engagement, mounts an external codebase, or needs long-term specialist roles, Summon mentions promotion naturally in prose or surfaces a quiet detail-drawer affordance rather than silently mutating the user's permanent room list.
+  2. **When to suggest or execute promotion (`Focus → Project`)**: When a Focus item sustains multi-day re-engagement, mounts an external codebase, or needs long-term specialist roles, Summon mentions promotion naturally rather than mutating the permanent room list unprompted; when the user explicitly asks to turn the current Focus into a formal group, the Focus room lead invokes `promote_focus` to upgrade the room **in-place** (optionally renaming, adding specialists, or attaching workspaces in one step) with zero duplicate rooms or leftover Focus entries.
 
 ---
 
@@ -214,7 +214,7 @@ Extend [activity-routes.mjs](../capabilities/gateway/activity-routes.mjs#L31-L88
 | Endpoint / Event | Purpose | Behavior |
 | --- | --- | --- |
 | `GET /api/state` (`buildState`) | Extended room snapshot | `rooms` returns surfaced rooms (`!archived_at && !shelved_at`, covering `hub`, `focus`, and `project`); adds `shelvedRooms` (`!archived_at && shelved_at`); keeps `archivedRooms` (`archived_at`). Includes `room_lifecycle`, `shelf_policy`, and `attention`. |
-| `POST /api/rooms/:id/promote` | In-place Focus promotion | Validates `room_lifecycle === "focus"`, atomically sets `"project"`, clears `shelved_at`, increments `revision`, and emits `room` while preserving all messages, warm sessions, and workspaces. |
+| `POST /api/rooms/:id/promote` & tool `promote_focus` | In-place Focus promotion | Validates `room_lifecycle === "focus"`, atomically sets `"project"`, clears `shelved_at`, optionally updates title/members/workspaces/shelf policy, increments `revision`, and emits `room` while preserving all messages, warm sessions, and workspaces without creating duplicate rooms. |
 | `POST /api/rooms/:id/shelve` | Manual Accept & Shelve | Sets `shelved_at = now` (rejected for built-in or pinned rooms) and marks any Focus lifecycle tension `resolved`; never pauses webhooks or history access. |
 | `POST /api/rooms/:id/unshelve` | Explicit resurface | Clears `shelved_at` and recharges lifecycle tension with `user_action` evidence. |
 | `PATCH /api/rooms/:id/shelf-policy` | Update shelf policy | Switches `auto` / `pinned` / `quiet_background` (blocked on built-in rooms) and syncs across all clients. |
@@ -237,7 +237,7 @@ Hook a deterministic sweep `reconcileAttentionSurface(nowMs)` into the existing 
 ### 6.4 Prompt & Role Boundaries
 
 - Update [`summonHubLeadDuty`](../capabilities/bot-management/roles.mjs#L10): keep one-shot searches, reminders, and feed actions in the Hub; call `detach_to_focus` with the exact topic message IDs as soon as a thread deepens or needs a background job, never piling multi-step jobs inline in the Hub.
-- Update [`buildSystemSections`](../bot/src/agent/system-prompt.mjs#L99-L148): for `room_lifecycle === "focus"`, keep Summon focused on completing the topic/quick job without unsolicited `team_management` staffing, proposing promotion only when the work matures into a lasting project.
+- Update [`buildSystemSections`](../bot/src/agent/system-prompt.mjs#L99-L148): for `room_lifecycle === "focus"`, keep Summon focused on completing the topic/quick job without unsolicited `team_management` staffing; when the user explicitly asks to create or upgrade a group for the current topic, call `promote_focus` to upgrade the room in-place instead of calling `create_room` to spawn a duplicate room.
 
 ---
 

@@ -26,7 +26,7 @@ test('the platform exposes the versioned tool registry in a stable order', () =>
   assert.deepEqual([...platform.readTools], ['find', 'read']);
   assert.deepEqual(toolNames, [
     'find', 'read', 'send', 'save_file', 'create_bot', 'configure_bot', 'create_room', 'configure_room',
-    'detach_to_focus', 'open_session', 'configure_session', 'update_task', 'send_input', 'stop_session', 'set_wakeup',
+    'detach_to_focus', 'promote_focus', 'open_session', 'configure_session', 'update_task', 'send_input', 'stop_session', 'set_wakeup',
     'configure_workspace', 'record_memory', 'manage_settings', 'manage_hub', 'manage_update',
     'manage_webhooks', 'manage_field', 'web_search',
   ]);
@@ -75,6 +75,7 @@ const valid = {
   configure_bot: { bot, revision: 0, avatar: { color: '#112233', image: null }, role_id: null },
   create_room: { members: [bot], opening_message: { text: 'hello', mentions: ['user'], references: [file] } },
   configure_room: { room, revision: 1, attached_workspaces: null, pin_add: [file], remove_members: [bot] },
+  promote_focus: { room, revision: 1, title: 'Formal Group', add_members: [bot], attached_workspaces: null, shelf_policy: 'auto' },
   open_session: { engine: 'pi', input: { text: 'test' }, workspace: { kind: 'workspace', id: 'w' }, space: room },
   configure_session: { target: 's', work_summary: 'active' },
   update_task: { room, steps: [{ title: 'one' }], step_updates: [{ id: 'a', status: 'skipped' }], gate: null },

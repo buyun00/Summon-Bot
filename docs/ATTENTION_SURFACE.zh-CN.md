@@ -105,7 +105,7 @@ $$
 - **程序层（0-token，纯结构化事实）**：计算 `effectiveEnergy`、校验四条保活硬锁、执行超 5 项与冷却自动热收纳、记录跨天独立复访次数等结构化升级信号。
 - **AI 层（纯语义判断）**：
   1. **何时抽离（Hub → Focus）**：由主群 Summon 结合对话语义判断是否已展开持续主题或需启动后台小活，不写“满 N 轮”或“满 N 字”死规则；
-  2. **何时建议升格（Focus → Project）**：当一个 Focus 出现跨天持续充能、挂接外部代码仓、或任务复杂度需要多专员长期协作时，由 Summon 在自然回复中顺口提示或给出克制的升格建议（绝不静默擅自把临时主题强行塞进用户的正式群聊列表）。
+  2. **何时建议或执行升格（Focus → Project）**：当一个 Focus 出现跨天持续充能、挂接外部代码仓、或任务复杂度需要多专员长期协作时，由 Summon 在自然回复中顺口提示升格（绝不静默擅自把临时主题强行塞进正式群列表）；当用户明确要求把当前轻量主题拉成群 / 升级为正式群时，由当前 Focus 主控 Summon 直接调用 `promote_focus` 将其**原地升级**（可一步顺带改名、加专员、挂工作区），不残留重复轻量条目，也不另建空群。
 
 ---
 
@@ -215,7 +215,7 @@ $$
 | 接口 / 事件 | 用途 | 核心行为 |
 | --- | --- | --- |
 | `GET /api/state`（`buildState`） | 扩展房间快照 | `rooms` 返回水面可见房间（`!archived_at && !shelved_at`，含 `hub`、`focus`、`project`），新增 `shelvedRooms`（`!archived_at && shelved_at`），保留 `archivedRooms`（`archived_at`）；同步每群 `room_lifecycle`、`shelf_policy` 与 `attention`。 |
-| `POST /api/rooms/:id/promote` | Focus 原地升格 | 校验 `room_lifecycle === "focus"`，原子置为 `"project"`、清除 `shelved_at`、刷新 `revision` 与 `room` 事件；保留全部消息、热会话与工作区。 |
+| `POST /api/rooms/:id/promote` & 工具 `promote_focus` | Focus 原地升格 | 校验 `room_lifecycle === "focus"`，原子置为 `"project"`、清除 `shelved_at`、可选同步改名/拉人/挂工作区/设收纳策略、刷新 `revision` 与 `room` 事件；保留全部消息、热会话与工作区，不另建重复群。 |
 | `POST /api/rooms/:id/shelve` | 手动收下并收纳 | 置 `shelved_at = now`（置顶群或系统群拒绝），若存在 Focus 生命周期张力则标记 `resolved`；不中断 Webhook 与历史可读性。 |
 | `POST /api/rooms/:id/unshelve` | 显式拉回水面 | 清除 `shelved_at`，对生命周期张力按 `user_action` 证据重新充能。 |
 | `PATCH /api/rooms/:id/shelf-policy` | 切换清退策略 | 支持 `auto` / `pinned` / `quiet_background`（系统内置群不可改），四端实时同步。 |
@@ -238,7 +238,7 @@ $$
 ### 6.4 提示词与角色行为边界
 
 - 更新 [`summonHubLeadDuty`](../capabilities/bot-management/roles.mjs#L10)：明确单轮快问、提醒与通知处理留在主群；当用户围绕同一主题持续展开深入讨论，或需要发起后台多步小活时，调 `detach_to_focus` 精准带上相关原消息平滑抽离，绝不在主群原位堆长工程。
-- 更新 [`buildSystemSections`](../bot/src/agent/system-prompt.mjs#L99-L148)：针对 `room_lifecycle === "focus"` 的轻量上下文，指示 Summon 聚焦推进当前单主题/小活，不主动走 `team_management` 建团仪式；若发现演变为长期项目再向用户提议升格。
+- 更新 [`buildSystemSections`](../bot/src/agent/system-prompt.mjs#L99-L148)：针对 `room_lifecycle === "focus"` 的轻量上下文，指示 Summon 聚焦推进当前单主题/小活，不主动走 `team_management` 建团仪式；当用户明确要求建群 / 升级时直接调用 `promote_focus` 原地升级当前空间而非 `create_room` 另起重复群。
 
 ---
 

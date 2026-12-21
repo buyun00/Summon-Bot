@@ -321,6 +321,86 @@ export class FastReadRuntime {
     return true;
   }
 
+  tryDirectBypass(inbox, bot, route) {
+    if (this.runtime.closed || this.runtime.draining || this.platform.draining) return null;
+    if (!bot || bot.enabled === false || bot.archivedAt) return null;
+    if (!this.needsFastRead(inbox, bot, route)) return null;
+    const event = route.event || inbox.event(route.event_id);
+    const roomId = event?.space?.id;
+    if (!roomId || this.isActive(bot.id, roomId)) return null;
+
+    const room = this.platform.store.get('rooms', roomId);
+    if (!room || room.archivedAt) return null;
+    const actor = botRef(bot.id);
+    if (!this.platform.canReadSpace(actor, { kind: 'room', id: roomId }, { actor })) return null;
+
+    const members = Array.isArray(room.members) ? room.members : [];
+    if (!members.includes(bot.id)) return null;
+    const hasOtherActiveBot = members.some(memberId => {
+      if (memberId === 'user' || memberId === bot.id) return false;
+      const memberBot = this.platform.store.get('platform-bots', memberId);
+      return Boolean(memberBot && memberBot.enabled !== false && !memberBot.archivedAt);
+    });
+    if (hasOtherActiveBot) return null;
+
+    // Keep fast_read when an unnamed group still needs its initial auto-title.
+    const isGroupLead = room.mode === 'group' && room.id !== botMaintenanceRoomId && (
+      room.lead_bot_id === bot.id || bot.built_in_role?.id === groupLeadRole
+    );
+    if (isGroupLead && room.auto_title_pending === true) return null;
+
+    // Keep fast_read when the main conversation is actively running/starting so user interjections can hint or interrupt.
+    if (this.runtime.isRoomMainBusy?.(bot.id, roomId, inbox) || this.runtime.activeRoomMainJob?.(bot.id, roomId)) {
+      return null;
+    }
+
+    const stored = this.platform.store.get('messages', route.event_id);
+    const authorKind = event.author?.kind
+      || (stored?.senderId === 'user' ? 'user' : stored?.senderId === 'system' ? 'platform' : 'bot');
+    const isKickoff = Boolean(event.room_kickoff || stored?.roomKickoff);
+    const mentions = event.mentions || stored?.mentions || [];
+    if (mentions.length > 0 && !mentions.includes(bot.id)) return null;
+    if (authorKind !== 'user' && !isKickoff) return null;
+
+    const live = inbox.store.getRecord(R.route, route.id);
+    if (!live || live.state !== 'pending' || live.run_id || live.fast_read_decision) return null;
+
+    const seq = event.sequence ?? 0;
+    const ts = now();
+    const updatedRoute = {
+      ...live,
+      fast_read_decision: 'main',
+      fast_read_track: 'normal',
+      fast_read_at: ts,
+    };
+    inbox.store.transaction(() => {
+      inbox.store.putRecord(R.route, updatedRoute);
+      const prior = inbox.store.getRecord(R.fastRead, roomId);
+      const nextSeq = Math.max(prior?.read_through_sequence ?? 0, seq);
+      const nextId = seq > (prior?.read_through_sequence ?? 0)
+        ? route.event_id
+        : (prior?.read_through_id ?? route.event_id ?? null);
+      inbox.store.putRecord(R.fastRead, {
+        ...prior,
+        id: roomId,
+        bot_id: bot.id,
+        room_id: roomId,
+        read_through_id: nextId,
+        read_through_sequence: nextSeq,
+        cache_through_message_id: prior?.cache_through_message_id ?? null,
+        updated_at: ts,
+      });
+    });
+
+    this.runtime.deepTrack?.exit?.(roomId, 'switched_to_normal', { onlyIfBotId: bot.id });
+    this.platform.room?.ackMessage?.(roomId, route.event_id, bot.id, '收到');
+    this.runtime.setLiveActivity?.(bot.id, roomId, {
+      phase: 'planned',
+      text: isKickoff ? '正在承接话题' : '正在查看你的消息',
+    });
+    return { ...updatedRoute, event };
+  }
+
   listActiveSessions(bot, roomId) {
     return this.platform.executions.activeRoomSessions(bot.id, roomId).map(session => ({
       session_id: String(session.id || '').slice(0, 8),
