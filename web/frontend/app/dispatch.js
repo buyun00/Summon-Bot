@@ -7,6 +7,7 @@ import { botActions, resourcesActions, roomActions } from './actions/room.js';
 import { taskActions } from './actions/task.js';
 import { handleAvatarAction } from './avatars.js';
 import { api, loadCurrent, openModal, refresh, render, toast } from './commands.js';
+import { speedActions } from './inference-speed.js';
 import { webhookControls } from './room-details.js';
 import { renderModelsView } from './settings.js';
 import { ui } from './state.js';
@@ -23,6 +24,7 @@ const commands = new Map(Object.entries({
   ...botActions,
   ...resourcesActions,
   ...promptActions,
+  ...speedActions,
 }));
 
 export async function act(action, element) {

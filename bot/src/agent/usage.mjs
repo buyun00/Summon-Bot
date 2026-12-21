@@ -104,6 +104,10 @@ export class UsageLedger {
         reasoning_status TEXT,
         turn_kind TEXT,
         prune_stage INTEGER,
+        requested_speed TEXT,
+        sent_speed TEXT,
+        reported_speed TEXT,
+        speed_reason TEXT,
         error TEXT,
         PRIMARY KEY (bot_id, id)
       );
@@ -116,6 +120,7 @@ export class UsageLedger {
         ['connection_id', 'TEXT'], ['http_status', 'INTEGER'], ['sent_model', 'TEXT'], ['response_model', 'TEXT'], ['usage_source', 'TEXT'],
         ['requested_effort', 'TEXT'], ['policy_effort', 'TEXT'], ['user_requested_effort', 'TEXT'],
         ['sent_effort', 'TEXT'], ['sent_effort_source', 'TEXT'], ['reasoning_status', 'TEXT'], ['turn_kind', 'TEXT'], ['prune_stage', 'INTEGER'],
+        ['requested_speed', 'TEXT'], ['sent_speed', 'TEXT'], ['reported_speed', 'TEXT'], ['speed_reason', 'TEXT'],
       ]) {
         if (!existingCols.has(col)) this.db.exec(`ALTER TABLE model_usage ADD COLUMN ${col} ${def}`);
       }
@@ -129,8 +134,8 @@ export class UsageLedger {
         historical, session_id, run_id, response_id,
         connection_id, http_status, sent_model, response_model, usage_source,
         requested_effort, policy_effort, user_requested_effort, sent_effort, sent_effort_source,
-        reasoning_status, turn_kind, prune_stage, error
-      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        reasoning_status, turn_kind, prune_stage, requested_speed, sent_speed, reported_speed, speed_reason, error
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(bot_id, id) DO UPDATE SET
         model=excluded.model,
         status=excluded.status,
@@ -167,6 +172,10 @@ export class UsageLedger {
         reasoning_status=COALESCE(excluded.reasoning_status, model_usage.reasoning_status),
         turn_kind=COALESCE(excluded.turn_kind, model_usage.turn_kind),
         prune_stage=COALESCE(excluded.prune_stage, model_usage.prune_stage),
+        requested_speed=COALESCE(excluded.requested_speed, model_usage.requested_speed),
+        sent_speed=COALESCE(excluded.sent_speed, model_usage.sent_speed),
+        reported_speed=COALESCE(excluded.reported_speed, model_usage.reported_speed),
+        speed_reason=COALESCE(excluded.speed_reason, model_usage.speed_reason),
         error=excluded.error`);
     } catch (error) { this.db.close(); throw error; }
   }
@@ -213,6 +222,10 @@ export class UsageLedger {
       cleanText(record.reasoningStatus, 64),
       cleanText(record.turnKind, 32),
       count(record.pruneStage),
+      cleanText(record.requestedSpeed, 64),
+      cleanText(record.sentSpeed, 64),
+      cleanText(record.reportedSpeed, 64),
+      cleanText(record.speedReason, 320),
       cleanText(record.error, 2000),
     );
   }
@@ -383,6 +396,10 @@ function rowToRequest(row) {
     reasoningStatus: row.reasoning_status ?? null,
     turnKind: row.turn_kind ?? null,
     pruneStage: row.prune_stage ?? null,
+    requestedSpeed: row.requested_speed ?? null,
+    sentSpeed: row.sent_speed ?? null,
+    reportedSpeed: row.reported_speed ?? null,
+    speedReason: row.speed_reason ?? null,
     error: row.error ?? null,
   };
 }
@@ -431,7 +448,8 @@ export function readUsage(db, range, { offset = 0, limit = 25, detail = true, ro
     connection_id, http_status, sent_model, response_model, usage_source,
     ${optCol('requested_effort')}, ${optCol('policy_effort')}, ${optCol('user_requested_effort')},
     ${optCol('sent_effort')}, ${optCol('sent_effort_source')}, ${optCol('reasoning_status')},
-    ${optCol('turn_kind')}, ${optCol('prune_stage')}, error
+    ${optCol('turn_kind')}, ${optCol('prune_stage')},
+    ${optCol('requested_speed')}, ${optCol('sent_speed')}, ${optCol('reported_speed')}, ${optCol('speed_reason')}, error
     FROM model_usage WHERE ${where} ORDER BY started_at DESC, bot_id, id DESC LIMIT ? OFFSET ?`)
     .all(...args, limit + 1, offset)
     .map(rowToRequest);

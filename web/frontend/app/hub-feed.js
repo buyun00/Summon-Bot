@@ -1,6 +1,7 @@
 import { avatar, groupAvatar } from './avatars.js';
 import { esc, formatTime, icon } from './dom.js';
 import { botAvatar, nameOf } from './identity.js';
+import { renderSpeedAdviceBubble } from './inference-speed.js';
 import { stripMarkdown } from './markdown.js';
 import { richText } from './message-parts.js';
 import { renderMessagePrompt } from './prompt-card.js';
@@ -139,6 +140,9 @@ export function renderHubNotificationBubble(message, roomId) {
         ${disabled ? '' : '<span class="focus-handoff-arrow" aria-hidden="true">›</span>'}
       </button>
     </div>`;
+  }
+  if (kind === 'speed_advice') {
+    return renderSpeedAdviceBubble(message, roomId);
   }
   const status = card.status || 'open';
   const isActed = status !== 'open';

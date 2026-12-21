@@ -37,4 +37,4 @@ Under the instance data root, `config/model-connections.json` (schema 3) stores 
 
 For a fast-read cache comparison, hold the time range, connection and purpose constant. Read the number of calls with usage reports alongside cache hits and input tokens with known cache counts; per-room temporary focus and specialist watches use independent versions sent via `state_diff` so routine adjustments do not rewrite the static prompt prefix. [Aggregation logic](../bot/src/agent/usage.mjs)
 
-[System architecture](ARCHITECTURE.md) · [SuperBot architecture and built-in roles](SUPERBOT.md) · [Agent connection support](AGENT_CONNECTION_SUPPORT.md)
+[Room speed controls proposal](INFERENCE_SPEED.md) · [System architecture](ARCHITECTURE.md) · [SuperBot architecture and built-in roles](SUPERBOT.md) · [Agent connection support](AGENT_CONNECTION_SUPPORT.md)

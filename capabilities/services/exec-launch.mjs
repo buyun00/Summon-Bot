@@ -261,11 +261,22 @@ async function prepareEngine(runner, session, call, data, prior, cwd) {
     appendEngineResources(basePayload, brokerSummaries);
   }
   const { originModel, originEffort, originTier, acpDefaults } = engineDefaults(data, prior, basePayload, engineId, meta, isAcp);
+  const engineSpeed = (defaultBridge && engineId === 'codex' && typeof runner.resolveEngineSpeed === 'function')
+    ? runner.resolveEngineSpeed({
+        roomId: originRoomId,
+        taskId: session.task_id || null,
+        sessionId: session.id,
+        engineId,
+        modelId: originModel,
+      })
+    : null;
   const extraDirs = collectExtraWorkspaceDirs(session, cwd);
   const initialInput = JSON.stringify({
     summonStart: {
       ...acpDefaults,
       ...basePayload,
+      ...(engineSpeed?.serviceTierForTurn ? { serviceTierForTurn: engineSpeed.serviceTierForTurn } : {}),
+      ...(engineSpeed?.requestedSpeed ? { requestedSpeed: engineSpeed.requestedSpeed } : {}),
       ...(codexDaemon?.daemonUrl ? { daemonUrl: codexDaemon.daemonUrl } : {}),
       ...(extraDirs.length ? { extra_dirs: extraDirs } : {}),
       ...(sessionWorkspaces.mountedWorkspaces.length ? { mounted_workspaces: sessionWorkspaces.mountedWorkspaces } : {}),
@@ -289,6 +300,7 @@ async function prepareEngine(runner, session, call, data, prior, cwd) {
     initialInput,
     programLabel: `engine/${engineId}`,
     resumable: true,
+    ...(engineSpeed ? { engineSpeed: { ...engineSpeed, roomId: originRoomId, taskId: session.task_id || null } } : {}),
     originExecInput: {
       engine: engineId,
       args: scriptArgs,

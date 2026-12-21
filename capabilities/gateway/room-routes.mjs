@@ -88,7 +88,8 @@ async function readRoom(ref, messages, { params, userContext }, { platform, read
   const suspendedRuns = platform.runtime.suspendedRunsForRoom(ref.id);
   const fullWorkState = platform.tasks.buildWorkState(ref.id, userContext, { activities });
   const { tasks, ...work_state } = fullWorkState;
-  const value = { ...result, activities, suspendedRuns, tasks, work_state, historyEpoch };
+  const inference_speed = platform.inferenceSpeed?.roomSpeedSummary?.(ref.id, { includePanel: true }) || null;
+  const value = { ...result, activities, suspendedRuns, tasks, work_state, inference_speed, historyEpoch };
   const resultPage = messages ? snapshot('room:' + ref.id, value, params) : value;
   if (nativeTasks && params.get('sync') !== '1') {
     const response = sync.respond('room:' + ref.id, value, params.get('sinceTask'), { taskDeltas: true });
@@ -106,6 +107,7 @@ async function deleteRoom(ref, args, { room, platform, emit }) {
   const result = room.deleteGroup(ref.id, args.revision, user);
   platform.tasks.remove(ref.id);
   platform.webhooks.removeForRoom(ref.id);
+  platform.inferenceSpeed?.removeForRoom?.(ref.id);
   platform.cognitionStore?.invalidateRoomData?.(ref.id, { reason: 'room_deleted' });
   platform.cognitionResolver?.revokeTokensForRoom?.(ref.id);
   emit('room');
@@ -141,6 +143,27 @@ export function routeRooms(request, services) {
   if ((match = path.match(/^\/api\/rooms\/([^/]+)\/shelf-policy$/)) && method === 'PATCH') {
     const id = decodeURIComponent(match[1]);
     return platform.setRoomShelfPolicy(id, args.shelf_policy, args.revision, user);
+  }
+  if ((match = path.match(/^\/api\/rooms\/([^/]+)\/speed$/)) && method === 'GET') {
+    const id = decodeURIComponent(match[1]);
+    return (async () => {
+      if (params.get('refresh') === '1') {
+        try { await platform.models?.refreshUsage?.(true); } catch {}
+      }
+      return platform.inferenceSpeed.roomSpeedSummary(id, { includePanel: true });
+    })();
+  }
+  if ((match = path.match(/^\/api\/rooms\/([^/]+)\/speed\/set$/)) && method === 'POST') {
+    const id = decodeURIComponent(match[1]);
+    return platform.inferenceSpeed.setSpeed({ ...args, room_id: id }, { actor: user });
+  }
+  if ((match = path.match(/^\/api\/rooms\/([^/]+)\/speed\/clear$/)) && method === 'POST') {
+    const id = decodeURIComponent(match[1]);
+    return platform.inferenceSpeed.clearSpeed({ ...args, room_id: id }, { actor: user });
+  }
+  if ((match = path.match(/^\/api\/rooms\/([^/]+)\/speed\/advice\/([^/]+)\/action$/)) && method === 'POST') {
+    const adviceId = decodeURIComponent(match[2]);
+    return platform.inferenceSpeed.actOnAdvice(adviceId, args, { actor: user });
   }
   if ((match = path.match(/^\/api\/rooms\/([^/]+)\/memory$/))) {
     return roomMemory(decodeURIComponent(match[1]), request, services);

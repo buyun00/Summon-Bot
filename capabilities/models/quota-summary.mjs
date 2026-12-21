@@ -72,9 +72,15 @@ function mergeTank(tanksByKey, dedupKey, candidate) {
   const rankUsage = u => !u ? 0 : u.status === 'ready' ? 3 : u.status === 'loading' ? 2 : u.checkedAt ? 1 : 0;
   const curRank = rankUsage(existing.usage);
   const nextRank = rankUsage(candidate.usage);
+  const prevResetCredits = existing.usage?.resetCredits?.status === 'known' ? existing.usage.resetCredits : null;
+  const candResetCredits = candidate.usage?.resetCredits?.status === 'known' ? candidate.usage.resetCredits : null;
   if (nextRank > curRank || (nextRank === curRank && (Date.parse(candidate.usage?.checkedAt || 0) || 0) > (Date.parse(existing.usage?.checkedAt || 0) || 0))) {
-    existing.usage = candidate.usage;
+    existing.usage = (!candResetCredits && prevResetCredits && candidate.usage)
+      ? { ...candidate.usage, resetCredits: prevResetCredits }
+      : candidate.usage;
     existing.usageId = candidate.usageId || existing.usageId;
+  } else if (candResetCredits && !prevResetCredits && existing.usage) {
+    existing.usage = { ...existing.usage, resetCredits: candResetCredits };
   }
 }
 
@@ -110,6 +116,7 @@ function tankView(t, labelCounts) {
     activeNow: t.activeNow,
     primaryPercent,
     balanceLabel,
+    resetCredits: usage?.resetCredits || null,
     checkedAt: usage?.checkedAt || null,
     error: usage?.error || null,
     uses: t.uses,

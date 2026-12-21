@@ -23,7 +23,9 @@ export class MessageIndex {
     `);
     this.messagePage = db.prepare(`
       SELECT rowid AS sequence,data FROM records
-      WHERE kind='messages' AND json_extract(data,'$.roomId')=? AND (? IS NULL OR (created_at,rowid)<(?,?))
+      WHERE kind='messages' AND json_extract(data,'$.roomId')=?
+        AND COALESCE(json_extract(data,'$.card.private_to_user'),0)!=1
+        AND (? IS NULL OR (created_at,rowid)<(?,?))
       ORDER BY created_at DESC,rowid DESC LIMIT ?
     `);
     this.userMessagePage = db.prepare(`

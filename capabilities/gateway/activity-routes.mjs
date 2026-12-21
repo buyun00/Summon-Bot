@@ -40,15 +40,16 @@ export function buildState({ platform, room, models, historyEpoch, userContext }
     return { ...view, activity };
   };
   const enrichRoom = roomItem => {
+    const inference_speed = platform.inferenceSpeed?.roomSpeedSummary?.(roomItem.id, { activeSessions }) || null;
     if (roomItem.archived_at) {
-      return { ...roomItem, activities: [], tasks: [], work_state: emptyWorkState() };
+      return { ...roomItem, activities: [], tasks: [], work_state: emptyWorkState(), inference_speed };
     }
     const activities = platform.runtime?.roomActivities?.(roomItem.id, activeSessions) || [];
     const { tasks: fullTasks, ...work_state } = platform.tasks.buildWorkState(roomItem.id, userContext, { activeSessions, liveConvIds, activities });
     const tasks = Array.isArray(fullTasks)
       ? fullTasks.filter(t => t && ['active', 'waiting'].includes(t.status)).map(slimTaskSummary)
       : [];
-    return { ...roomItem, activities, tasks, work_state };
+    return { ...roomItem, activities, tasks, work_state, inference_speed };
   };
   const allRooms = room.rooms(user.id).map(enrichRoom);
   const engines = platform.engines.list();

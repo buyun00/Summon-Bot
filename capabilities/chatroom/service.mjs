@@ -22,6 +22,7 @@ export class ChatroomService {
   #describeRoomWorkspaces;
   #describeRoomAttention;
   #recordRoomEvidence;
+  #noteRoomUserMessage;
   #setRoomHorizon;
   #reconcileAttentionSurface;
   #index;
@@ -37,6 +38,10 @@ export class ChatroomService {
     this.#describeRoomWorkspaces = room => platform?.roomWorkspaces?.(room) || { roomWorkspace: null, attachedWorkspaces: [] };
     this.#describeRoomAttention = room => platform?.attentionSurface?.projectRoomAttention?.(room) || null;
     this.#recordRoomEvidence = (roomId, evidence) => platform?.attentionSurface?.recordRoomEvidence?.(roomId, evidence);
+    this.#noteRoomUserMessage = (roomId, message) => {
+      try { platform?.inferenceSpeed?.noteRoomUserMessage?.(roomId); } catch {}
+      try { platform?.nerves?.onAcceleratedRoomUserMessage?.(roomId, message); } catch {}
+    };
     this.#setRoomHorizon = (roomId, opts) => platform?.attentionSurface?.setRoomHorizon?.(roomId, opts);
     this.#reconcileAttentionSurface = (nowMs, opts) => platform?.attentionSurface?.reconcile?.(nowMs, opts);
     this.emit = emit;
@@ -181,14 +186,18 @@ export class ChatroomService {
 
   messages(id, actor, options = {}) {
     const room = this.room(id, actor, options);
+    const actorId = identity(actor).id;
     const userName = this.currentUserName();
-    return this.roomMessages.all(room.id).map(row => rowMessage(row, userName));
+    const list = this.roomMessages.all(room.id).map(row => rowMessage(row, userName));
+    return actorId === 'user' ? list : list.filter(m => !m?.card?.private_to_user);
   }
 
   recentMessages(id, actor, limit = 25, options = {}) {
     const room = this.room(id, actor, options);
+    const actorId = identity(actor).id;
     const userName = this.currentUserName();
-    return this.#index.messagePage.all(room.id, null, null, null, limit).map(row => rowMessage(row, userName));
+    const list = this.#index.messagePage.all(room.id, null, null, null, limit).map(row => rowMessage(row, userName));
+    return actorId === 'user' ? list : list.filter(m => !m?.card?.private_to_user);
   }
 
   replyBy(roomId, senderId, eventId) {
@@ -254,6 +263,7 @@ export class ChatroomService {
       const event = this.projectMessage(row);
       if (!event) fail('消息不存在', 404);
       const actorId = identity(actor).id;
+      if (actorId !== 'user' && event.card?.private_to_user) fail('消息不存在', 404);
       const raw = JSON.parse(row.data);
       if (!this.#access.sharedWith(raw, actorId)) this.room(event.roomId, actor, options);
       return event;
@@ -634,6 +644,7 @@ export class ChatroomService {
             energy: 0.9,
           });
         } catch {}
+        try { this.#noteRoomUserMessage(id, result.message); } catch {}
       } else if (options.webhookName) {
         try {
           this.#recordRoomEvidence(id, {

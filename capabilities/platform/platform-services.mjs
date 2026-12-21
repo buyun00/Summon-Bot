@@ -17,6 +17,7 @@ import { isActiveSession } from './execution-records.mjs';
 import { RoomWork } from './room-work.mjs';
 import { TaskManager } from './tasks.mjs';
 import { WebhookManager } from './webhooks.mjs';
+import { InferenceSpeedService } from './inference-speed.mjs';
 
 // These factories are the composition boundary. Only the named dependencies go to each
 // service. Getters are for cycles, live state and bindings supplied later by attach().
@@ -64,7 +65,22 @@ export function createWorkServices(host) {
     get room() { return host.room; },
     get draining() { return host.draining; },
     get nerves() { return host.nerves; },
+    get inferenceSpeed() { return inferenceSpeed; },
     get cognitionResolver() { return cognitionResolver; },
+  });
+  const inferenceSpeed = new InferenceSpeedService({
+    store,
+    models,
+    engines: host.engines,
+    emit,
+    getRoom: () => host.room,
+    getTasks: () => tasks,
+    getExecutions: () => executions,
+    getRuntime: () => host.runtime,
+    getNerves: () => host.nerves,
+    getField: () => host.field,
+    canUseModel: (actor, id) => host.canUseModel(actor, id),
+    activeSessionRecords,
   });
   const cognitionResolver = new CognitionResolver({
     cognitionStore,
@@ -75,7 +91,7 @@ export function createWorkServices(host) {
       get attachments() { return host.attachments; },
     },
   });
-  return { executions, roomWork, tasks, cognitionStore, cognitionResolver };
+  return { executions, roomWork, tasks, cognitionStore, cognitionResolver, inferenceSpeed };
 }
 
 export function createAttentionServices(host) {
@@ -87,6 +103,7 @@ export function createAttentionServices(host) {
     get runtime() { return host.runtime; },
     get draining() { return host.draining; },
     get capabilityProfile() { return capabilityProfile; },
+    get inferenceSpeed() { return host.inferenceSpeed; },
     roomMembers: id => host.roomMembers(id),
     surfaceToSummon: input => host.surfaceToSummon(input),
     canUseModel: (actor, id) => host.canUseModel(actor, id),
@@ -168,6 +185,7 @@ export function createHostSettings(host) {
   });
   const hostSettings = new HostSettings({
     store, dataRoot, models, emit, engines, deliveries, capabilityProfile, nerves, selfUpdate, startup, knowledge,
+    inferenceSpeed: host.inferenceSpeed,
     getRuntime, getSecrets, workspaceRecords: () => host.workspaceRecords(),
     revokeSessions: affected => host.revokeSessions(affected),
   });

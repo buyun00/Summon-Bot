@@ -106,6 +106,8 @@ function acceptsDuringDrain(path) {
     '/api/platform/send_input',
   ].includes(path) ||
     /^\/api\/rooms\/[^/]+\/(?:messages|stop)$/.test(path) ||
+    /^\/api\/rooms\/[^/]+\/speed\/clear$/.test(path) ||
+    /^\/api\/rooms\/[^/]+\/speed\/advice\/[^/]+\/action$/.test(path) ||
     /^\/api\/rooms\/[^/]+\/tasks(?:\/[^/]+)?$/.test(path) ||
     /^\/api\/rooms\/[^/]+\/suspended\/dismiss$/.test(path);
 }
@@ -164,10 +166,14 @@ export async function startGateway(options = {}) {
     if (type === 'models.changed' && payload?.id) {
       runtime?.resumeRecoveredRuns?.({ kind: 'model', id: payload.id });
     }
+    if (type === 'models.usage') {
+      try { platform?.nerves?.onQuotaUsageUpdated?.(); } catch {}
+    }
     const event = type === 'push.notify' && payload ? { type, ...payload } : { type };
     if (type === 'message' && payload?.roomId) Object.assign(event, { roomId: payload.roomId, messageId: payload.id, sequence: payload.sequence });
     if (type === 'room' && payload?.id) event.roomId = payload.id;
     if (type === 'room_memory' && payload?.roomId) event.roomId = payload.roomId;
+    if (type === 'inference_speed' && payload?.roomId) event.roomId = payload.roomId;
     if (type === 'execution' && payload?.room_id) event.roomId = payload.room_id;
     if (type === 'focus_detached' && payload) Object.assign(event, payload);
     const line = `data: ${JSON.stringify(event)}\n\n`;
@@ -278,7 +284,16 @@ export async function startGateway(options = {}) {
       },
       onSessionStateChange: (sessionId, status, meta) => {
         platform.tasks?.onSessionStateChange(sessionId, status, meta);
+        if (['completed', 'failed', 'stopped', 'cancelled'].includes(status)) {
+          try {
+            const sessionRec = platform.store.get('platform-sessions', sessionId);
+            if (sessionRec) platform.inferenceSpeed?.onSessionEnded?.(sessionRec);
+          } catch {}
+        }
       },
+      resolveEngineSpeed: input => platform.inferenceSpeed?.resolveEngineSpeed?.(input) || null,
+      onSpeedInFlight: (settingId, tokenId, active) => platform.inferenceSpeed?.markInFlight?.(settingId, tokenId, active),
+      onSpeedResult: input => platform.inferenceSpeed?.recordEngineResult?.(input),
       onShellSuccess: shellCommand => platform.capabilityProfile?.observeShellCommand?.(shellCommand),
       onEngineHealth: (engineId, status) => {
         platform.engines.recordRuntimeHealth(engineId, status);

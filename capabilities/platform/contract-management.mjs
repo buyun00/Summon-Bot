@@ -31,6 +31,10 @@ const settingsActions = [
   'scan_local_history',
   'list_env_keys',
   'delete_env_key',
+  'get_inference_speed',
+  'set_inference_speed',
+  'clear_inference_speed',
+  'publish_inference_speed_advice',
 ];
 const settingsSections = ['all', 'general', 'models', 'engines', 'secrets', 'wakeups', 'workspaces', 'hub', 'updates'];
 const nullableBool = { anyOf: [flag, { type: 'null' }] };
@@ -107,6 +111,21 @@ function settingsSchema(makeObject) {
     only_changed: flag,
     sources: array(text),
     projects: array(value),
+    room_id: modelFacing ? text : roomOrId,
+    task_id: nullableText,
+    session_id: nullableText,
+    setting_id: nullableText,
+    scope: oneOf('room_chat', 'task_engine', 'room_engine'),
+    speed: oneOf('standard', 'fast', 'ultrafast'),
+    expected_revision: nullableInt,
+    clear_all: flag,
+    cost_authorized: flag,
+    headline: text,
+    message: text,
+    recommended_action: oneOf('turn_off', 'view_resets', 'keep_on'),
+    surface: oneOf('panel', 'private_card'),
+    context_signature: text,
+    tension_id: text,
   }, ['action']);
 }
 
@@ -210,7 +229,7 @@ export const managementTools = [
       remove: flag,
     }, ['topic']),
     recordMemoryPlatformArgs],
-  ['manage_settings', 'Inspect or update host settings via natural language: general profile & UI theme/zoom/font, chat model connections & local subscription import & OAuth login & usage refresh, chat/tool/search model routing (role_routing, engine_routing, search_routing) & AI auto-recommend, tool enable/disable/model discovery/self-check/capability probe, objective host capability inventory (record_capability_memory: record real local CLIs via tool_name, save verified engine capabilities via engine_id, or trigger local discovery via discover:true — use record_memory for living playbooks/experience), read-only local AI history scan (scan_local_history stage:"preview"|"deep"), and encrypted Vault env key names (never pass plaintext API keys or passwords; use send.prompt kind:"secret" for secrets).',
+  ['manage_settings', 'Inspect or update host settings via natural language: general profile & UI theme/zoom/font, chat model connections & local subscription import & OAuth login & usage refresh, chat/tool/search model routing (role_routing, engine_routing, search_routing) & AI auto-recommend, room/task inference speed controls (get_inference_speed, set_inference_speed, clear_inference_speed, publish_inference_speed_advice), tool enable/disable/model discovery/self-check/capability probe, objective host capability inventory (record_capability_memory: record real local CLIs via tool_name, save verified engine capabilities via engine_id, or trigger local discovery via discover:true — use record_memory for living playbooks/experience), read-only local AI history scan (scan_local_history stage:"preview"|"deep"), and encrypted Vault env key names (never pass plaintext API keys or passwords; use send.prompt kind:"secret" for secrets).',
     settingsSchema(mObj),
     settingsSchema(object)],
   ['manage_hub', 'Inspect or manage this host’s connection to the Summon Cloud Relay Hub (status | login | register | disconnect | rename_node | delete_node | list_devices | revoke_device).',

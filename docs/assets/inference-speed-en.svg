@@ -1,0 +1,155 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="466" viewBox="0 0 1100 466" role="img" aria-labelledby="title desc" lang="en">
+  <title id="title">Summon Bot speed controls proposal</title>
+  <desc id="desc">The desktop popover shows Fast, the last reported tier, quota windows and a banked reset. On mobile a private suggestion offers to keep or turn off Ultrafast ahead of a planned test.</desc>
+  <defs>
+    <style>
+      text { font: 15px "Inter","Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; fill: #23221f }
+      .strong { font-weight: 600 }
+      .muted { fill: #6d685f; font-size: 13px }
+      .small { font-size: 13px; font-weight: 600 }
+      .gold { fill: #844607 }
+      .light { fill: #f3f5fa }
+      .sub { fill: #a7afbf; font-size: 13px }
+      .outline { stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round }
+    </style>
+    <path id="bolt" d="M1-9 -6 1Q-7 2-5 2H-1L-2 8Q-2 10 0 8L7-1Q8-3 6-3H2L3-8Q3-11 1-9Z"/>
+    <g id="face" fill="#393938">
+      <rect x="-7" y="-3.5" width="3.6" height="7" rx="1.8"/>
+      <rect x="3.4" y="-3.5" width="3.6" height="7" rx="1.8"/>
+      <path d="M-3 7Q0 9 3 7" fill="none" stroke="#393938" stroke-width="1.6" stroke-linecap="round"/>
+    </g>
+    <g id="plus" class="outline"><path d="M-7 0H7M0-7V7"/></g>
+    <g id="send" class="outline"><path d="M0 7V-7M-6-1L0-7 6-1"/></g>
+    <clipPath id="desktop"><rect x="1" y="1" width="738" height="464" rx="23"/></clipPath>
+    <filter id="shadow" x="-25%" y="-25%" width="150%" height="165%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#33270f" flood-opacity=".11"/>
+    </filter>
+  </defs>
+
+  <g clip-path="url(#desktop)">
+    <rect width="740" height="466" fill="#f8f6f1"/>
+    <rect width="226" height="466" fill="#f1eee7"/>
+    <path d="M226 0V466" stroke="#e5e1d8"/>
+    <text x="23" y="45" style="font-size:23px;font-weight:700;letter-spacing:-1px">Summon</text>
+    <g class="outline" color="#898475"><rect x="181" y="29" width="18" height="15" rx="3"/><path d="M187 29V44"/></g>
+    <rect x="12" y="71" width="202" height="68" rx="16" fill="#fffdf8" stroke="#e6e0d4"/>
+    <g transform="translate(41 105) scale(1)"><circle r="19" fill="#eedcb2"/><use href="#face"/></g>
+    <text x="72" y="100" class="strong">Summon</text>
+    <text x="72" y="121" class="muted">Ask me anything</text>
+    <text x="23" y="177" class="muted">Rooms</text>
+    <g transform="translate(0 190)">
+    <rect x="10" width="206" height="65" rx="17" fill="#e4e0d6"/>
+    <g transform="translate(41 32) scale(1)"><circle r="19" fill="#a6c6b8"/><use href="#face"/></g>
+    <text x="72" y="27" class="strong">Product</text>
+    <use href="#bolt" transform="translate(138 21) scale(0.88)" fill="#985508"/>
+    <text x="72" y="48" class="muted">Release planning</text>
+  </g>
+    <g transform="translate(0 261)">
+
+    <g transform="translate(41 32) scale(1)"><circle r="19" fill="#b7b8df"/><use href="#face"/></g>
+    <text x="72" y="27" class="strong">Research</text>
+    <use href="#bolt" transform="translate(150 21) scale(0.88)" fill="#985508"/>
+    <text x="72" y="48" class="muted">Sources collected</text>
+  </g>
+    <g transform="translate(0 332)">
+
+    <g transform="translate(41 32) scale(1)"><circle r="19" fill="#e1ac94"/><use href="#face"/></g>
+    <text x="72" y="27" class="strong">Design</text>
+
+    <text x="72" y="48" class="muted">See you tomorrow</text>
+  </g>
+    <use href="#plus" transform="translate(34 430) scale(.85)" color="#635e56"/>
+    <text x="53" y="435" class="muted">New room</text>
+
+    <g transform="translate(34 0)">
+      <rect x="317" y="22" width="183" height="44" rx="22" fill="#fffdf8" stroke="#e0ddd5"/>
+      <g transform="translate(340 44) scale(.78)"><circle r="19" fill="#a6c6b8"/><use href="#face"/></g>
+      <text x="363" y="49" class="strong">Product</text>
+      <text x="433" y="49" class="muted">4 bots</text>
+      <rect x="509" y="29" width="84" height="30" rx="15" fill="#ffedc8" stroke="#dfb86e"/>
+      <use href="#bolt" transform="translate(524 44) scale(.85)" fill="#93500c"/>
+      <text x="537" y="49" class="small gold">Fast</text>
+      <path d="M575 42L579 46 583 42" class="outline" color="#844607"/>
+    </g>
+
+    <g opacity=".82">
+      <g transform="translate(263 145) scale(0.85)"><circle r="19" fill="#eedcb2"/><use href="#face"/></g>
+      <text x="290" y="139" class="muted">Summon</text>
+      <rect x="284" y="150" width="96" height="39" rx="17" fill="#efece4"/>
+      <text x="332" y="175" text-anchor="middle" style="font-size:14px">Fast is on.</text>
+    </g>
+    <rect x="248" y="389" width="469" height="57" rx="28.5" fill="#fffdf9" stroke="#dedad0"/>
+    <circle cx="277" cy="417.5" r="17" fill="#f2efe7"/>
+    <use href="#plus" transform="translate(277 417.5)" color="#5d584f"/>
+    <text x="308" y="423" class="muted">Message</text>
+    <path d="M643 407L651 410V417Q651 424 643 428Q635 424 635 417V410Z" class="outline" color="#8a8478"/>
+    <circle cx="688" cy="417.5" r="18" fill="#e4e0d8"/>
+    <use href="#send" transform="translate(688 417.5)" color="#817c73"/>
+
+    <g filter="url(#shadow)">
+      <rect x="390" y="78" width="326" height="297" rx="20" fill="#fffdf8" stroke="#ded8cc"/>
+    </g>
+    <text x="411" y="110" style="font-size:18px;font-weight:650">Speed</text>
+    <path d="M681 98L691 108M691 98L681 108" class="outline" color="#756f65"/>
+    <text x="411" y="135" class="muted">This room · Main chat · GPT-6.3 Astra</text>
+    <path d="M411 150H695" stroke="#e7e2d8"/>
+    <text x="411" y="176" style="font-size:14px">Last request</text>
+    <path d="M643 170L647 174 654 166" class="outline" color="#45764f"/>
+    <text x="695" y="176" text-anchor="end" class="strong">Fast</text>
+    <text x="411" y="205" style="font-size:14px">5h window</text>
+    <text x="695" y="205" text-anchor="end" class="small">62% left · resets at 17:40</text>
+    <text x="411" y="234" style="font-size:14px">Weekly</text>
+    <text x="695" y="234" text-anchor="end" class="small">48% left · resets on Friday</text>
+    <text x="411" y="263" style="font-size:14px">Banked resets</text>
+    <text x="695" y="263" text-anchor="end" class="small">1 · expires tomorrow</text>
+    <rect x="409" y="278" width="288" height="31" rx="9" fill="#fcf2dc"/>
+    <text x="553" y="299" text-anchor="middle" class="gold" style="font-size:13px">Fast may use more of your plan.</text>
+    <rect x="409" y="319" width="288" height="40" rx="13" fill="#252521"/>
+    <text x="553" y="344" class="strong light" text-anchor="middle">Turn off for this room</text>
+  </g>
+  <rect x="1" y="1" width="738" height="464" rx="23" fill="none" stroke="#ddd9cf"/>
+
+  <rect x="762" y="1" width="337" height="464" rx="33" fill="#0b0c10" stroke="#34363f"/>
+  <text x="788" y="29" class="small light">15:24</text>
+  <g fill="#cfd3de">
+    <rect x="1021" y="22" width="3" height="4" rx="1"/>
+    <rect x="1026" y="20" width="3" height="6" rx="1"/>
+    <rect x="1031" y="18" width="3" height="8" rx="1"/>
+    <rect x="1036" y="16" width="3" height="10" rx="1"/>
+    <rect x="1049" y="16" width="22" height="11" rx="3" fill="none" stroke="#cfd3de"/>
+    <rect x="1051" y="18" width="16" height="7" rx="1.5"/>
+    <path d="M1073 20V23" stroke="#cfd3de" stroke-width="2" stroke-linecap="round"/>
+  </g>
+  <circle cx="796" cy="67" r="19" fill="#1c1e26" stroke="#343743"/>
+  <path d="M800 60L793 67 800 74" class="outline" color="#f1f2f9"/>
+  <rect x="825" y="47" width="126" height="40" rx="20" fill="#1c1e26" stroke="#343743"/>
+  <g transform="translate(846 67) scale(0.67)"><circle r="19" fill="#b7b8df"/><use href="#face"/></g>
+  <text x="866" y="72" class="light strong">Research</text>
+  <rect x="958" y="52" width="126" height="30" rx="15" fill="#422a17" stroke="#805029"/>
+  <use href="#bolt" transform="translate(974 67) scale(0.83)" fill="#ffbb66"/>
+  <text x="986" y="72" class="small" style="fill:#ffd391">Ultra · Tip</text>
+  <path d="M1064 65L1068 69 1072 65" class="outline" color="#ffd391"/>
+  <text x="930" y="117" class="sub" text-anchor="middle">15:23</text>
+  <rect x="803" y="132" width="277" height="43" rx="17" fill="#213630"/>
+  <text x="1065" y="159" text-anchor="end" class="light" style="font-size:14px">Save some quota for the 16:00 test.</text>
+  <rect x="780" y="195" width="300" height="167" rx="19" fill="#1e222b" stroke="#383d4b"/>
+  <use href="#bolt" transform="translate(800 217) scale(.75)" fill="#ffc478"/>
+  <text x="815" y="222" class="small" style="fill:#fbd59b">Speed suggestion</text>
+  <text x="1063" y="222" class="sub" text-anchor="end" style="font-size:12px">Only you</text>
+  <text x="795" y="248" class="light" style="font-size:14px">
+    <tspan x="795">9% left in the 5h window until 17:40.</tspan>
+    <tspan x="795" dy="21">Turn off Ultra here to save your</tspan>
+    <tspan x="795" dy="21">last reset for the 16:00 test.</tspan>
+  </text>
+  <rect x="795" y="306" width="128" height="41" rx="12" fill="#303642"/>
+  <text x="859" y="332" class="small light" text-anchor="middle">Keep on</text>
+  <rect x="934" y="306" width="131" height="41" rx="12" fill="#f6d599"/>
+  <text x="999.5" y="332" class="small" text-anchor="middle">Turn off Ultra</text>
+  <rect x="778" y="382" width="305" height="50" rx="25" fill="#191d25" stroke="#343843"/>
+  <circle cx="804" cy="407" r="16" fill="#303542"/>
+  <use href="#plus" transform="translate(804 407)" color="#ced2de"/>
+  <text x="833" y="412" class="sub">Message</text>
+  <circle cx="1058" cy="407" r="16" fill="#333847"/>
+  <use href="#send" transform="translate(1058 407)" color="#a4aaba"/>
+  <rect x="875" y="450" width="111" height="4" rx="2" fill="#cbd0dc"/>
+</svg>

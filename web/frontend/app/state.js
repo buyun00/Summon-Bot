@@ -58,6 +58,7 @@ export const ui = {
   dismissingRooms:new Set(), promptDrafts:new Map(), promptSubmitting:new Set(), execPromptDrafts:new Map(), execPromptBusy:new Set(), execPromptMasked:new Map(),
   collapsedPromptDocks:new Set(), expandedPromptDocks:new Set(),
   nodeGeneration:0, historyEpoch:null, historyGeneration:0, retiredHistoryEpochs:new Set(), desktopUpdate:null,
+  speedPanelData:{}, speedPanelLoading:false, speedBusy:false, speedPendingSync:{},
 };
 export const activeNodeId = () => window.SummonHub?.state?.activeNodeId ?? null;
 export const composerKey = (roomId, nodeId = activeNodeId()) => JSON.stringify([nodeId, roomId]);

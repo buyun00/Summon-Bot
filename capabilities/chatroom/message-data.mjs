@@ -43,8 +43,8 @@ export function normalizeRoomNameKey(name) {
 export const refKey = ref => ref?.kind === 'workspace_file'
   ? JSON.stringify([ref.kind, ref.workspace_id, ref.path])
   : JSON.stringify([ref?.kind, ref?.id]);
-const VALID_CARD_KINDS = new Set(['relay', 'reminder', 'idea', 'mandate', 'focus_handoff']);
-const VALID_CARD_STATUSES = new Set(['open', 'acked', 'adopted', 'dismissed', 'snoozed', 'confirmed', 'paused', 'revoked']);
+const VALID_CARD_KINDS = new Set(['relay', 'reminder', 'idea', 'mandate', 'focus_handoff', 'speed_advice']);
+const VALID_CARD_STATUSES = new Set(['open', 'acked', 'adopted', 'dismissed', 'snoozed', 'confirmed', 'paused', 'revoked', 'kept_on', 'turned_off', 'withdrawn']);
 export const VALID_INITIATIVE_POLICIES = new Set(['important_only', 'ambient', 'off']);
 export const VALID_ROOM_PRESENTATIONS = new Set(['work', 'companion']);
 export const VALID_ROOM_LIFECYCLES = new Set(['hub', 'focus', 'project']);
@@ -154,6 +154,13 @@ export function normalizeCard(raw) {
         }
       : {}),
     ...(cardDeliveryMeta ? { delivery_meta: cardDeliveryMeta } : {}),
+    ...(cleanCardText(raw.speed_advice_id, 200) ? { speed_advice_id: cleanCardText(raw.speed_advice_id, 200) } : {}),
+    ...(cleanCardText(raw.speed_setting_id, 240) ? { speed_setting_id: cleanCardText(raw.speed_setting_id, 240) } : {}),
+    ...(Number.isSafeInteger(Number(raw.speed_revision)) ? { speed_revision: Number(raw.speed_revision) } : {}),
+    ...(cleanCardText(raw.speed_tier, 40) ? { speed_tier: cleanCardText(raw.speed_tier, 40) } : {}),
+    ...(cleanCardText(raw.speed_label, 80) ? { speed_label: cleanCardText(raw.speed_label, 80) } : {}),
+    ...(cleanCardText(raw.speed_action_kind, 40) ? { speed_action_kind: cleanCardText(raw.speed_action_kind, 40) } : {}),
+    ...(raw.private_to_user === true ? { private_to_user: true } : {}),
     ...(items && items.length ? { items } : {}),
   };
 }

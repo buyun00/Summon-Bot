@@ -146,10 +146,13 @@ export class ModelProvider {
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
     const deadline = new AbortController(), requestSignal = AbortSignal.any([signal, deadline.signal]);
     const { timeoutMs: _ignoredTimeoutMs, onPayload, onProviderStreamEvent, roomCache, cacheSessionId, reasoning: requestedReasoning = null,
-      usageContext, beforeFetch, nativeSearch = null, ...streamOptions } = options;
+      usageContext, beforeFetch, nativeSearch = null, inferenceSpeed = null, resolveInferenceSpeed = null, ...streamOptions } = options;
     this.controllers.add(controller);
     const started = Date.now(), secrets = new Set();
-    let record, received, ended = false, wireUsage, usageSource, stageTimer;
+    let record, received, ended = false, wireUsage, usageSource, stageTimer, speedReported = false;
+    let activeSpeed = inferenceSpeed;
+    let inFlightSettingId = null;
+    let reportSpeedOutcome = () => {};
     let transportFault, fetchErrorText = '', outputStarted = false;
     let failureTag = `${model.provider}/${model.id}${requestedReasoning !== null ? ` · effort=${requestedReasoning}` : ''}`;
     const waitFor = (phase, ms) => {
@@ -271,6 +274,15 @@ export class ModelProvider {
           if (typeof responseModel === 'string' && responseModel !== record.responseModel && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(responseModel) &&
               !model.baseUrl?.includes(responseModel) && ![...secrets].some(secret => secret && responseModel.includes(secret)) &&
               modelError(responseModel) === responseModel && this.config.redact(responseModel) === responseModel) record.responseModel = responseModel;
+          const reportedTier = event?.response?.service_tier
+            ?? event?.service_tier
+            ?? event?.usage?.speed
+            ?? event?.message?.usage?.speed
+            ?? event?.delta?.usage?.speed
+            ?? null;
+          if (typeof reportedTier === 'string' && reportedTier.trim()) {
+            record.reportedSpeed = reportedTier.trim().toLowerCase();
+          }
         };
         const maxTokens = Number.isSafeInteger(options.maxTokens) && options.maxTokens > 0
           ? Math.min(options.maxTokens, model.outputTokenLimit ?? model.maxTokens ?? options.maxTokens)
@@ -290,8 +302,44 @@ export class ModelProvider {
           reasoningStatus: unsupportedLevel ? 'downgraded_unsupported' : (requestedReasoning === 'off' ? 'explicit_off' : requestedReasoning === null ? 'provider_default' : 'pending'),
           turnKind: null,
           pruneStage: usageContext?.pruneStage ?? null,
+          requestedSpeed: activeSpeed?.requestedSpeed || null,
+          sentSpeed: null,
+          reportedSpeed: null,
+          speedReason: null,
           api: model.api, contextWindow: model.contextWindow, requestedOutputTokens: maxTokens ?? null,
           messageCount: context.messages?.length || 0, toolCount: customToolCount, maxOutputTokens: null };
+        if (activeSpeed?.settingId) {
+          inFlightSettingId = activeSpeed.settingId;
+          try { this.config.onSpeedInFlight?.(inFlightSettingId, record.id, true); } catch {}
+        }
+        reportSpeedOutcome = (rawErr = '') => {
+          if (speedReported || !activeSpeed?.settingId || !record) return;
+          speedReported = true;
+          const safeErr = rawErr ? cleanError(rawErr) : '';
+          if (record.requestedSpeed && !record.reportedSpeed && !safeErr) {
+            record.speedReason = 'unreported';
+          } else if (record.requestedSpeed && record.reportedSpeed) {
+            record.speedReason = `reported:${record.reportedSpeed}`;
+          } else if (safeErr) {
+            record.speedReason = String(safeErr).slice(0, 220);
+          }
+          try {
+            this.config.onSpeedResult?.({
+              roomId: usageContext?.roomId || null,
+              settingId: activeSpeed.settingId,
+              settingsRevision: activeSpeed.revision,
+              connectionId: record.connectionId || null,
+              protocol: model.api,
+              modelId: model.id,
+              purpose: usageContext?.purpose || 'conversation',
+              requestedSpeed: activeSpeed.requestedSpeed,
+              sentWireValue: record.sentSpeed || activeSpeed.wireValue || null,
+              reportedWireValue: record.reportedSpeed || null,
+              httpStatus: record.httpStatus || null,
+              errorText: safeErr,
+            });
+          } catch {}
+        };
         persist();
         waitFor('connection', connectionWaitMs);
         let beforeFetchDone = false;
@@ -317,6 +365,9 @@ export class ModelProvider {
           record.sentReasoningEffort = wireReasoningEffort(efforts.effort);
           record.sentReasoningEffortSource = record.sentReasoningEffort === null ? null : efforts.source;
           record.sentTopLevelReasoningEffort = wireReasoningEffort(efforts.topLevel);
+          if (typeof wire.service_tier === 'string' && wire.service_tier) record.sentSpeed = wire.service_tier;
+          else if (typeof wire.speed === 'string' && wire.speed) record.sentSpeed = wire.speed;
+          else if (wire.provider?.sort === 'throughput') record.sentSpeed = 'throughput';
           persist();
         };
         let nativeSearchActive = Boolean(nativeSearch && Array.isArray(nativeSearch.tools) && nativeSearch.tools.length);
@@ -338,6 +389,14 @@ export class ModelProvider {
         };
 
         for (let attempt = 0; attempt < 2; attempt++) {
+          if (attempt > 0 && typeof resolveInferenceSpeed === 'function') {
+            try {
+              activeSpeed = resolveInferenceSpeed() || null;
+              record.requestedSpeed = activeSpeed?.requestedSpeed || null;
+              record.sentSpeed = null;
+              record.reportedSpeed = null;
+            } catch {}
+          }
           received = undefined;
           wireUsage = undefined;
           usageSource = undefined;
@@ -357,6 +416,7 @@ export class ModelProvider {
           let retryWithoutNativeSearch = false;
 
           const stream = runtime.models.streamSimple(wireModel, context, { ...streamOptions, reasoning, ...(maxTokens !== undefined ? { maxTokens } : {}), signal: requestSignal,
+            ...(activeSpeed?.wireParam === 'service_tier' && activeSpeed.wireValue ? { serviceTier: activeSpeed.wireValue } : {}),
             // The SDK uses this for its HTTP header wait. Stream lifetime is
             // governed separately by meaningful deltas and the caller's stop.
             timeoutMs: connectionWaitMs + 1000,
@@ -431,6 +491,22 @@ export class ModelProvider {
               }
               if (nativeSearchActive) {
                 sent = mergeNativeSearchPayload(sent);
+              }
+              if (activeSpeed?.wireParam === 'service_tier' && activeSpeed.wireValue) {
+                sent = { ...sent, service_tier: activeSpeed.wireValue };
+              } else if (activeSpeed?.wireParam === 'speed' && activeSpeed.wireValue) {
+                sent = { ...sent, speed: activeSpeed.wireValue };
+              } else if (activeSpeed?.wireParam === 'openrouter_throughput') {
+                sent = { ...sent, provider: { ...(sent.provider || {}), sort: 'throughput' } };
+              } else if (sent && typeof sent === 'object') {
+                if (Object.hasOwn(sent, 'service_tier') && !activeSpeed) {
+                  const { service_tier: _dropTier, ...rest } = sent;
+                  sent = rest;
+                }
+                if (Object.hasOwn(sent, 'speed') && !activeSpeed) {
+                  const { speed: _dropSpeed, ...rest } = sent;
+                  sent = rest;
+                }
               }
               roomCacheThroughMessageId = cached?.throughMessageId;
               if (codex && !beforeFetchDone) {
@@ -646,6 +722,9 @@ export class ModelProvider {
                   : baseMsg;
                 received.errorMessage = decorateError(cleanError(rawMsg)); record.error = received.errorMessage;
                 recordFailure(received, rawMsg);
+                if (!signal.aborted) reportSpeedOutcome(rawMsg);
+              } else {
+                reportSpeedOutcome('');
               }
               persist(); ended = true;
             }
@@ -667,10 +746,16 @@ export class ModelProvider {
             usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, timestamp: Date.now() };
           failure.stopReason = cancelled ? 'aborted' : 'error'; failure.errorMessage = message;
           recordFailure(failure, String(error?.message || ''));
+          if (!cancelled) reportSpeedOutcome(String(error?.message || ''));
           persist();
           output.push({ type: 'error', reason: failure.stopReason, error: failure });
         }
-      } finally { clearTimeout(stageTimer); this.controllers.delete(controller); output.end(); }
+      } finally {
+        if (inFlightSettingId && record?.id) {
+          try { this.config.onSpeedInFlight?.(inFlightSettingId, record.id, false); } catch {}
+        }
+        clearTimeout(stageTimer); this.controllers.delete(controller); output.end();
+      }
     })();
     return output;
   }

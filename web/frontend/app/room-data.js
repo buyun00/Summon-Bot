@@ -56,7 +56,7 @@ async function readRoomMessages(id) {
   if (generation !== ui.nodeGeneration || !synced || (!roomById(id) && ui.roomId !== id)) return;
   const unchanged = Boolean(baseline && synced.snapshot === baseline.snapshot && synced.cursor === baseline.cursor);
   if (unchanged && ui.messagesRoomId === id && ui.roomId === id && ui.view === 'chat') return;
-  const { messages, activities = [], suspendedRuns = [], tasks = [], work_state = null, cursor } = synced.snapshot;
+  const { messages, activities = [], suspendedRuns = [], tasks = [], work_state = null, inference_speed = null, cursor } = synced.snapshot;
   const previous = ui.messageCache.get(id) || baseline;
   const boundary = messages.length ? previous?.messages?.findIndex(item => item.id === messages[0].id) : -1;
   const earlier = boundary > 0 ? previous.messages.slice(0, boundary) : [];
@@ -85,7 +85,17 @@ async function readRoomMessages(id) {
       ui.openRoomExecution = null;
       ui.workMenuOpen = false;
     }
-    projectRoomSnapshot(synced.snapshot);
+    if (inference_speed) {
+      if (!ui.speedPanelData) ui.speedPanelData = {};
+      const prevPanel = ui.speedPanelData[id];
+      ui.speedPanelData[id] = {
+        ...(prevPanel?.quotas ? { quotas: prevPanel.quotas } : {}),
+        ...(prevPanel?.chat_capabilities !== undefined ? { chat_capabilities: prevPanel.chat_capabilities } : {}),
+        ...inference_speed,
+      };
+      if (!inference_speed.active && ui.speedPendingSync?.[id]) delete ui.speedPendingSync[id];
+    }
+    projectRoomSnapshot(synced.snapshot, { includeSpeed: true });
   }
   reconcileOptimisticRoomWork(id, cached.messages, ui.roomActivities, ui.roomSuspendedRuns);
   render();
@@ -308,21 +318,22 @@ export function applyRoomWorkState(roomId, workState) {
   }
 }
 
-export function projectRoomSnapshot({ room, activities, tasks, work_state }) {
+export function projectRoomSnapshot({ room, activities, tasks, work_state, inference_speed }, { includeSpeed = false } = {}) {
   if (!room) return;
   const id = room.id;
   const nextTasks = Array.isArray(work_state?.tasks) ? work_state.tasks : tasks;
+  const speedPatch = includeSpeed && inference_speed ? { inference_speed } : {};
   const activeIndex = state.rooms.findIndex(item => item.id === id);
   if (room && activeIndex >= 0 && room.revision >= state.rooms[activeIndex].revision) {
-    state.rooms[activeIndex] = { ...state.rooms[activeIndex], ...room, activities, tasks: nextTasks, ...(work_state ? { work_state } : {}) };
+    state.rooms[activeIndex] = { ...state.rooms[activeIndex], ...room, activities, tasks: nextTasks, ...(work_state ? { work_state } : {}), ...speedPatch };
   }
   const shelvedIndex = (state.shelvedRooms || []).findIndex(item => item.id === id);
   if (room && shelvedIndex >= 0 && room.revision >= state.shelvedRooms[shelvedIndex].revision) {
-    state.shelvedRooms[shelvedIndex] = { ...state.shelvedRooms[shelvedIndex], ...room, activities, tasks: nextTasks, ...(work_state ? { work_state } : {}) };
+    state.shelvedRooms[shelvedIndex] = { ...state.shelvedRooms[shelvedIndex], ...room, activities, tasks: nextTasks, ...(work_state ? { work_state } : {}), ...speedPatch };
   }
   const archivedIndex = (state.archivedRooms || []).findIndex(item => item.id === id);
   if (room && archivedIndex >= 0 && room.revision >= state.archivedRooms[archivedIndex].revision) {
-    state.archivedRooms[archivedIndex] = { ...state.archivedRooms[archivedIndex], ...room, activities, tasks: nextTasks, ...(work_state ? { work_state } : {}) };
+    state.archivedRooms[archivedIndex] = { ...state.archivedRooms[archivedIndex], ...room, activities, tasks: nextTasks, ...(work_state ? { work_state } : {}), ...speedPatch };
   }
 }
 

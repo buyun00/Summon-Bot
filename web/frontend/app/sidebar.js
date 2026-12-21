@@ -5,6 +5,7 @@ import {
 } from './conversation-list.js';
 import { $, esc, icon } from './dom.js';
 import { ownerIdentity } from './identity.js';
+import { renderCollapsedSpeedCount, renderSidebarSpeedBolt } from './inference-speed.js';
 import { parseSingleElement, reconcileKeyedChildren } from './reconcile.js';
 import { DEFAULT_FOLDER_ID, homeOrg, isFolderCollapsed } from './session.js';
 import { state, ui } from './state.js';
@@ -153,8 +154,10 @@ function hubSection(hubEntry, focusEntries = []) {
   const hasFocus = focusEntries.length > 0;
   const anyFocusRunning = focusEntries.some(e => e.running);
   const expanded = ui.focusDropdownOpen !== false;
+  const collapsedFocusSpeed = !expanded ? renderCollapsedSpeedCount(focusEntries, true) : '';
+  const hubBolt = renderSidebarSpeedBolt(hubEntry.room);
   const toggleBtn = hasFocus
-    ? `<button type="button" class="hub-focus-toggle ${anyFocusRunning ? 'is-live' : ''}" data-action="toggle-focus-dropdown" aria-expanded="${expanded}" title="${expanded ? '收起轻量关注主题' : '展开轻量关注主题'}">${anyFocusRunning ? '<i class="hub-focus-toggle-dot" aria-hidden="true"></i>' : ''}<span>${focusEntries.length}</span><i class="hub-focus-chevron" aria-hidden="true">${expanded ? '▾' : '▸'}</i></button>`
+    ? `<button type="button" class="hub-focus-toggle ${anyFocusRunning ? 'is-live' : ''}" data-action="toggle-focus-dropdown" aria-expanded="${expanded}" title="${expanded ? '收起轻量关注主题' : '展开轻量关注主题'}">${anyFocusRunning ? '<i class="hub-focus-toggle-dot" aria-hidden="true"></i>' : ''}<span>${focusEntries.length}</span>${collapsedFocusSpeed}<i class="hub-focus-chevron" aria-hidden="true">${expanded ? '▾' : '▸'}</i></button>`
     : '';
   const dropdownHtml = hasFocus && expanded
     ? `<div class="hub-focus-dropdown" role="list" aria-label="当前关注主题">${focusEntries.map(renderFocusDropdownRow).join('')}</div>`
@@ -163,7 +166,7 @@ function hubSection(hubEntry, focusEntries = []) {
         <div class="summon-hub-card-wrap ${hubEntry.selected ? 'selected' : ''} ${hasFocus ? 'has-focus-toggle' : ''}">
           <button class="contact-row summon-hub-row ${hubEntry.selected ? 'selected' : ''} ${hubEntry.running ? 'is-working' : ''} ${pp ? 'has-pending-action' : ''}" data-action="select-room" data-id="${esc(hubEntry.id)}" data-node-id="${esc(hubEntry.nodeId || '')}" data-home-key="${esc(hubEntry.key)}" ${hubEntry.selected ? 'aria-current="page"' : ''} title="${esc(hubEntry.title)}">
             <span class="contact-avatar-wrap summon-hub-avatar-wrap">${groupAvatar(hubEntry.room, 48, `sidebar:hub:${hubEntry.nodeId || ''}:${hubEntry.id}`)}${hubEntry.running ? '<i class="presence-dot running" aria-hidden="true"></i>' : ''}</span>
-            <span class="contact-copy summon-hub-copy"><span class="contact-heading"><strong>${esc(hubEntry.title)}</strong>${pendingTag}${hasFocus ? '' : renderContactTime(hubEntry.room)}</span><span class="contact-preview ${hubEntry.running ? 'is-working' : ''}">${esc(speech.text)}</span></span>
+            <span class="contact-copy summon-hub-copy"><span class="contact-heading"><strong>${esc(hubEntry.title)}</strong>${hubBolt}${pendingTag}${hasFocus ? '' : renderContactTime(hubEntry.room)}</span><span class="contact-preview ${hubEntry.running ? 'is-working' : ''}">${esc(speech.text)}</span></span>
             ${unreadRoomBadge(hubEntry.room)}
           </button>
           ${toggleBtn}
@@ -179,9 +182,10 @@ function archiveRow(assistantEntries) {
     + (assistantEntries.length > 3 ? ` 等 ${assistantEntries.length} 个` : '');
   const hasSelected = assistantEntries.some(e => e.selected);
   const hasRunning = assistantEntries.some(e => !e.archived && e.running);
+  const speedBadge = renderCollapsedSpeedCount(assistantEntries);
   const archHtml = `<button type="button" class="contact-row archive-assistant-row ${hasSelected ? 'selected' : ''}" data-action="open-archive-assistant" title="群助手（${assistantEntries.length} 个已收纳会话）">
             <span class="contact-avatar-wrap"><span class="archive-assistant-avatar" aria-hidden="true">${icon('archive', 20)}</span>${hasRunning ? '<i class="presence-dot running" aria-hidden="true"></i>' : ''}</span>
-            <span class="contact-copy"><span class="contact-heading"><strong>群助手</strong><span class="archive-assistant-count">${assistantEntries.length}</span></span><span class="contact-preview">${esc(previewNames)}</span></span>
+            <span class="contact-copy"><span class="contact-heading"><strong>群助手</strong><span class="archive-assistant-count">${assistantEntries.length}</span>${speedBadge}</span><span class="contact-preview">${esc(previewNames)}</span></span>
           </button>`;
   return { key: 'row:__archive_assistant__', sig: archHtml, renderHtml: () => archHtml };
 }
@@ -232,19 +236,22 @@ function buildFolderSections(entries, claimListActions) {
     const collapsed = isFolderCollapsed(DEFAULT_FOLDER_ID);
     const rows = makeRowItems(defaultEntries);
     if (assistantEntries.length) rows.push(archiveRow(assistantEntries));
-    const headerHtml = `<div class="folder-header-row"><button type="button" class="folder-header ${collapsed ? 'collapsed' : ''}" data-action="toggle-folder" data-id="${DEFAULT_FOLDER_ID}"><span class="folder-header-label"><span>群聊</span>${icon('chevronDown', 13)}</span><span class="folder-count">${defaultEntries.length + assistantEntries.length}</span></button>${claimListActions()}</div>`;
+    const speedCount = collapsed ? renderCollapsedSpeedCount([...defaultEntries, ...assistantEntries]) : '';
+    const headerHtml = `<div class="folder-header-row"><button type="button" class="folder-header ${collapsed ? 'collapsed' : ''}" data-action="toggle-folder" data-id="${DEFAULT_FOLDER_ID}"><span class="folder-header-label"><span>群聊</span>${icon('chevronDown', 13)}</span><span class="folder-count">${defaultEntries.length + assistantEntries.length}</span>${speedCount}</button>${claimListActions()}</div>`;
     sections.push(folderSection('sec:default', `sidebar-section folder-section ${collapsed ? 'is-collapsed' : ''}`, headerHtml, rows, '<p class="sidebar-empty">点右侧 + 开始建一个新群</p>'));
   }
   for (const folder of homeOrg.folders) {
     const folderKeys = new Set(folder.keys || []);
     const folderEntries = unpinnedEntries.filter(entry => folderKeys.has(entry.key));
     const collapsed = isFolderCollapsed(folder.id);
-    const headerHtml = `<div class="folder-header-row"><button type="button" class="folder-header ${collapsed ? 'collapsed' : ''}" data-action="toggle-folder" data-id="${esc(folder.id)}" data-folder-id="${esc(folder.id)}"><span class="folder-header-label"><span>${esc(folder.name)}</span>${icon('chevronDown', 13)}</span><span class="folder-count">${folderEntries.length}</span></button>${claimListActions()}</div>`;
+    const speedCount = collapsed ? renderCollapsedSpeedCount(folderEntries) : '';
+    const headerHtml = `<div class="folder-header-row"><button type="button" class="folder-header ${collapsed ? 'collapsed' : ''}" data-action="toggle-folder" data-id="${esc(folder.id)}" data-folder-id="${esc(folder.id)}"><span class="folder-header-label"><span>${esc(folder.name)}</span>${icon('chevronDown', 13)}</span><span class="folder-count">${folderEntries.length}</span>${speedCount}</button>${claimListActions()}</div>`;
     sections.push(folderSection(`sec:folder:${folder.id}`, `sidebar-section folder-section ${collapsed ? 'is-collapsed' : ''}`, headerHtml, makeRowItems(folderEntries), '<p class="sidebar-empty">右键任意群聊可移入此分组</p>'));
   }
   if (systemEntries.length) {
     const collapsed = isFolderCollapsed('__system__');
-    const headerHtml = `<div class="folder-header-row"><button type="button" class="folder-header ${collapsed ? 'collapsed' : ''}" data-action="toggle-folder" data-id="__system__"><span class="folder-header-label"><span>系统</span>${icon('chevronDown', 13)}</span><span class="folder-count">${systemEntries.length}</span></button>${claimListActions()}</div>`;
+    const speedCount = collapsed ? renderCollapsedSpeedCount(systemEntries) : '';
+    const headerHtml = `<div class="folder-header-row"><button type="button" class="folder-header ${collapsed ? 'collapsed' : ''}" data-action="toggle-folder" data-id="__system__"><span class="folder-header-label"><span>系统</span>${icon('chevronDown', 13)}</span><span class="folder-count">${systemEntries.length}</span>${speedCount}</button>${claimListActions()}</div>`;
     sections.push(folderSection('sec:system', `sidebar-section folder-section system-folder-section ${collapsed ? 'is-collapsed' : ''}`, headerHtml, makeRowItems(systemEntries), ''));
   }
   return sections;

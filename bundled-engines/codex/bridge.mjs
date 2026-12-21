@@ -137,6 +137,11 @@ async function runBridge(startPayload) {
   const filesByItem = new Map();
   let nextId = 0, threadId = null, turnId = null, finalText = null, lastMessage = null;
   let ending = false, stopping = false, pendingRedirect = null, threadModel = null, threadEffort = null;
+  let threadServiceTier = null, reportedServiceTier = null;
+  const serviceTierForTurn = typeof startPayload.serviceTierForTurn === 'string' && startPayload.serviceTierForTurn.trim()
+    ? startPayload.serviceTierForTurn.trim()
+    : null;
+  let activeServiceTierForTurn = serviceTierForTurn;
   let lastActivityAt = Date.now();
   let silentHintSent = false;
   let silentTimer = null;
@@ -186,6 +191,9 @@ async function runBridge(startPayload) {
       status,
       ...(threadModel ? { reported_model: threadModel } : {}),
       ...(threadEffort ? { reported_effort: threadEffort } : {}),
+      ...(activeServiceTierForTurn ? { sent_service_tier: activeServiceTierForTurn } : {}),
+      ...(reportedServiceTier ? { reported_service_tier: reportedServiceTier } : {}),
+      ...(threadServiceTier ? { inherited_service_tier: threadServiceTier } : {}),
       ...(error ? { error } : {}),
     });
     try { stdinRl.close(); } catch {}
@@ -249,9 +257,13 @@ async function runBridge(startPayload) {
       const p = msg.params;
       if (p?.threadId !== threadId) return;
       markActivity();
+      const turnReportedTier = p?.turn?.serviceTier || p?.turn?.service_tier || p?.serviceTier || p?.service_tier || null;
+      if (typeof turnReportedTier === 'string' && turnReportedTier.trim()) {
+        reportedServiceTier = turnReportedTier.trim().toLowerCase();
+      }
       if (msg.method === 'turn/started' && p.turn?.id && !turnId) {
         turnId = p.turn.id;
-        emit('turn', { sessionId: threadId, turnId });
+        emit('turn', { sessionId: threadId, turnId, ...(reportedServiceTier ? { reported_service_tier: reportedServiceTier } : {}) });
       }
       if (msg.method === 'serverRequest/resolved') {
         const key = String(p.requestId);
@@ -288,6 +300,9 @@ async function runBridge(startPayload) {
           finalText = null;
           lastMessage = null;
           markActivity();
+          const redirectTier = nextRedirect.serviceTierForTurn || activeServiceTierForTurn;
+          activeServiceTierForTurn = redirectTier;
+          reportedServiceTier = null;
           emit('progress', { text: '已中断跑偏轮次，正在沿同一会话原地纠偏…' });
           void rpc('turn/start', {
             threadId,
@@ -295,11 +310,14 @@ async function runBridge(startPayload) {
             ...(nextRedirect.id ? { clientUserMessageId: nextRedirect.id } : {}),
             ...(threadModel ? { model: threadModel } : {}),
             ...(threadEffort ? { effort: threadEffort } : {}),
+            ...(redirectTier ? { serviceTierForTurn: redirectTier } : {}),
             ...(workspaceWritePolicy ? { sandboxPolicy: workspaceWritePolicy } : {}),
           }, 60_000).then(receipt => {
+            const rcTier = receipt?.turn?.serviceTier || receipt?.turn?.service_tier || receipt?.serviceTier || null;
+            if (typeof rcTier === 'string' && rcTier.trim()) reportedServiceTier = rcTier.trim().toLowerCase();
             if (receipt?.turn?.id && !turnId) {
               turnId = receipt.turn.id;
-              emit('turn', { sessionId: threadId, turnId });
+              emit('turn', { sessionId: threadId, turnId, ...(reportedServiceTier ? { reported_service_tier: reportedServiceTier } : {}) });
             }
           }).catch(err => finish('failed', err.message));
           return;
@@ -368,7 +386,10 @@ async function runBridge(startPayload) {
       return;
     }
     if (msg.interrupt === true) {
-      pendingRedirect = { id: msg.id, text: msg.text, resources: msg.materialized_resources || [] };
+      const nextTier = typeof msg.serviceTierForTurn === 'string' && msg.serviceTierForTurn.trim()
+        ? msg.serviceTierForTurn.trim()
+        : null;
+      pendingRedirect = { id: msg.id, text: msg.text, resources: msg.materialized_resources || [], serviceTierForTurn: nextTier };
       markActivity();
       emit('progress', { text: '收到硬改道指令，正在中断当前跑偏轮次…' });
       try {
@@ -414,11 +435,14 @@ async function runBridge(startPayload) {
     threadId = response.thread?.id;
     threadModel = response.model || response.thread?.model || null;
     threadEffort = response.reasoningEffort || response.thread?.reasoningEffort || null;
+    threadServiceTier = response.serviceTier || response.thread?.serviceTier || null;
     if (!threadId) throw new Error('Codex did not return a thread ID');
     emit('session', {
       sessionId: threadId,
       ...(threadModel ? { reported_model: threadModel } : {}),
       ...(threadEffort ? { reported_effort: threadEffort } : {}),
+      ...(serviceTierForTurn ? { sent_service_tier: serviceTierForTurn } : {}),
+      ...(threadServiceTier ? { inherited_service_tier: threadServiceTier } : {}),
       sandbox: effectiveSandbox,
     });
     if (stopping) return finish('stopped');
@@ -430,11 +454,14 @@ async function runBridge(startPayload) {
       ...(callId ? { clientUserMessageId: callId } : {}),
       ...(threadModel ? { model: threadModel } : {}),
       ...(threadEffort ? { effort: threadEffort } : {}),
+      ...(serviceTierForTurn ? { serviceTierForTurn } : {}),
       ...(workspaceWritePolicy ? { sandboxPolicy: workspaceWritePolicy } : {}),
     }, 60_000);
+    const rcTier = receipt?.turn?.serviceTier || receipt?.turn?.service_tier || receipt?.serviceTier || null;
+    if (typeof rcTier === 'string' && rcTier.trim()) reportedServiceTier = rcTier.trim().toLowerCase();
     if (receipt?.turn?.id && !turnId) {
       turnId = receipt.turn.id;
-      emit('turn', { sessionId: threadId, turnId });
+      emit('turn', { sessionId: threadId, turnId, ...(reportedServiceTier ? { reported_service_tier: reportedServiceTier } : {}) });
     }
     if (stopping) await interrupt();
   } catch (err) {

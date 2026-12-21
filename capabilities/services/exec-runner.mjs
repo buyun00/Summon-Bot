@@ -28,7 +28,7 @@ const SESSION_RESOURCE_STALE_MS = 24 * 3600_000;
  * Two modes only: Bot `scripts/*.mjs` (via Summon's built-in Node) or native `shell`.
  */
 export class ExecRunner {
-  constructor({ store, dataRoot, releaseRoot = programRoot, workspace, onEvent, onWorkEvent, onProgressChange, onEngineHealth, onObserverSignal, onSessionStateChange, onShellSuccess, ensureKnowledgeIndex, getNativeSearchConfig = null, getCognitionQueryUrl = null, getGatewayBaseUrl = null, redact, secrets = null, secretBroker = null }) {
+  constructor({ store, dataRoot, releaseRoot = programRoot, workspace, onEvent, onWorkEvent, onProgressChange, onEngineHealth, onObserverSignal, onSessionStateChange, onShellSuccess, ensureKnowledgeIndex, getNativeSearchConfig = null, getCognitionQueryUrl = null, getGatewayBaseUrl = null, resolveEngineSpeed = null, onSpeedInFlight = null, onSpeedResult = null, redact, secrets = null, secretBroker = null }) {
     Object.assign(this, {
       store,
       dataRoot: resolve(dataRoot),
@@ -45,6 +45,9 @@ export class ExecRunner {
       getNativeSearchConfig,
       getCognitionQueryUrl,
       getGatewayBaseUrl,
+      resolveEngineSpeed,
+      onSpeedInFlight,
+      onSpeedResult,
       secrets,
       secretBroker,
       redact: typeof redact === 'function' ? redact : (v => v),
@@ -207,6 +210,10 @@ export class ExecRunner {
       ...(op.quota_exhausted ? { code: 'quota_exhausted', ...(op.retry_after_ms ? { retry_after_ms: op.retry_after_ms } : {}) } : {}),
       ...(op.reported_model ? { reported_model: op.reported_model } : {}),
       ...(op.reported_effort ? { reported_effort: op.reported_effort } : {}),
+      ...(op.requested_speed ? { requested_speed: op.requested_speed } : {}),
+      ...(op.sent_service_tier ? { sent_service_tier: op.sent_service_tier } : {}),
+      ...(op.reported_service_tier ? { reported_service_tier: op.reported_service_tier } : {}),
+      ...(op.inherited_service_tier ? { inherited_service_tier: op.inherited_service_tier } : {}),
       input_revision: op.input_revision,
       safe_to_disconnect: !isLive,
       can_steer: isLive && live.launch.keepInput !== false && live.launch.canSteer !== false && Boolean(live.child?.stdin?.writable),

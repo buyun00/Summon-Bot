@@ -96,11 +96,21 @@ function requestInput(runner, live, ev, opId, cleanRun) {
 function recordOutcome(runner, live, ev, opId, cleanRun, child) {
   const reportedModel = typeof ev.reported_model === 'string' && ev.reported_model.trim() ? ev.reported_model.trim() : null;
   const reportedEffort = typeof ev.reported_effort === 'string' && ev.reported_effort.trim() ? ev.reported_effort.trim() : null;
-  if (reportedModel || reportedEffort) {
+  const sentServiceTier = typeof ev.sent_service_tier === 'string' && ev.sent_service_tier.trim() ? ev.sent_service_tier.trim() : null;
+  const reportedServiceTier = typeof ev.reported_service_tier === 'string' && ev.reported_service_tier.trim() ? ev.reported_service_tier.trim() : null;
+  const inheritedServiceTier = typeof ev.inherited_service_tier === 'string' && ev.inherited_service_tier.trim() ? ev.inherited_service_tier.trim() : null;
+  if (reportedModel) live.reportedModel = reportedModel;
+  if (sentServiceTier) live.sentServiceTier = sentServiceTier;
+  if (reportedServiceTier) live.reportedServiceTier = reportedServiceTier;
+  if (inheritedServiceTier) live.inheritedServiceTier = inheritedServiceTier;
+  if (reportedModel || reportedEffort || sentServiceTier || reportedServiceTier || inheritedServiceTier) {
     runner.store.save(operationRecords, {
       id: opId,
       ...(reportedModel ? { reported_model: reportedModel } : {}),
       ...(reportedEffort ? { reported_effort: reportedEffort } : {}),
+      ...(sentServiceTier ? { sent_service_tier: sentServiceTier } : {}),
+      ...(reportedServiceTier ? { reported_service_tier: reportedServiceTier } : {}),
+      ...(inheritedServiceTier ? { inherited_service_tier: inheritedServiceTier } : {}),
     });
   }
   live.nativeOutcome = { status: ev.status, error: ev.error ? String(cleanRun(String(ev.error))) : null };
@@ -126,14 +136,24 @@ function eventHandler(runner, session, live, { opId, launch, writeLog, cleanRun,
       const cleanSid = String(cleanRun(ev.sessionId)).slice(0, 512);
       const reportedModel = typeof ev.reported_model === 'string' && ev.reported_model.trim() ? ev.reported_model.trim() : null;
       const reportedEffort = typeof ev.reported_effort === 'string' && ev.reported_effort.trim() ? ev.reported_effort.trim() : null;
+      const sentServiceTier = typeof ev.sent_service_tier === 'string' && ev.sent_service_tier.trim() ? ev.sent_service_tier.trim() : null;
+      const inheritedServiceTier = typeof ev.inherited_service_tier === 'string' && ev.inherited_service_tier.trim() ? ev.inherited_service_tier.trim() : null;
+      if (reportedModel) live.reportedModel = reportedModel;
+      if (sentServiceTier) live.sentServiceTier = sentServiceTier;
+      if (inheritedServiceTier) live.inheritedServiceTier = inheritedServiceTier;
       runner.store.save(operationRecords, {
         id: opId,
         native_session_id: cleanSid,
         ...(reportedModel ? { reported_model: reportedModel } : {}),
         ...(reportedEffort ? { reported_effort: reportedEffort } : {}),
+        ...(sentServiceTier ? { sent_service_tier: sentServiceTier } : {}),
+        ...(inheritedServiceTier ? { inherited_service_tier: inheritedServiceTier } : {}),
       });
       runner.syncSessionNative(session.id, { session_id: cleanSid });
     } else if (ev.type === 'turn' && ev.turnId) {
+      if (typeof ev.reported_service_tier === 'string' && ev.reported_service_tier.trim()) {
+        live.reportedServiceTier = ev.reported_service_tier.trim();
+      }
       live.firstCodexTurn?.resolve(true);
     } else if (ev.type === 'input_ack' && typeof ev.id === 'string' && ev.id) {
       const pendingAck = live.inputAcks?.get(ev.id);

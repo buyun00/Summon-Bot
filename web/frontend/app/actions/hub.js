@@ -2,6 +2,7 @@ import { api, loadCurrent, render, scheduleRefresh, toast } from '../commands.js
 import { $ } from '../dom.js';
 import { buildHubIdeaVirtual, buildHubQuestionVirtual } from '../hub-feed.js';
 import { nameOf } from '../identity.js';
+import { syncRoomSpeedSummary } from '../inference-speed.js';
 import { openMessageContextMenu } from '../menus.js';
 import { selectRoom } from '../navigation.js';
 import { scheduleHubItemExit } from '../prompts.js';
@@ -37,12 +38,19 @@ export const hubActions = {
     if (!msgId || !cardAction) return;
     element.disabled = true;
     try {
-      await api(`/api/messages/${encodeURIComponent(msgId)}/card-action`, 'POST', { action: cardAction });
+      const res = await api(`/api/messages/${encodeURIComponent(msgId)}/card-action`, 'POST', { action: cardAction });
       if (cardAction === 'ack') toast('已标记知道了');
       else if (cardAction === 'snooze_reminder') toast('已顺延 1 小时后再提醒');
       else if (cardAction === 'less_like_this') toast('已记住：以后减少这类通知上浮');
+      else if (cardAction === 'speed_keep_on') toast('已保持开启');
+      else if (cardAction === 'speed_turn_off') toast(res?.notice || (res?.in_flight ? '后续加速已关闭，进行中的请求仍可能按原档计费。' : '已关闭加速'));
+      else if (cardAction === 'speed_dismiss') toast('已收起建议');
+      if (res?.room_speed && (ui.roomId || res.room_speed.room_id)) {
+        syncRoomSpeedSummary(res.room_speed.room_id || ui.roomId, res.room_speed);
+      }
       await loadCurrent();
       if (ui.detailOpen && isSummonHubRoom(ui.roomId)) void loadSummonDetail({ silent: true });
+      if (cardAction.startsWith('speed_')) scheduleRefresh(150);
       render();
     } catch (error) {
       toast(error.message || '操作失败', true);

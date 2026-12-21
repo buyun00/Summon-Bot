@@ -10,7 +10,9 @@ export class BotEngine {
     Object.assign(this, { model, platform, toolSpecs, emit, clean });
     this.provider = new ModelProvider({ ...model, redact: clean, recordUsage: record => usage?.save(record),
       reportUsageError,
-      onVisionUnsupported: info => this.platform?.models?.handleRuntimeVisionFailure?.(info) });
+      onVisionUnsupported: info => this.platform?.models?.handleRuntimeVisionFailure?.(info),
+      onSpeedInFlight: (settingId, tokenId, active) => this.platform?.inferenceSpeed?.markInFlight?.(settingId, tokenId, active),
+      onSpeedResult: info => this.platform?.inferenceSpeed?.recordChatResult?.(info) });
     this.piSessionWatch = new Map();
   }
 

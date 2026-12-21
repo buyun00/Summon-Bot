@@ -9,7 +9,7 @@ import { detectAvailableTools, quickPreview, readProjectDeep } from './local-his
 export class HostSettings {
   constructor({
     store, dataRoot, models, emit, engines, deliveries, capabilityProfile, nerves, selfUpdate,
-    startup, knowledge = null, getRuntime, getSecrets, workspaceRecords, revokeSessions,
+    startup, knowledge = null, inferenceSpeed = null, getRuntime, getSecrets, workspaceRecords, revokeSessions,
   }) {
     this.store = store;
     this.dataRoot = dataRoot;
@@ -22,6 +22,7 @@ export class HostSettings {
     this.selfUpdate = selfUpdate;
     this.startup = startup;
     this.knowledge = knowledge;
+    this.inferenceSpeed = inferenceSpeed;
     this.getSecrets = getSecrets;
     this.workspaceRecords = workspaceRecords;
     this.modelActions = {
@@ -348,9 +349,52 @@ export class HostSettings {
 
   async manageSettings(args, context) {
     const action = args.action;
-    const readOnlyActions = new Set(['get', 'list_env_keys', 'discover_model_choices', 'discover_engine_models', 'check_model_oauth', 'refresh_usage', 'probe_capabilities', 'scan_local_history']);
+    const readOnlyActions = new Set(['get', 'list_env_keys', 'discover_model_choices', 'discover_engine_models', 'check_model_oauth', 'refresh_usage', 'probe_capabilities', 'scan_local_history', 'get_inference_speed']);
     if (context.session && !readOnlyActions.has(action)) {
       reject('configuration_forbidden', 'Work Sessions cannot modify host settings; handle settings changes from the main Room conversation', 403);
+    }
+
+    if (['get_inference_speed', 'set_inference_speed', 'clear_inference_speed', 'publish_inference_speed_advice'].includes(action)) {
+      if (!this.inferenceSpeed) reject('speed_unavailable', '加速模式服务暂不可用', 503);
+      const rawRoomArg = args.room_id;
+      const roomId = typeof rawRoomArg === 'string' && rawRoomArg.trim()
+        ? rawRoomArg.trim()
+        : (rawRoomArg?.kind === 'room' && rawRoomArg.id ? rawRoomArg.id : (context?.conversation?.space?.kind === 'room' ? context.conversation.space.id : null));
+      if (context?.actor?.kind === 'bot' && roomId) {
+        const room = this.store.get('rooms', roomId);
+        if (!room || !Array.isArray(room.members) || !room.members.includes(context.actor.id)) {
+          reject('forbidden', '只能查看或管理自己所在群聊的加速设置', 403);
+        }
+      }
+      if (action === 'get_inference_speed') {
+        if (args.fresh === true) {
+          try { await this.models?.refreshUsage?.(true); } catch {}
+        }
+        const caps = await this.inferenceSpeed.capabilitiesForRoom(roomId, {
+          botId: context?.actor?.kind === 'bot' ? context.actor.id : null,
+          engineId: args.engine_id || null,
+          modelId: args.model || null,
+        });
+        return {
+          action,
+          ...caps,
+          room_speed: roomId ? this.inferenceSpeed.roomSpeedSummary(roomId, { includePanel: true }) : null,
+        };
+      }
+      if (action === 'set_inference_speed') {
+        const res = await this.inferenceSpeed.setSpeed({ ...args, ...(roomId ? { room_id: roomId } : {}) }, context);
+        return { action, ...res };
+      }
+      if (action === 'clear_inference_speed') {
+        return {
+          action,
+          ...this.inferenceSpeed.clearSpeed({ ...args, ...(roomId ? { room_id: roomId } : {}) }, context),
+        };
+      }
+      return {
+        action,
+        ...this.inferenceSpeed.publishAdvice({ ...args, ...(roomId ? { room_id: roomId } : {}) }, context),
+      };
     }
 
     if (action === 'scan_local_history') return this.scanHistory(args, action);

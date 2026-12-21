@@ -18,10 +18,11 @@ export function closeFloatingMenus() {
       layout._refs._headerSig = null;
       layout._refs._wsSig = null;
       layout._refs._attachMenuSig = null;
+      layout._refs._speedPopoverSig = null;
     }
   }
-  for (const menu of document.querySelectorAll('.context-menu,.floating-context-menu')) menu.remove();
-  for (const button of document.querySelectorAll('[data-action="owner-click"],[data-action="toggle-apps"],[data-action="toggle-chat-menu"],[data-action="toggle-draft-workspace"],[data-action="toggle-attach-menu"],[data-action="hub-filter-toggle"]')) button.setAttribute('aria-expanded', 'false');
+  for (const menu of document.querySelectorAll('.context-menu,.floating-context-menu,.speed-popover,.speed-sheet-backdrop')) menu.remove();
+  for (const button of document.querySelectorAll('[data-action="owner-click"],[data-action="toggle-apps"],[data-action="toggle-chat-menu"],[data-action="toggle-draft-workspace"],[data-action="toggle-attach-menu"],[data-action="hub-filter-toggle"],[data-action="toggle-speed-popover"]')) button.setAttribute('aria-expanded', 'false');
 }
 function openFloatingContextMenu(x, y, html, extraClass = '') {
   closeFloatingMenus();

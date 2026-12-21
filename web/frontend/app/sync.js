@@ -4,6 +4,7 @@ import { protocolMessage, readList, showConnection } from './client.js';
 import { api, loadCurrent, refreshOpenSettingsBody, render, scheduleRender, toast } from './commands.js';
 import { defaultGroupRoom } from './conversation-list.js';
 import { $ } from './dom.js';
+import { loadRoomSpeedPanel } from './inference-speed.js';
 import { getComposerText } from './input-size.js';
 import { selectRoom } from './navigation.js';
 import {
@@ -251,6 +252,22 @@ function applyStateSnapshot(synced, activeID, generation) {
     archivedRooms:[...(synced.snapshot.archivedRooms || [])],
     openIdeas:[...(synced.snapshot.openIdeas || [])],
   });
+  if (ui.speedPanelData) {
+    for (const r of [...state.rooms, ...state.shelvedRooms, ...state.archivedRooms]) {
+      if (!r?.id || !r.inference_speed) continue;
+      if (!r.inference_speed.active && ui.speedPendingSync?.[r.id]) {
+        delete ui.speedPendingSync[r.id];
+      }
+      const prevPanel = ui.speedPanelData[r.id];
+      if (prevPanel) {
+        ui.speedPanelData[r.id] = {
+          ...(prevPanel.quotas ? { quotas: prevPanel.quotas } : {}),
+          ...(prevPanel.chat_capabilities !== undefined ? { chat_capabilities: prevPanel.chat_capabilities } : {}),
+          ...r.inference_speed,
+        };
+      }
+    }
+  }
   syncLocalPinsWithServer(state.rooms, state.shelvedRooms);
   const latestRoom = ui.messageCache.get(activeID);
   if (activeID === ui.roomId && latestRoom) projectRoomSnapshot(latestRoom.snapshot);
@@ -414,9 +431,14 @@ async function handshake() {
       if ((event?.type === 'room_memory' || change?.type === 'room_memory') && ui.detailOpen && !ui.profileBotId && ui.roomId && (!change?.roomId || change.roomId === ui.roomId)) {
         void loadRoomMemory(ui.roomId, { silent: true });
       }
+      const speedMenuOpen = ui.menu === 'speed' || ui.menu === 'composer-speed';
+      if (((event?.type === 'inference_speed' || change?.type === 'inference_speed') && ui.roomId && (!change?.roomId || change.roomId === ui.roomId))
+          || ((event?.type === 'models.usage' || change?.type === 'models.usage') && speedMenuOpen && ui.roomId)) {
+        if (speedMenuOpen) void loadRoomSpeedPanel(ui.roomId, { silent: true });
+      }
     };
     stream.onmessage = onStream;
-    for (const type of ['change', 'state', 'message', 'room', 'room_memory', 'focus_detached', 'delivery', 'execution', 'onboarding', 'workspace', 'engine', 'user_profile', 'host_profile', 'host_experience', 'ui_preferences', 'field', 'proactive_settings']) stream.addEventListener(type, onStream);
+    for (const type of ['change', 'state', 'message', 'room', 'room_memory', 'inference_speed', 'models.usage', 'focus_detached', 'delivery', 'execution', 'onboarding', 'workspace', 'engine', 'user_profile', 'host_profile', 'host_experience', 'ui_preferences', 'field', 'proactive_settings']) stream.addEventListener(type, onStream);
     stream.onerror = () => { ui.streamConnected = false; scheduleRefresh(); };
   }
   return true;

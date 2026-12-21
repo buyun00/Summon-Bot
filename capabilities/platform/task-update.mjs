@@ -398,6 +398,7 @@ function completeTask(manager, saved, existing) {
   try { manager.closeAlertOpenQuestions?.(saved, 'task_completed'); } catch {}
   try { platform.room?.closeTaskPrompts?.(roomId, taskId, { reason: '任务已完成' }); } catch {}
   try { clearMemberTemporaryFocus(platform.store, { roomId, matterKey: taskId }); } catch {}
+  try { platform.inferenceSpeed?.onTaskEnded?.(roomId, taskId, 'completed'); } catch {}
   if (existing?.status !== 'completed') {
     try { platform.nerves?.noteTaskDelivered?.(saved); } catch {}
   }

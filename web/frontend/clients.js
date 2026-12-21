@@ -5,7 +5,7 @@ import { persistClientSession } from './app/session.js';
   'use strict';
   const platformNames = { windows: 'Windows', macos: 'macOS', android: 'Android' };
   const DRAG_SELECTOR = '.floating-header, .chat-header-actions, .sidebar-toolbar, .detail-panel-toolbar, .usage-header, .models-header, .page-nav-bar, .ob-window-bar, [data-tauri-drag-region]';
-  const NO_DRAG_SELECTOR = 'button, a, input, textarea, select, summary, [contenteditable], .context-menu, .quota-popover, summon-wordmark, .chat-title-pill, .ob-window-controls, .summon-window-controls, [data-no-drag]';
+  const NO_DRAG_SELECTOR = 'button, a, input, textarea, select, summary, [contenteditable], .context-menu, .quota-popover, .speed-header-anchor, .speed-popover, summon-wordmark, .chat-title-pill, .ob-window-controls, .summon-window-controls, [data-no-drag]';
   let catalog = null, desktop = null, desktopUpdate = null, failure = '', requestId = 0;
   let customDragBound = false, customControlsMounted = false;
   function updateMaximizeButton(maximized) {

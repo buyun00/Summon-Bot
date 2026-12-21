@@ -41,6 +41,9 @@ const icons = {
   upload: '<path d="M12 19V7m-5 5 5-5 5 5M5 5h14"/>',
   shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/>',
   lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 1 1 8 0v4"/>',
+  bolt: '<path d="M13 3 6 13q-1 1 1 1h4l-1 6q0 2 2 0l7-9q1-2-1-2h-4l1-5q0-3-2-1Z"/>',
+  sendFast: '<path class="send-fast-glyph" d="M12.2 3.2 17.8 9.2h-4l-1.4 3.2H16l-6 8.2 1.5-6.2H8l2.4-5.2H6.6l5.6-6Z"/>',
+  warnOutline: '<circle cx="12" cy="12" r="9"/><path d="M12 8v5m0 3.2v.01"/>',
 };
 export const icon = (name, size = 18) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true">${icons[name] || icons.chat}</svg>`;
 export function toast(message, error = false) {

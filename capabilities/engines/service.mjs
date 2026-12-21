@@ -80,11 +80,29 @@ async function probeCodexAppServerModels({ command, cwd = process.cwd(), env = p
         const inputModalities = Array.isArray(item.inputModalities) && item.inputModalities.length
           ? [...new Set(item.inputModalities.map(m => String(m || '').trim().toLowerCase()).filter(Boolean))]
           : ['text'];
+        const serviceTiers = Array.isArray(item.serviceTiers)
+          ? item.serviceTiers
+              .filter(t => t && typeof t.id === 'string' && t.id.trim())
+              .map(t => ({
+                id: t.id.trim().toLowerCase(),
+                name: String(t.name || t.id).trim(),
+                description: String(t.description || '').trim(),
+              }))
+          : [];
+        const additionalSpeedTiers = Array.isArray(item.additionalSpeedTiers)
+          ? item.additionalSpeedTiers.map(s => String(s || '').trim().toLowerCase()).filter(Boolean)
+          : [];
+        const defaultServiceTier = typeof item.defaultServiceTier === 'string' && item.defaultServiceTier.trim()
+          ? item.defaultServiceTier.trim().toLowerCase()
+          : null;
         list.push({
           id: modelId,
           name: String(item.displayName || modelId).trim() || modelId,
           ...(efforts.length ? { efforts } : {}),
           inputModalities,
+          ...(serviceTiers.length ? { serviceTiers } : {}),
+          ...(additionalSpeedTiers.length ? { additionalSpeedTiers } : {}),
+          ...(defaultServiceTier ? { defaultServiceTier } : {}),
           ...(item.isDefault ? { isDefault: true } : {}),
         });
       }

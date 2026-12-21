@@ -26,11 +26,16 @@ function monitorTimeout(live, child, destroyPipes) {
 
 function markRunning(runner, session, live, { child, launch, engineId, opId }) {
   runner.running.set(session.id, live);
+  if (launch.engineSpeed?.settingId) {
+    try { runner.onSpeedInFlight?.(launch.engineSpeed.settingId, opId, true); } catch {}
+  }
   runner.store.save(executionRecords, {
     id: session.id,
     status: 'running',
     can_steer: launch.keepInput !== false && launch.canSteer !== false && Boolean(child.stdin?.writable),
     steer_mode: launch.steerMode || 'none',
+    requested_speed: launch.engineSpeed?.requestedSpeed || null,
+    speed_label: launch.engineSpeed?.label || null,
     updated_at: new Date().toISOString(),
   });
   runner.onSessionStateChange?.(session.id, 'running', { engine_id: engineId });
@@ -127,6 +132,28 @@ function saveTerminalReceipt(runner, live, opId, exitCode, exitSignal, outcome) 
 function notifyFinished(runner, session, live, { launch, opId, exitCode }, outcome) {
   const { restarted, status, error, result } = outcome;
   const finishedEngineId = launch.originExecInput?.engine;
+  if (launch.engineSpeed?.settingId) {
+    try { runner.onSpeedInFlight?.(launch.engineSpeed.settingId, opId, false); } catch {}
+  }
+  if (finishedEngineId === 'codex' && !restarted && typeof runner.onSpeedResult === 'function') {
+    try {
+      const originRoomId = launch.engineSpeed?.roomId || session.origin_room?.id || (session.space?.kind === 'room' ? session.space.id : null);
+      runner.onSpeedResult({
+        roomId: originRoomId,
+        taskId: launch.engineSpeed?.taskId || session.task_id || null,
+        sessionId: session.id,
+        engineId: 'codex',
+        settingId: launch.engineSpeed?.settingId || null,
+        settingsRevision: launch.engineSpeed?.revision ?? null,
+        modelId: live.reportedModel || launch.engineSpeed?.modelId || launch.originExecInput?.model || null,
+        requestedSpeed: launch.engineSpeed?.requestedSpeed || null,
+        sentWireValue: live.sentServiceTier || launch.engineSpeed?.serviceTierForTurn || null,
+        reportedWireValue: live.reportedServiceTier || null,
+        inheritedWireValue: live.inheritedServiceTier || launch.engineSpeed?.inheritedRaw || null,
+        errorText: status === 'failed' ? (error || '') : '',
+      });
+    } catch {}
+  }
   if (finishedEngineId && !restarted && (status === 'completed' || status === 'failed')) {
     runner.onEngineHealth?.(finishedEngineId, { ok: status === 'completed', error });
   }
@@ -207,6 +234,9 @@ export function spawnRun(runner, session, call, input, launch, { prior, opId, in
     steer_mode: launch.steerMode || 'none',
     origin_exec_input: launch.originExecInput ?? prior?.origin_exec_input ?? null,
     native_session_id: prior?.native_session_id ?? null,
+    ...(launch.engineSpeed?.requestedSpeed ? { requested_speed: launch.engineSpeed.requestedSpeed } : {}),
+    ...(launch.engineSpeed?.serviceTierForTurn ? { sent_service_tier: launch.engineSpeed.serviceTierForTurn } : {}),
+    ...(launch.engineSpeed?.settingId ? { speed_setting_id: launch.engineSpeed.settingId, speed_revision: launch.engineSpeed.revision } : {}),
     status: 'running',
     pending: [],
     input_revision: inputRevision,

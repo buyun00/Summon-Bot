@@ -160,10 +160,36 @@ export function buildRoomStateSummary(platform, roomId, { actor = null, maxMatte
 
   const stopEpoch = platform.deliveries?.roomStopEpoch?.(roomId) ?? 0;
   const horizon = platform.attentionSurface?.getRoomHorizon?.(roomId) || null;
+  const rawSpeed = platform.inferenceSpeed?.roomSpeedSummary?.(roomId) || null;
+  const inferenceSpeed = rawSpeed && (rawSpeed.active || rawSpeed.has_advice)
+    ? {
+        active: rawSpeed.active,
+        badge_label: rawSpeed.badge_label,
+        downgraded: rawSpeed.downgraded,
+        paused: rawSpeed.paused,
+        items: rawSpeed.items.map(it => ({
+          id: it.id,
+          scope_kind: it.scope_kind,
+          task_id: it.task_id,
+          engine_id: it.engine_id,
+          model_id: it.model_id,
+          speed: it.speed,
+          label: it.label,
+          source: it.source,
+          revision: it.revision,
+          eligibility: it.eligibility,
+          ...(it.last_result?.status ? { last_status: it.last_result.status } : {}),
+        })),
+        ...(rawSpeed.advice?.length ? {
+          open_advice: rawSpeed.advice.map(a => ({ id: a.id, headline: a.headline, recommended_action: a.recommended_action })),
+        } : {}),
+      }
+    : null;
   const stateVersion = JSON.stringify([
     room.revision ?? 0,
     stopEpoch,
     horizon?.resurface_at || '',
+    inferenceSpeed ? inferenceSpeed.items.map(it => `${it.id}:r${it.revision}:${it.speed}:${it.eligibility}:${it.last_status || ''}`) : '',
     members.map(m => `${m.id}:${(m.focus_versions || []).join(',')}`),
     matters.map(m => `${m.goal_id}:g${m.goal_revision}:r${m.revision}:${m.status}:${m.active_sessions.map(s => `${s.session_id}:${s.status}:${s.delivered_goal_revision ?? ''}`).join(',')}:${m.recent_deliverables.map(d => `${d.result_id}:v${d.revision}:${d.adopted_state}`).join(',')}`),
     orphanSessions.slice(-4).map(s => `${s.session_id}:${s.status}:${s.delivered_goal_revision ?? ''}`),
@@ -193,5 +219,6 @@ export function buildRoomStateSummary(platform, roomId, { actor = null, maxMatte
     ...(openQuestions.length ? { open_questions: openQuestions } : {}),
     ...(openPrompts.length ? { open_prompts: openPrompts } : {}),
     ...(blockedDispatches.length ? { blocked_dispatches: blockedDispatches } : {}),
+    ...(inferenceSpeed ? { inference_speed: inferenceSpeed } : {}),
   };
 }

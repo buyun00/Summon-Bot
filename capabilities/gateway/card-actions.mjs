@@ -80,6 +80,15 @@ export async function runCardAction(context, messageId, args) {
     }
     return { ok: true, message: updated };
   }
+  if (card.kind === 'speed_advice' && card.speed_advice_id && ['speed_keep_on', 'speed_turn_off', 'speed_dismiss'].includes(cleanAction)) {
+    const actionMap = { speed_keep_on: 'keep_on', speed_turn_off: 'turn_off', speed_dismiss: 'dismiss' };
+    const res = platform.inferenceSpeed.actOnAdvice(card.speed_advice_id, {
+      action: actionMap[cleanAction],
+      expected_revision: args.expected_revision ?? card.speed_revision ?? null,
+      reason: args.reason || '',
+    }, { actor: user });
+    return { ...res, message: room.getMessage(messageId) };
+  }
   if (card.kind === 'mandate' && card.mandate_id && ['confirm_mandate', 'pause_mandate', 'revoke_mandate'].includes(cleanAction)) {
     return updateMandate(context, messageId, card, cleanAction, args.version, nowIso);
   }

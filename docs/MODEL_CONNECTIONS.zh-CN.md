@@ -37,4 +37,4 @@
 
 比较快读的缓存表现时，选同一时段、连接和用途，再看有用量回执的调用数、已知缓存口径的输入量和缓存命中量。只有供应商给出相应计数的请求才进入命中率分母；临时关注点通过独立版本随 `state_diff` 增量更新，避免日常调整重写静态前缀。[汇总口径](../bot/src/agent/usage.mjs)
 
-[系统总体架构](ARCHITECTURE.zh-CN.md) · [SuperBot 体系与内置角色](SUPERBOT.zh-CN.md) · [其他 Agent 的接入调研](AGENT_CONNECTION_SUPPORT.zh-CN.md)
+[群聊加速模式设计提案](INFERENCE_SPEED.zh-CN.md) · [系统总体架构](ARCHITECTURE.zh-CN.md) · [SuperBot 体系与内置角色](SUPERBOT.zh-CN.md) · [其他 Agent 的接入调研](AGENT_CONNECTION_SUPPORT.zh-CN.md)

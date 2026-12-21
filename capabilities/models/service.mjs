@@ -686,6 +686,7 @@ export class ModelConnections {
     pending.promise = accountUsage(id, pending.controller.signal, {
       path: this.path, credentials: this.credentials, dataRoot: this.dataRoot,
       engines: this.engines, engineTiers: engineId => this.engineTiers(engineId),
+      getCodexDaemon: () => this.platform?.exec?.codexDaemon || null,
     }).then(value => ({
       ...value, status: value.unsupported ? 'unsupported' : 'ready', checkedAt: value.checkedAt || new Date().toISOString(),
     }), error => ({ ...previous, status: 'error', error: modelError(error), attemptedAt: new Date().toISOString(), stale: Boolean(previous?.checkedAt) }))

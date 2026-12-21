@@ -4,6 +4,7 @@ import { $, esc, formatDay, icon } from './dom.js';
 import { renderRoomPendingPrompts } from './execution-prompts.js';
 import { HUB_FILTER_LABELS, collectHubLiveItems, isLegacySupersededHubCard } from './hub-feed.js';
 import { botActivity, botAvatar, currentAccent, face, nameOf, serverUserProfile } from './identity.js';
+import { renderRoomSpeedHeaderControl, roomSpeedState } from './inference-speed.js';
 import { resizeComposer, updateComposerButton } from './input-size.js';
 import { renderReference } from './message-parts.js';
 import { renderChatMessage } from './messages.js';
@@ -44,8 +45,9 @@ function buildMessageStructuralSig(message, { grouped, isGroup, showReplyQuote, 
   const ackPart = acks.length ? acks.map(a => `${a.botId}:${a.label}`).join(',') : '';
   const handoffPart = attachedHandoffs.length ? attachedHandoffs.map(h => `${h.id}:${h.details?.length || 0}`).join(',') : '';
   const delivPart = message._delivery ? JSON.stringify(message._delivery) : '';
+  const cardPart = message.card ? JSON.stringify(message.card) : '';
   const replyPart = showReplyQuote ? `${message.replyTo}:${parent?.senderId || ''}:${(parent?.content || '').slice(0, 80)}` : '';
-  return `${message.id}|${message.clientId || ''}|${sender}|${senderLabel}|${senderAvatar}|${message.createdAt || ''}|${message.updatedAt || ''}|${grouped ? 1 : 0}|${isGroup ? 1 : 0}|${replyPart}|${(message.mentions || []).join(',')}|${message.content || ''}|${message.details || ''}|${attPart}|${refPart}|${ackPart}|${handoffPart}|${delivPart}|${promptPart}`;
+  return `${message.id}|${message.clientId || ''}|${sender}|${senderLabel}|${senderAvatar}|${message.createdAt || ''}|${message.updatedAt || ''}|${grouped ? 1 : 0}|${isGroup ? 1 : 0}|${replyPart}|${(message.mentions || []).join(',')}|${message.content || ''}|${message.details || ''}|${attPart}|${refPart}|${ackPart}|${handoffPart}|${delivPart}|${cardPart}|${promptPart}`;
 }
 
 export function mountOrPatchChat(main, activeChatKey) {
@@ -106,6 +108,7 @@ function chatComposerHtml(room, archived) {
           <div class="composer-banners"></div>
           <div class="composer-shell-wrap">
             <div class="composer-mention-popover-host"></div>
+            <div class="composer-speed-popover-host menu-anchor"></div>
             <div class="composer-glow-fx" aria-hidden="true"><div class="composer-glow-halo"></div><div class="composer-glow-ring"></div></div>
             <div class="composer-shell" data-composer-shell aria-live="polite">
               <div class="composer-top-slot"></div>
@@ -116,7 +119,7 @@ function chatComposerHtml(room, archived) {
                 </div>
                 <div id="message-input" class="composer-editor" contenteditable="true" role="textbox" aria-multiline="true" aria-label="消息内容" spellcheck="true" data-placeholder=""></div>
                 <div class="composer-tools"></div>
-                <button type="submit" class="composer-send" aria-label="发送消息">${icon('send', 22)}</button>
+                <button type="submit" class="composer-send" aria-label="发送消息"><span class="send-speed-halo" aria-hidden="true"></span><span class="send-speed-ring" aria-hidden="true"></span><span class="send-speed-core" aria-hidden="true"></span><span class="composer-send-icon" aria-hidden="true">${icon('send', 22)}</span></button>
               </form>
             </div>
           </div>
@@ -144,6 +147,7 @@ function mountChatLayout(main, { room, viewKey, archived, isReady, isCompanion, 
     banners: $('.composer-banners', layout),
     shellWrap: $('.composer-shell-wrap', layout),
     shell: $('.composer-shell', layout),
+    speedPopoverHost: $('.composer-speed-popover-host', layout),
     composerTop: $('.composer-top-slot', layout),
     plusBtn: $('.composer-plus', layout),
     attachMenuHost: $('.composer-attach-menu-host', layout),
@@ -188,7 +192,13 @@ function patchChatHeader(refs, { room, title, archived, members, bot, liveWork, 
   const headerAvatarState = bot
     ? `${bot.id}:${botAvatarSig(bot)}:${workingBotIds.has(bot.id) ? 1 : 0}`
     : `${(room.members || []).slice(0, 4).map(id => `${id}:${botById(id) ? botAvatarSig(id) : ''}:${workingBotIds.has(id) ? 1 : 0}`).join('|')}`;
-  const headerSig = `${room.id}|${title}|${archived}|${room.room_lifecycle || ''}|${members.length}|${liveWork ? `${liveWork.headerText}|${liveWork.startedAt}|${liveWork.hasWaitingInput}|${liveWork.isQuiet}` : ''}|${isHub ? `${activeHubFilter}|${ui.menu === 'hub-filter'}` : ''}|${!!ui.detailOpen}|${bot ? botActivity(bot).text : ''}|${headerAvatarState}`;
+  const speedSnap = roomSpeedState(room);
+  const speedOpen = ui.menu === 'speed' && ui.roomId === room.id;
+  const speedPending = ui.speedPendingSync?.[room.id] || null;
+  const speedSig = speedSnap || speedPending
+    ? `${speedSnap?.active ? 1 : 0}|${speedSnap?.badge_label || ''}|${speedSnap?.downgraded ? 1 : 0}|${speedSnap?.paused ? 1 : 0}|${speedSnap?.has_advice ? 1 : 0}|${speedOpen ? 1 : 0}|${speedOpen && ui.speedPanelLoading ? 1 : 0}|${speedOpen && ui.speedBusy ? 1 : 0}|${speedPending?.failedAt || ''}|${speedOpen ? JSON.stringify({ items: speedSnap?.items, quotas: speedSnap?.quotas, advice: speedSnap?.advice, chat_capabilities: speedSnap?.chat_capabilities }) : ''}`
+    : '';
+  const headerSig = `${room.id}|${title}|${archived}|${room.room_lifecycle || ''}|${members.length}|${liveWork ? `${liveWork.headerText}|${liveWork.startedAt}|${liveWork.hasWaitingInput}|${liveWork.isQuiet}` : ''}|${isHub ? `${activeHubFilter}|${ui.menu === 'hub-filter'}` : ''}|${!!ui.detailOpen}|${bot ? botActivity(bot).text : ''}|${headerAvatarState}|${speedSig}`;
   if (refs._headerSig !== headerSig) {
     const hadFilterMenu = Boolean($('.hub-filter-menu', refs.header));
     refs._headerSig = headerSig;
@@ -213,10 +223,14 @@ function patchChatHeader(refs, { room, title, archived, members, bot, liveWork, 
           </button>${hubFilterMenu}
         </div>`
       : '';
+    const speedControlHtml = archived ? '' : renderRoomSpeedHeaderControl(room);
     refs.header.innerHTML = `<div class="header-left"><button class="mobile-back icon-button" data-action="room-back" aria-label="返回会话">${icon('chevronBack',23)}</button>
         <button type="button" class="sidebar-toggle-btn" data-action="toggle-sidebar" title="收起 / 展开侧栏" aria-label="收起 / 展开侧栏">${icon('panel',18)}</button></div>
-      <button type="button" class="chat-title-pill ${liveWork ? 'is-working' : ''}" data-action="toggle-details" aria-expanded="${!!ui.detailOpen}" title="${isHub ? '查看待触发提醒、常驻伙伴与偏好' : '展开右侧会话详情侧栏'}">${bot ? avatar(bot.id,30,`slot:title:${room.id}`,workingBotIds.has(bot.id) ? 'work' : 'idle') : groupAvatar(room,30,`slot:title-group:${room.id}`)}
-        <span class="chat-title-copy"><strong>${esc(title)}</strong>${subtitleHtml}</span></button>
+      <div class="chat-header-center">
+        <button type="button" class="chat-title-pill ${liveWork ? 'is-working' : ''}" data-action="toggle-details" aria-expanded="${!!ui.detailOpen}" title="${isHub ? '查看待触发提醒、常驻伙伴与偏好' : '展开右侧会话详情侧栏'}">${bot ? avatar(bot.id,30,`slot:title:${room.id}`,workingBotIds.has(bot.id) ? 'work' : 'idle') : groupAvatar(room,30,`slot:title-group:${room.id}`)}
+          <span class="chat-title-copy"><strong>${esc(title)}</strong>${subtitleHtml}</span></button>
+        ${speedControlHtml}
+      </div>
       <div class="chat-header-actions">${archived
           ? `<button type="button" class="secondary-button small-button" data-action="restore-room" data-id="${esc(room.id)}">移出停用</button>`
           : hubHeaderActions}</div>`;

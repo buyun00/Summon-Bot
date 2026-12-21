@@ -322,6 +322,8 @@ export function baseView(executions, target, record, context, observation) {
     ...(record.owner_conversation_id ? { owner_conversation_id: record.owner_conversation_id } : {}),
     ...(record.work_summary ? { work_summary: record.work_summary } : {}),
     ...(record.waiting_reason ? { waiting_reason: record.waiting_reason } : {}),
+    ...(record.requested_speed ? { requested_speed: record.requested_speed } : {}),
+    ...(record.speed_label ? { speed_label: record.speed_label } : {}),
     ...(Array.isArray(record.recent_progress) && record.recent_progress.length ? { recent_progress: record.recent_progress } : {}),
     ...(record.created_at || record.createdAt ? { created_at: record.created_at || record.createdAt } : {}),
     ...(record.updated_at || record.updatedAt ? { updated_at: record.updated_at || record.updatedAt } : {}),

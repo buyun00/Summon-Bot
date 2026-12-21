@@ -3,6 +3,7 @@ import { renderTopbar } from './commands.js';
 import { contactTime, esc, formatTime } from './dom.js';
 import { collectHubLiveItems, isLegacySupersededHubCard } from './hub-feed.js';
 import { messagePreview, nameOf } from './identity.js';
+import { renderSidebarSpeedBolt } from './inference-speed.js';
 import { stripMarkdown } from './markdown.js';
 import { scheduleVisibilitySnapshot } from './presence.js';
 import {
@@ -129,9 +130,10 @@ export function buildHomeEntries(sourceRooms = state.rooms) {
 export function renderHomePinnedTile(entry) {
   const avatarHtml = groupAvatar(entry.room, 60, `pinned:group:${entry.nodeId || ''}:${entry.id}`);
   const badge = entry.room ? unreadRoomBadge(entry.room) : '';
+  const speedBolt = renderSidebarSpeedBolt(entry.room);
   return `<button type="button" class="pinned-tile ${entry.selected ? 'selected' : ''}" data-action="select-room" data-id="${esc(entry.id)}" data-node-id="${esc(entry.nodeId || '')}" data-home-key="${esc(entry.key)}" title="${esc(entry.title)}${entry.nodeName ? ' · ' + esc(entry.nodeName) : ''}">
     <span class="pinned-tile-avatar">${avatarHtml}${badge}</span>
-    <span class="pinned-tile-title">${esc(entry.title)}</span>
+    <span class="pinned-tile-title-row"><span class="pinned-tile-title">${esc(entry.title)}</span>${speedBolt}</span>
   </button>`;
 }
 export function renderHomeEntryRow(entry, { showArchivedBadge = false, showShelfBadge = false } = {}) {
@@ -153,9 +155,10 @@ export function renderHomeEntryRow(entry, { showArchivedBadge = false, showShelf
               ? '<span class="contact-archive-tag">静默</span>'
               : '')
       : '';
+  const speedBolt = renderSidebarSpeedBolt(entry.room);
   return `<button class="contact-row ${entry.selected ? 'selected' : ''} ${entry.archived ? 'is-archived' : ''} ${entry.shelved ? 'is-shelved' : ''} ${pp ? 'has-pending-action' : ''}" data-action="select-room" data-id="${esc(entry.id)}" data-node-id="${esc(entry.nodeId || '')}" data-home-key="${esc(entry.key)}" ${entry.selected ? 'aria-current="page"' : ''} title="${esc(entry.title)}${entry.nodeName ? ' · ' + esc(entry.nodeName) : ''}">
     <span class="contact-avatar-wrap">${groupAvatar(entry.room, 44, `sidebar:group:${entry.nodeId || ''}:${entry.id}`)}${entry.running ? '<i class="presence-dot running" aria-hidden="true"></i>' : ''}</span>
-    <span class="contact-copy"><span class="contact-heading"><strong>${esc(entry.title)}</strong>${showNodeTag ? `<span class="contact-node-tag">${esc(entry.nodeName)}</span>` : ''}${pendingTag}${statusTag}${!entry.archived ? renderContactTime(entry.room) : (showArchivedBadge ? '' : renderContactTime(entry.room))}</span><span class="contact-preview ${entry.running ? 'is-working' : ''}">${esc(entry.preview)}</span></span>
+    <span class="contact-copy"><span class="contact-heading"><strong>${esc(entry.title)}</strong>${speedBolt}${showNodeTag ? `<span class="contact-node-tag">${esc(entry.nodeName)}</span>` : ''}${pendingTag}${statusTag}${!entry.archived ? renderContactTime(entry.room) : (showArchivedBadge ? '' : renderContactTime(entry.room))}</span><span class="contact-preview ${entry.running ? 'is-working' : ''}">${esc(entry.preview)}</span></span>
     ${entry.archived ? '' : unreadRoomBadge(entry.room)}
   </button>`;
 }
@@ -175,6 +178,7 @@ export function renderFocusDropdownRow(entry) {
     <button type="button" class="hub-focus-btn" data-action="select-room" data-id="${esc(entry.id)}" data-node-id="${esc(entry.nodeId || '')}" data-home-key="${esc(entry.key)}" ${entry.selected ? 'aria-current="page"' : ''} title="${esc(entry.title)}">
       <i class="hub-focus-dot ${dotClass}" aria-hidden="true"></i>
       <span class="hub-focus-title">${esc(entry.title)}</span>
+      ${renderSidebarSpeedBolt(entry.room)}
       ${timerHtml}
     </button>
     <button type="button" class="hub-focus-more" data-action="open-focus-menu" data-home-key="${esc(entry.key)}" title="更多操作" aria-label="更多操作">⋯</button>

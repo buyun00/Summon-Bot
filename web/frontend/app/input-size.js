@@ -19,8 +19,14 @@ export function updateComposerButton(input) {
   const isDraft = targetRoomId === DRAFT_ROOM_ID;
   const textValue = getComposerText(input);
   const hasContent = Boolean(textValue.trim() || (!isDraft && (attachmentDrafts(targetRoomId).length || ui.draftReferences[composerKey(targetRoomId)]?.length)));
-  const label = isDraft ? '创建并发送' : '发送消息';
-  if (!button.firstElementChild) button.innerHTML = icon('send', 22);
+  const speedLabel = button.dataset.speedLabel || '';
+  const label = isDraft ? '创建并发送' : (speedLabel ? `发送消息（${speedLabel} 加速）` : '发送消息');
+  const iconSlot = button.querySelector('.composer-send-icon');
+  if (iconSlot) {
+    if (!iconSlot.firstElementChild) iconSlot.innerHTML = icon(button.dataset.sendIcon || 'send', 22);
+  } else if (!button.firstElementChild) {
+    button.innerHTML = icon('send', 22);
+  }
   if (button.title !== label) {
     button.title = label;
     button.setAttribute('aria-label', label);

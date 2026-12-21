@@ -214,9 +214,23 @@ export async function streamModel(engine, job, model, context, { inject, neededV
         }
       } catch {}
     }
+    const isForegroundRoomChat = job.conversation?.kind === 'room'
+      && !job.conversation?.session_id
+      && !(Array.isArray(currentInboundEvents) && currentInboundEvents.length > 0 && currentInboundEvents.every(ev => ['field.activate', 'dream'].includes(ev?.type)));
+    const resolveLiveSpeed = () => (isForegroundRoomChat
+      ? (engine.platform.inferenceSpeed?.resolveChatSpeed?.({
+          roomId: usageRoomId,
+          purpose,
+          connectionId: job.binding.model.connection_id,
+          modelId: model.id,
+        }) || null)
+      : null);
+    const inferenceSpeed = resolveLiveSpeed();
     const result = engine.provider.stream(model, context, { ...options, signal: streamSignal, ...(maxTokens != null ? { maxTokens } : {}),
       reasoning: requestedEffort,
       ...(nativeSearch ? { nativeSearch } : {}),
+      ...(inferenceSpeed ? { inferenceSpeed } : {}),
+      resolveInferenceSpeed: resolveLiveSpeed,
       usageContext: { purpose, botId: origin.bot_id, roomId: usageRoomId,
         sessionId: origin.session_id || origin.conversation_id, runId: origin.run_id, parentCallId: job.conversation.open_call_id,
         chargeAccount: 'host', hostUsageId: lease.id, submittedBy: job.context().submitted_by,

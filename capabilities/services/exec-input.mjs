@@ -121,6 +121,17 @@ export function encodeInput(runner, live, text, { kind, call, targetRequest, int
     );
     resolvedText = `${resolvedText}\n\n[新增已挂载只读附件路径]\n${lines.join('\n')}`;
   }
+  let redirectServiceTier;
+  if (live.protocol === 'summon-jsonl' && kind === 'steer' && interrupt === true && live.engineId === 'codex' && typeof runner.resolveEngineSpeed === 'function') {
+    const liveSpeed = runner.resolveEngineSpeed({
+      roomId: live.launch?.engineSpeed?.roomId || null,
+      taskId: live.launch?.engineSpeed?.taskId || null,
+      sessionId: live.sessionId,
+      engineId: 'codex',
+      modelId: live.reportedModel || live.launch?.engineSpeed?.modelId || null,
+    });
+    redirectServiceTier = liveSpeed?.serviceTierForTurn || 'default';
+  }
   return live.protocol === 'summon-jsonl'
     ? JSON.stringify({
         summonInput: {
@@ -130,6 +141,7 @@ export function encodeInput(runner, live, text, { kind, call, targetRequest, int
           text: resolvedText,
           ...(Array.isArray(materialized_resources) && materialized_resources.length ? { materialized_resources } : {}),
           ...(kind === 'steer' && interrupt === true ? { interrupt: true } : {}),
+          ...(redirectServiceTier !== undefined ? { serviceTierForTurn: redirectServiceTier } : {}),
         },
       }) + '\n'
     : resolvedText + (resolvedText.endsWith('\n') ? '' : '\n');

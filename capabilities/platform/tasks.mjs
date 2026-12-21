@@ -793,6 +793,7 @@ export class TaskManager {
     for (const task of targets) {
       this.archiveTaskCase(task, { reason: 'cancelled', terminalStatus: 'cancelled' });
       try { this.platform.room?.closeTaskPrompts?.(roomId, task.id, { reason: '任务已取消' }); } catch {}
+      try { this.platform.inferenceSpeed?.onTaskEnded?.(roomId, task.id, 'cancelled'); } catch {}
       this.platform.store.remove(taskRecords, task.id);
     }
     if (scope.roomNowEmptyOfActiveTasks) clearRoomTrack(this, roomId);
@@ -870,6 +871,9 @@ export class TaskManager {
         this.platform.store.remove(taskRecords, task.id);
       }
     });
+    for (const task of targets) {
+      try { this.platform.inferenceSpeed?.onTaskEnded?.(roomId, task.id, 'removed'); } catch {}
+    }
     if (!this.rawForRoom(roomId).length) clearRoomTrack(this, roomId);
     notifyTaskState(this.platform, roomId);
   }

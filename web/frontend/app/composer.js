@@ -4,6 +4,7 @@ import { $, $$, esc, icon } from './dom.js';
 import { renderRoomExecutionDrawer } from './execution-drawer.js';
 import { activeRoomPendingRequests, collectRoomPendingActions, renderPendingPromptDock } from './execution-prompts.js';
 import { botAvatar, messagePreview, nameOf } from './identity.js';
+import { renderComposerSpeedButton, renderComposerSpeedPopover, syncComposerSendSpeed } from './inference-speed.js';
 import {
   composerFormOf, getComposerText, isMentionBoundaryAfter, isRichComposer, resizeComposer,
   roomMentionBots, updateComposerButton,
@@ -392,12 +393,22 @@ export function patchChatComposer(refs, room, members, liveWorkItems, liveWork) 
 
   // Keep the form and editor mounted during updates.
   patchAttachmentMenu(refs, room, ui.sendingRooms.has(ck));
+  syncComposerSendSpeed(refs.sendBtn, room);
   syncComposerInput(refs.input, room, ck, composerPlaceholder);
 
-  // Tools slot (inline @mentions replaced the old right-side @ menu button)
-  const toolsHtml = `${dismissWaitingBtn}<button class="icon-button composer-secret-btn" type="button" data-action="open-secret-input" title="凭据保险箱 / 隐私输入" aria-label="凭据保险箱">${icon('shield',18)}</button>`;
+  // Tools slot (speed toggle replaces the old manual privacy-input button; vault remains in Settings)
+  const toolsHtml = `${dismissWaitingBtn}${renderComposerSpeedButton(room)}`;
   if (refs._toolsSig !== toolsHtml) {
     refs._toolsSig = toolsHtml;
     refs.tools.innerHTML = toolsHtml;
+  }
+
+  // Composer-anchored speed popover (mounted outside .composer-shell to avoid backdrop-filter fixed-sheet clipping)
+  if (refs.speedPopoverHost) {
+    const speedPopoverHtml = renderComposerSpeedPopover(room);
+    if (refs._speedPopoverSig !== speedPopoverHtml) {
+      refs._speedPopoverSig = speedPopoverHtml;
+      refs.speedPopoverHost.innerHTML = speedPopoverHtml;
+    }
   }
 }
