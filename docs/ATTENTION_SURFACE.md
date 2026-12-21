@@ -78,6 +78,7 @@ $$
   - `focus` transitional items: short half-life (default $H = 24\text{ h}$), shelf threshold $E_{\min} = 0.25$ (~48 hours of zero new evidence to auto-shelve; or immediate eviction of the lowest-energy unlocked item if active Focus count exceeds 5).
   - Unpinned `project` rooms: long half-life (default $H = 168\text{ h}$, 7 days), shelf threshold $E_{\min} = 0.25$ (~14 days of complete inactivity with zero open commitments before quietly shelving).
 - **Anti-phantom keep-alive**: Strictly reuses [`EVIDENCE_KINDS`](../capabilities/platform/attention-field.mjs#L39-L46) and [`mergeEvidenceRefs`](../capabilities/platform/attention-field.mjs#L282-L289)—only genuine `user_message`, `user_action`, `external_event`, `tool_result`, or `engine_receipt` entries refresh `last_evidence_at` and boost energy. Bot paraphrases, heartbeats, and background sweeps never fake activity.
+- **Temporal Horizon Resurgence (forward gravity via `resurface_at`)**: When a thread is anchored to an upcoming time window (e.g., discussing a weekend outing on Monday, an upcoming flight/meeting, or a month-end deadline), Summon may attach `resurface_at` / `resurface_reason` via `detach_to_focus` or `manage_field(action:"set_room_horizon")`. The room still cools and shelves normally during interim days (zero weekday clutter). When the window arrives (outside quiet hours, not stale past 48h, and user isn't already active), the 0-token sweep fires `horizon_resurface` into that room's Summon main conversation: Summon checks whether the plan is still timely (staying silent if cancelled/stale so the room never pops up mysteriously), optionally verifies live variables (weather, bloom/opening status, logistics), and sends one concise, natural check-in message—which organically resurfaces the room with a real unread preview and unread lock. Manually shelving ("Accept & Shelve") or setting `resurface_at: null` permanently disarms the anchor.
 
 ### 3.2 Four Deterministic Keep-Alive Locks (Zero-Token Safety Floor)
 
@@ -104,7 +105,7 @@ Currently, [`ChatroomService.send`](../capabilities/chatroom/service.mjs#L328), 
 
 - **Deterministic code layer (0-token, structural facts only)**: Computes `effectiveEnergy`, enforces the four keep-alive locks, executes ≤ 5 slot convergence and cooled-room shelving, and tracks structural promotion signals (e.g., distinct active calendar days).
 - **AI layer (pure semantic judgment)**:
-  1. **When to detach (`Hub → Focus`)**: Main-room Summon judges semantically whether a topic has deepened or requires a multi-step background job—no hardcoded "after N turns" or character-count cutoffs;
+  1. **When to detach (`Hub → Focus`)**: Main-room Summon judges semantically—keeping only true one-shot lookups in the Hub, while proactively detaching any thread once the user starts following up back-and-forth on the same topic (casual life planning like weekend outings/travel/shopping as well as deeper work or multi-step jobs)—no hardcoded "after N turns" or character-count cutoffs;
   2. **When to suggest or execute promotion (`Focus → Project`)**: When a Focus item sustains multi-day re-engagement, mounts an external codebase, or needs long-term specialist roles, Summon mentions promotion naturally rather than mutating the permanent room list unprompted; when the user explicitly asks to turn the current Focus into a formal group, the Focus room lead invokes `promote_focus` to upgrade the room **in-place** (optionally renaming, adding specialists, or attaching workspaces in one step) with zero duplicate rooms or leftover Focus entries.
 
 ---
@@ -119,7 +120,8 @@ Add a lightweight tool `detach_to_focus` in [`contract-rooms.mjs`](../capabiliti
   - `title` (required): Concise topic title (e.g., `"NAS Comparison"`, `"Invoice Excel Cleanup"`).
   - `carry_message_ids` (required array): Exact message IDs / `#seq` in the main room belonging to this topic (selected semantically by Summon—**never sweeping in interleaved unrelated notifications or separate queries**).
   - `opening_note` (optional): Concise goal and constraints handoff if work continues immediately in the new Focus.
-  - `initial_half_life_hours` (optional): Defaults to `24`.
+  - `initial_half_life_hours` (optional): Defaults to `24`;
+  - `resurface_at` / `resurface_reason` (optional): Future ISO-8601 timestamp with timezone and brief reason for natural horizon resurfacing when the time window arrives.
 - **Atomic server transaction**:
   1. Creates a lightweight room with `mode: "group"`, `room_lifecycle: "focus"`, `room_presentation: "work"`, `initiative_policy: "important_only"`, `origin_room: { kind: "room", id: "room-default-summon" }`, `skip_welcome: true`, and members `["user", summon.id]`.
   2. Carries the specified `carry_message_ids` (preserving attachments, references, timestamps, and `detached_from_message_id` provenance) into the new Focus as continuous opening history.
@@ -236,7 +238,7 @@ Hook a deterministic sweep `reconcileAttentionSurface(nowMs)` into the existing 
 
 ### 6.4 Prompt & Role Boundaries
 
-- Update [`summonHubLeadDuty`](../capabilities/bot-management/roles.mjs#L10): keep one-shot searches, reminders, and feed actions in the Hub; call `detach_to_focus` with the exact topic message IDs as soon as a thread deepens or needs a background job, never piling multi-step jobs inline in the Hub.
+- Update [`summonHubLeadDuty`](../capabilities/bot-management/roles.mjs#L10): keep only true one-shot lookups, reminders, and feed actions in the Hub; proactively call `detach_to_focus` with the exact topic message IDs as soon as the user begins multi-turn back-and-forth on any topic (including casual outing/planning threads) or starts a multi-step job.
 - Update [`buildSystemSections`](../bot/src/agent/system-prompt.mjs#L99-L148): for `room_lifecycle === "focus"`, keep Summon focused on completing the topic/quick job without unsolicited `team_management` staffing; when the user explicitly asks to create or upgrade a group for the current topic, call `promote_focus` to upgrade the room in-place instead of calling `create_room` to spawn a duplicate room.
 
 ---

@@ -344,6 +344,19 @@ export function manageField(platform, args, context) {
     });
     return { cleared };
   }
+  if (action === 'set_room_horizon') {
+    const roomId = contextRoomId(args, context);
+    assertRoomAccess(platform, roomId, actor);
+    if (!canLeadRoom(platform, roomId, actor)) {
+      reject('field_forbidden', 'Only the Room Lead (Summon) or user may configure a Room’s temporal resurface horizon', 403);
+    }
+    if (!platform.attentionSurface?.setRoomHorizon) reject('unavailable', 'Attention surface unavailable', 503);
+    return platform.attentionSurface.setRoomHorizon(roomId, {
+      resurface_at: args.resurface_at ?? null,
+      resurface_reason: args.resurface_reason ?? args.summary ?? null,
+      publish: true,
+    });
+  }
   if (!args.id) reject('invalid_arguments', `action "${action}" requires tension id`);
   const target = platform.field.getTension(args.id);
   if (!target || !platform.field.canReadTension(target, actor, platform)) {

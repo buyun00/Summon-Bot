@@ -159,9 +159,11 @@ export function buildRoomStateSummary(platform, roomId, { actor = null, maxMatte
     .map(b => ({ id: b.id, status: b.status, engine: b.engine, work_summary: b.work_summary, reason: b.reason }));
 
   const stopEpoch = platform.deliveries?.roomStopEpoch?.(roomId) ?? 0;
+  const horizon = platform.attentionSurface?.getRoomHorizon?.(roomId) || null;
   const stateVersion = JSON.stringify([
     room.revision ?? 0,
     stopEpoch,
+    horizon?.resurface_at || '',
     members.map(m => `${m.id}:${(m.focus_versions || []).join(',')}`),
     matters.map(m => `${m.goal_id}:g${m.goal_revision}:r${m.revision}:${m.status}:${m.active_sessions.map(s => `${s.session_id}:${s.status}:${s.delivered_goal_revision ?? ''}`).join(',')}:${m.recent_deliverables.map(d => `${d.result_id}:v${d.revision}:${d.adopted_state}`).join(',')}`),
     orphanSessions.slice(-4).map(s => `${s.session_id}:${s.status}:${s.delivered_goal_revision ?? ''}`),
@@ -176,6 +178,7 @@ export function buildRoomStateSummary(platform, roomId, { actor = null, maxMatte
     room_id: roomId,
     room_name: room.name || roomId,
     room_lifecycle: room.room_lifecycle || 'project',
+    ...(horizon ? { horizon } : {}),
     lead_bot_id: room.lead_bot_id || null,
     stop_epoch: stopEpoch,
     state_version: stateVersion,

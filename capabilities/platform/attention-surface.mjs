@@ -12,6 +12,9 @@ export const PROMOTE_MIN_DISTINCT_DAYS = 3;
 export const SURFACE_TENSION_PREFIX = 'room:lifecycle:';
 
 const LEGACY_UNREAD_GRACE_MS = 7 * 24 * 3_600_000;
+const HORIZON_EXPIRE_GRACE_MS = 48 * 3_600_000;
+const HORIZON_RECENT_USER_SKIP_MS = 6 * 3_600_000;
+const HORIZON_TENSION_BUFFER_MS = 14 * 24 * 3_600_000;
 
 export function isSurfaceLifecycleTension(tension) {
   return Boolean(
@@ -133,10 +136,164 @@ export class AttentionSurface {
     const current = this.#lifecycleTension(roomId);
     if (!current || (current.status !== 'open' && current.status !== 'active')) return null;
     try {
+      if (current.meta?.resurface_at || current.meta?.resurface_reason) {
+        this.store.save(tensionRecords, {
+          id: current.id,
+          meta: { ...(current.meta || {}), resurface_at: null, resurface_reason: null },
+        });
+      }
       return this.field.resolveTension(current.id, current.revision, { kind: 'platform', id: 'platform' }, reason);
     } catch {
       return null;
     }
+  }
+
+  getRoomHorizon(roomId) {
+    const current = this.#lifecycleTension(roomId);
+    if (!current || (current.status !== 'open' && current.status !== 'active')) return null;
+    const meta = current.meta || {};
+    if (!meta.resurface_at || meta.resurface_fired_at) return null;
+    return {
+      resurface_at: meta.resurface_at,
+      resurface_reason: meta.resurface_reason || null,
+    };
+  }
+
+  setRoomHorizon(roomId, { resurface_at = null, resurface_reason = null, publish = true } = {}) {
+    if (!roomId || !this.store) return null;
+    const room = this.store.get('rooms', roomId);
+    if (!room || room.mode !== 'group' || room.archivedAt || isBuiltinSystemRoom(room.id)) return null;
+    const lifecycle = room.room_lifecycle || defaultRoomLifecycle(room.id);
+    const cleanReason = typeof resurface_reason === 'string' ? resurface_reason.replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+    const rawAt = typeof resurface_at === 'string' ? resurface_at.trim() : '';
+    const emitRoom = () => {
+      if (!publish) return;
+      const roomSvc = this.getRoom?.();
+      const latest = this.store.get('rooms', roomId) || room;
+      if (roomSvc) roomSvc.emit('room', roomSvc.projectRoom(latest));
+      else this.emit?.('room', { id: roomId });
+    };
+
+    if (!rawAt) {
+      const current = this.#lifecycleTension(roomId);
+      if (current && (current.status === 'open' || current.status === 'active')) {
+        this.store.save(tensionRecords, {
+          id: current.id,
+          meta: { ...(current.meta || {}), resurface_at: null, resurface_reason: null, resurface_fired_at: null },
+          updated_at: new Date().toISOString(),
+        });
+      }
+      emitRoom();
+      return { room_id: roomId, resurface_at: null, resurface_reason: null };
+    }
+
+    const targetMs = Date.parse(rawAt);
+    if (!Number.isFinite(targetMs)) {
+      throw Object.assign(new Error('resurface_at 必须是合法的 ISO-8601 时间戳（如 2026-12-25T19:00:00+08:00）'), {
+        code: 'invalid_arguments',
+        status: 400,
+      });
+    }
+    const targetIso = new Date(targetMs).toISOString();
+    let current = this.#lifecycleTension(roomId);
+    if (!current || (current.status !== 'open' && current.status !== 'active')) {
+      current = this.recordRoomEvidence(roomId, {
+        kind: 'user_action',
+        evidenceId: `horizon:${roomId}:${targetMs}`,
+        energy: 0.75,
+      });
+    }
+    if (!current) return null;
+    const minExpiresIso = new Date(targetMs + HORIZON_TENSION_BUFFER_MS).toISOString();
+    const nextExpiresAt = !current.expires_at || minExpiresIso > current.expires_at ? minExpiresIso : current.expires_at;
+    this.store.save(tensionRecords, {
+      id: current.id,
+      expires_at: nextExpiresAt,
+      meta: {
+        ...(current.meta || {}),
+        attention_surface: true,
+        room_lifecycle: lifecycle,
+        resurface_at: targetIso,
+        resurface_reason: cleanReason || null,
+        resurface_fired_at: null,
+      },
+      updated_at: new Date().toISOString(),
+    });
+    emitRoom();
+    return { room_id: roomId, resurface_at: targetIso, resurface_reason: cleanReason || null };
+  }
+
+  #dispatchDueHorizons(nowMs, activeSessions) {
+    if (!this.store) return [];
+    const nerves = this.getNerves?.();
+    if (!nerves?.triggerFieldActivate) return [];
+    const nowIso = new Date(nowMs).toISOString();
+    const rooms = this.store.list('rooms').filter(r =>
+      r && r.mode === 'group' && !r.archivedAt && !isBuiltinSystemRoom(r.id),
+    );
+    const triggered = [];
+    for (const room of rooms) {
+      const policy = room.shelf_policy || defaultShelfPolicy(room.id);
+      if (policy === 'quiet_background') continue;
+      const tension = this.#lifecycleTension(room.id);
+      if (!tension || (tension.status !== 'open' && tension.status !== 'active')) continue;
+      const meta = tension.meta || {};
+      if (!meta.resurface_at || meta.resurface_fired_at) continue;
+      const resurfaceMs = Date.parse(meta.resurface_at);
+      if (!Number.isFinite(resurfaceMs) || nowMs < resurfaceMs) continue;
+
+      const stampFired = extraMeta => {
+        this.store.save(tensionRecords, {
+          id: tension.id,
+          meta: { ...meta, resurface_fired_at: nowIso, ...extraMeta },
+          updated_at: nowIso,
+        });
+      };
+
+      // Stale window expired (e.g. host was powered off for days after the planned event)
+      if ((nowMs - resurfaceMs) > HORIZON_EXPIRE_GRACE_MS) {
+        stampFired({ resurface_expired: true });
+        continue;
+      }
+      if (room.initiative_policy === 'off') {
+        stampFired({ resurface_skipped: 'room_initiative_off' });
+        continue;
+      }
+      // Defer cleanly during user quiet hours
+      if (nerves.isQuietHours?.(nowMs)) continue;
+
+      // Skip if user is already viewing or recently interacted in this room
+      const viewing = Boolean(nerves.isUserActivelyViewingRoom?.(room.id, nowMs));
+      const latestEv = this.#latestEvidenceMsgStmt?.get(room.id) || null;
+      const latestUserMs = latestEv?.senderId === 'user' ? (Date.parse(latestEv.created_at || 0) || 0) : 0;
+      if (viewing || (latestUserMs > 0 && (nowMs - latestUserMs) < HORIZON_RECENT_USER_SKIP_MS)) {
+        stampFired({ resurface_skipped: 'user_already_active' });
+        continue;
+      }
+
+      // Defer if work is already actively running in this room
+      const liveActs = this.getRuntime?.()?.roomActivities?.(room.id, activeSessions) || [];
+      const hasLiveSession = activeSessions.some(s =>
+        s && !s.authority_revoked && isActiveSession(s)
+        && (s.origin_room?.id === room.id || (s.space?.kind === 'room' && s.space.id === room.id) || s.project_room?.id === room.id),
+      );
+      if (liveActs.length > 0 || hasLiveSession) continue;
+
+      const targetBotId = room.lead_bot_id || nerves.resolveTargetBotForTension?.(tension) || null;
+      if (!targetBotId) continue;
+
+      const fired = nerves.triggerFieldActivate(targetBotId, tension, {
+        sourceKey: `horizon:${room.id}`,
+        fingerprint: meta.resurface_at,
+        triggerType: 'horizon_resurface',
+        bypassGuard: false,
+      });
+      if (fired) {
+        stampFired({ resurface_expired: false });
+        triggered.push({ id: room.id, resurface_at: meta.resurface_at, bot_id: targetBotId });
+      }
+    }
+    return triggered;
   }
 
   syncLifecycleHalfLife(roomId, lifecycle) {
@@ -254,11 +411,13 @@ export class AttentionSurface {
       promoteSuggested = hasAttachedWorkspace || hasExtraMembers || distinctDays >= PROMOTE_MIN_DISTINCT_DAYS;
     }
 
+    const horizon = this.getRoomHorizon(id);
     return {
       energy,
       last_evidence_at: lastEvidenceAt,
       keep_alive_locked: keepAliveLocked,
       promote_suggested: promoteSuggested,
+      ...(horizon ? { resurface_at: horizon.resurface_at, ...(horizon.resurface_reason ? { resurface_reason: horizon.resurface_reason } : {}) } : {}),
       _viewing: viewing,
       _locks: { pinned: pinnedLock, action: actionLock, interaction: interactionLock, unread: unreadLock },
     };
@@ -271,22 +430,25 @@ export class AttentionSurface {
       last_evidence_at: res.last_evidence_at,
       keep_alive_locked: res.keep_alive_locked,
       promote_suggested: res.promote_suggested,
+      ...(res.resurface_at ? { resurface_at: res.resurface_at } : {}),
+      ...(res.resurface_reason ? { resurface_reason: res.resurface_reason } : {}),
     };
   }
 
   reconcile(nowMs = Date.now(), { force = false, protectRoomIds = [] } = {}) {
-    if (!this.store) return { checked: 0, shelved: [] };
+    if (!this.store) return { checked: 0, shelved: [], horizons: [] };
     if (!force && (nowMs - this.#lastSweepMs) < 60_000) {
-      return { checked: 0, shelved: [] };
+      return { checked: 0, shelved: [], horizons: [] };
     }
     this.#lastSweepMs = nowMs;
     const protectSet = new Set(Array.isArray(protectRoomIds) ? protectRoomIds.filter(Boolean) : []);
 
     const activeSessions = this.executions?.liveSessions?.() || [];
+    const horizons = (!force && !protectSet.size) ? this.#dispatchDueHorizons(nowMs, activeSessions) : [];
     const candidates = this.store.list('rooms').filter(r =>
       r && r.mode === 'group' && !r.archivedAt && !r.shelved_at && !isBuiltinSystemRoom(r.id),
     );
-    if (!candidates.length) return { checked: 0, shelved: [] };
+    if (!candidates.length) return { checked: 0, shelved: [], horizons };
 
     const evaluated = candidates.map(room => ({
       room,
@@ -332,7 +494,7 @@ export class AttentionSurface {
       }
     }
 
-    if (!toShelve.size) return { checked: candidates.length, shelved: [] };
+    if (!toShelve.size) return { checked: candidates.length, shelved: [], horizons };
 
     const nowIso = new Date(nowMs).toISOString();
     const updatedRooms = [];
@@ -362,6 +524,7 @@ export class AttentionSurface {
     return {
       checked: candidates.length,
       shelved: updatedRooms.map(r => ({ id: r.id, reason: toShelve.get(r.id)?.reason || 'cooled' })),
+      horizons,
     };
   }
 }

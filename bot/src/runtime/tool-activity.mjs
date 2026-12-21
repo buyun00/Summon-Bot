@@ -176,6 +176,7 @@ export function describeToolActivity(name, args = {}, platform = null) {
       if (args.action === 'resolve') return '正在消解关注事项';
       if (args.action === 'record_idea') return '正在沉淀后台建议';
       if (args.action === 'signal') return '正在同步脱敏近况';
+      if (args.action === 'set_room_horizon') return args.resurface_at ? '正在设置时间回浮节点' : '正在取消时间回浮节点';
       return '正在更新共享状态';
     }
     case 'web_search':

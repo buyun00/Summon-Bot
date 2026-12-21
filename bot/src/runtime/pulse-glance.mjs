@@ -156,6 +156,26 @@ export class PulseGlanceRuntime {
       return;
     }
 
+    // Fast path for temporal horizon resurgence: wake the room's Summon main conversation directly
+    // so it can verify relevance, check live variables (weather/status/prep), and send a natural check-in
+    // that organically brings the room back to the surface (or stay silent if no longer relevant).
+    if (event.trigger_type === 'horizon_resurface' && tension.room_id) {
+      const live = inbox.store.getRecord(R.route, route.id);
+      if (live && live.state === 'pending') {
+        const meta = tension.meta || {};
+        const targetAt = meta.resurface_at || '';
+        const reason = meta.resurface_reason || '预设关键时间窗口临近';
+        inbox.store.putRecord(R.route, {
+          ...live,
+          pulse_glance_decision: 'wake_main',
+          pulse_glance_mode: 'room',
+          pulse_glance_brief: `【时间窗口临近 · 张力自然回浮】当前已进入本话题预设的关键时间节点（时间：${targetAt}，事由：${reason}）。请结合本房间历史上下文与当前真实日期时间：(1) 先判断是否仍具时效价值——若事项已取消、已过期或用户近期已自行办妥，请直接静默结束不调用 send（本房间将保持收纳状态不打扰用户）；(2) 若仍值得贴心接上，按需顺手联网核实当下最关键的实时变量（例如周末天气、花况/开放时间、交通/票务变化或待办准备要点），用自然、亲切、简短的 2–4 句话发一条有实质帮助的消息（不写长报告、不自称“系统定时提醒”）。消息发出后，本对话会自动自然浮回侧栏水面并带未读提示。`,
+          pulse_glance_at: now(),
+        });
+      }
+      return;
+    }
+
     const picked = this.resolveCheapModel(bot);
     if (!picked) {
       finishRoute('processed', { pulse_glance_decision: 'sleep' });

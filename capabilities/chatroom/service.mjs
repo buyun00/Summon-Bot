@@ -22,6 +22,8 @@ export class ChatroomService {
   #describeRoomWorkspaces;
   #describeRoomAttention;
   #recordRoomEvidence;
+  #setRoomHorizon;
+  #reconcileAttentionSurface;
   #index;
   #access;
   #writer;
@@ -35,6 +37,8 @@ export class ChatroomService {
     this.#describeRoomWorkspaces = room => platform?.roomWorkspaces?.(room) || { roomWorkspace: null, attachedWorkspaces: [] };
     this.#describeRoomAttention = room => platform?.attentionSurface?.projectRoomAttention?.(room) || null;
     this.#recordRoomEvidence = (roomId, evidence) => platform?.attentionSurface?.recordRoomEvidence?.(roomId, evidence);
+    this.#setRoomHorizon = (roomId, opts) => platform?.attentionSurface?.setRoomHorizon?.(roomId, opts);
+    this.#reconcileAttentionSurface = (nowMs, opts) => platform?.attentionSurface?.reconcile?.(nowMs, opts);
     this.emit = emit;
     const currentUserName = () => this.currentUserName();
     const requireRoom = (id, actor) => this.room(id, actor);
@@ -301,7 +305,7 @@ export class ChatroomService {
     return projection;
   }
 
-  detachToFocus({ title, carry_message_ids = [], opening_note = null, initial_half_life_hours = 24 }, actor, { id = randomUUID(), deferEmit = false } = {}) {
+  detachToFocus({ title, carry_message_ids = [], opening_note = null, initial_half_life_hours = 24, resurface_at = null, resurface_reason = null }, actor, { id = randomUUID(), deferEmit = false } = {}) {
     actor = identity(actor).id;
     const hubRoom = this.store.get('rooms', summonHubRoomId);
     if (!hubRoom) fail('Summon 主群不存在', 404);
@@ -477,6 +481,13 @@ export class ChatroomService {
           energy: 0.85,
           halfLifeHours: halfLife,
         });
+        if (typeof resurface_at === 'string' && resurface_at.trim()) {
+          this.#setRoomHorizon(focusSaved.id, {
+            resurface_at: resurface_at.trim(),
+            resurface_reason: typeof resurface_reason === 'string' ? scrub(resurface_reason) : null,
+            publish: false,
+          });
+        }
       } catch {}
     });
 
@@ -632,6 +643,16 @@ export class ChatroomService {
             energy: 0.8,
           });
         } catch {}
+      } else if (resurfacedRoom) {
+        try {
+          this.#recordRoomEvidence(id, {
+            kind: 'external_event',
+            evidenceId: `resurface:${result.message.id}`,
+            at: result.message.createdAt,
+            energy: 0.85,
+          });
+          this.#reconcileAttentionSurface(Date.now(), { force: true, protectRoomIds: [id] });
+        } catch {}
       }
     }
     if (updatedPromptMessage) this.emit('message', updatedPromptMessage);
@@ -639,7 +660,7 @@ export class ChatroomService {
       if (!msg.internalOnly) this.emit('message', msg);
     }
     if (!result.message.internalOnly) this.emit('message', result.message);
-    if (resurfacedRoom) this.emit('room', this.projectRoom(resurfacedRoom));
+    if (resurfacedRoom) this.emit('room', this.projectRoom(this.store.get('rooms', id) || resurfacedRoom));
     else if (shouldEmitRoomState) this.emit('room', { id });
     return result;
   }

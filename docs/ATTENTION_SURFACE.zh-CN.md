@@ -78,6 +78,7 @@ $$
   - `focus` 轻量任务：短半衰期（默认 $H = 24\text{ h}$），退场阈值 $E_{\min} = 0.25$（约连续 48 小时无任何新证据即自然冷却收纳；若活跃 Focus 超出 5 项，优先淘汰无保活锁且 $E(t)$ 最低者）。
   - 非置顶 `project` 正式群：长半衰期（默认 $H = 168\text{ h}$，即 7 天），退场阈值 $E_{\min} = 0.25$（约连续 14 天无新证据且无未完承诺时，静默热收纳进群助手）。
 - **防假保活（严格独立原始证据）**：沿用 [`EVIDENCE_KINDS`](../capabilities/platform/attention-field.mjs#L39-L46) 与 [`mergeEvidenceRefs`](../capabilities/platform/attention-field.mjs#L282-L289)——仅当出现新的 `user_message`、`user_action`、`external_event`、`tool_result` 或 `engine_receipt` 时才刷新 `last_evidence_at` 并充能；Bot 内部转述、心跳轮询或后台整理绝不制造假活跃。
+- **未来时间窗口回浮（向前引力 `resurface_at`）**：当话题绑定明确未来节点（如周一讨论周末出游、下周航班/会议、月底截止日）时，AI 可通过 `detach_to_focus(resurface_at, resurface_reason)` 或 `manage_field(action:"set_room_horizon")` 在房间生命周期张力上锚定回浮时间。工作日照常冷却沉底不占侧栏；临近窗口时由后台 0-token 扫描触发 `horizon_resurface` 唤醒本房间 Summon 主控——先校验时效（已取消/过期则保持静默、房间绝不乱弹），仍有效时按需联网核实实时变量（天气、花况、开放状态、待办要点）并自然发一句简短提示，由这条新消息把房间有机顶回水面（附带未读锁与真实预览）。若用户曾手动「收下并收纳」或清空 `resurface_at`，该锚点失效绝不诈尸。
 
 ### 3.2 四条确定性保活硬锁（0-token，绝不误清退）
 
@@ -104,7 +105,7 @@ $$
 
 - **程序层（0-token，纯结构化事实）**：计算 `effectiveEnergy`、校验四条保活硬锁、执行超 5 项与冷却自动热收纳、记录跨天独立复访次数等结构化升级信号。
 - **AI 层（纯语义判断）**：
-  1. **何时抽离（Hub → Focus）**：由主群 Summon 结合对话语义判断是否已展开持续主题或需启动后台小活，不写“满 N 轮”或“满 N 字”死规则；
+  1. **何时抽离（Hub → Focus）**：由主群 Summon 结合对话语义判断——仅将真正一次性问完即走的单轮快查留在主群；一旦用户围绕同一件事开始连续追问展开（无论生活日常如周末出游/行程规划/选品，还是工作探讨/后台多步小活），即果断抽离至 Focus，不写“满 N 轮”或“满 N 字”死规则；
   2. **何时建议或执行升格（Focus → Project）**：当一个 Focus 出现跨天持续充能、挂接外部代码仓、或任务复杂度需要多专员长期协作时，由 Summon 在自然回复中顺口提示升格（绝不静默擅自把临时主题强行塞进正式群列表）；当用户明确要求把当前轻量主题拉成群 / 升级为正式群时，由当前 Focus 主控 Summon 直接调用 `promote_focus` 将其**原地升级**（可一步顺带改名、加专员、挂工作区），不残留重复轻量条目，也不另建空群。
 
 ---
@@ -119,7 +120,8 @@ $$
   - `title`（必填）：简洁直观的主题名（如“家用 NAS 选型对比”“12 月发票 Excel 整理”）；
   - `carry_message_ids`（必填，数组）：主群中确属本话题的原始消息 ID / `#seq`（由 Summon 精准挑选，**严禁把穿插在中间的无关通知或另一条问答一起夹带过去**）；
   - `opening_note`（可选）：交接给新 Focus 首轮的简明目标与约束（若本轮仍需继续调研或起后台小活）；
-  - `initial_half_life_hours`（可选）：默认 24 小时。
+  - `initial_half_life_hours`（可选）：默认 24 小时；
+  - `resurface_at` / `resurface_reason`（可选）：未来关键时间窗口（带时区 ISO 时间）与事由，用于在冷却沉底后临近该时间窗口时自然唤醒并回浮。
 - **服务端原子执行顺序**：
   1. 创建轻量房间：`mode: "group"`、`room_lifecycle: "focus"`、`room_presentation: "work"`、`initiative_policy: "important_only"`、`origin_room: { kind: "room", id: "room-default-summon" }`、`skip_welcome: true`，成员仅 `["user", summon.id]`（不注入多余成员）；
   2. 将 `carry_message_ids` 对应的用户与 Bot 原消息（含附件、引用与时间戳）按原序迁入新 Focus，保留 `detached_from_message_id` 溯源标记；
@@ -237,7 +239,7 @@ $$
 
 ### 6.4 提示词与角色行为边界
 
-- 更新 [`summonHubLeadDuty`](../capabilities/bot-management/roles.mjs#L10)：明确单轮快问、提醒与通知处理留在主群；当用户围绕同一主题持续展开深入讨论，或需要发起后台多步小活时，调 `detach_to_focus` 精准带上相关原消息平滑抽离，绝不在主群原位堆长工程。
+- 更新 [`summonHubLeadDuty`](../capabilities/bot-management/roles.mjs#L10)：仅将真正单轮问完即走的快查、提醒与通知处理留在主群；一旦用户围绕同一件事开始连续追问（含日常出游/选品/规划等轻话题）或需要发起后台多步小活，即果断调 `detach_to_focus` 精准带上相关原消息平滑抽离。
 - 更新 [`buildSystemSections`](../bot/src/agent/system-prompt.mjs#L99-L148)：针对 `room_lifecycle === "focus"` 的轻量上下文，指示 Summon 聚焦推进当前单主题/小活，不主动走 `team_management` 建团仪式；当用户明确要求建群 / 升级时直接调用 `promote_focus` 原地升级当前空间而非 `create_room` 另起重复群。
 
 ---

@@ -118,6 +118,7 @@ function fieldSchema(makeObject) {
       'claim_step', 'contribute_step', 'resolve', 'dismiss', 'record_idea', 'signal',
       'propose_decision', 'object_decision', 'decision_feedback',
       'register_watch', 'clear_watch', 'set_temporary_focus', 'clear_temporary_focus',
+      'set_room_horizon',
     ),
     id: text,
     decision_id: text,
@@ -180,6 +181,8 @@ function fieldSchema(makeObject) {
     watch_changes: text,
     allowed_actions: text,
     stop_conditions: text,
+    resurface_at: nullableText,
+    resurface_reason: nullableText,
   }, ['action']);
 }
 
@@ -245,7 +248,7 @@ export const managementTools = [
       payload: value,
       limit: { type: 'integer', minimum: 1, maximum: 50 },
     }, ['action'])],
-  ['manage_field', 'Interact with the shared attention-field, proposals/objections/feedback (propose_decision | object_decision | decision_feedback), specialist watches (register_watch | clear_watch), per-room temporary focus (set_temporary_focus | clear_temporary_focus), silent platform-ideas, and desensitized recent-pulse signals.',
+  ['manage_field', 'Interact with the shared attention-field, proposals/objections/feedback (propose_decision | object_decision | decision_feedback), specialist watches (register_watch | clear_watch), per-room temporary focus (set_temporary_focus | clear_temporary_focus), room temporal resurface horizon (set_room_horizon with resurface_at ISO-8601 or null to cancel, and optional resurface_reason), silent platform-ideas, and desensitized recent-pulse signals.',
     fieldSchema(mObj),
     fieldSchema(object)],
   ['web_search', 'Isolated search on the open web or X (Twitter), bound by default to the current turn’s chat connection and model (never silently iterates across other accounts). Returns verifiable execution status, structured citations separated from unverified plain-text URLs, and available work engines or options if unavailable. Basic keyless public web fallback activates only when current model has no native search and no dispatchable work engines exist. Pass optional connection (id or name) only when authorized to pin a specific separate account; pass optional public url to read a public webpage when supported.',
