@@ -108,9 +108,8 @@ impl Bridge {
         })
     }
 
-    pub async fn serve(self, listener: TcpListener) {
+    pub async fn serve(self, listener: Arc<tokio::net::TcpListener>) {
         let bridge = Arc::new(self);
-        let listener = tokio::net::TcpListener::from_std(listener).expect("Lite listener");
         loop {
             let Ok((stream, _)) = listener.accept().await else {
                 tokio::time::sleep(Duration::from_millis(200)).await;

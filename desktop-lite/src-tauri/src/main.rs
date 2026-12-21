@@ -6,7 +6,7 @@ mod hub;
 mod session;
 mod updates;
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use cookie::{Cookie, SameSite};
 use rfd::{FileDialog, MessageDialog, MessageLevel};
@@ -75,12 +75,18 @@ fn start(app: &mut App, assets: Box<dyn Assets<Wry>>) -> Result<(), &'static str
     let bootstrap = bridge::random_key()?;
     let updater = updates::Updater::new(app.handle().clone());
     let bridge = bridge::Bridge::new(assets, bootstrap.clone(), updater.clone())?;
-    let server = listener
-        .try_clone()
-        .map_err(|_| "无法建立 Lite 本机连接。")?;
+    // Convert the single non-blocking listener directly; std::net::TcpListener::try_clone()
+    // duplicates the Winsock handle in blocking mode on Windows and stalls Tokio/Hyper.
+    let listener = {
+        let runtime = tauri::async_runtime::handle();
+        let _guard = runtime.inner().enter();
+        Arc::new(
+            tokio::net::TcpListener::from_std(listener).map_err(|_| "无法建立 Lite 本机连接。")?,
+        )
+    };
     // Keep the port reserved for the entire lifetime of the trusted window.
-    app.manage(listener);
-    tauri::async_runtime::spawn(bridge.serve(server));
+    app.manage(listener.clone());
+    tauri::async_runtime::spawn(bridge.serve(listener));
 
     let home = Url::parse(bridge::ORIGIN).unwrap();
     let initial = WebviewUrl::External(Url::parse("about:blank").unwrap());
@@ -136,7 +142,7 @@ fn start(app: &mut App, assets: Box<dyn Assets<Wry>>) -> Result<(), &'static str
     });
     // Only this WebView profile receives the per-process capability. No page script,
     // URL, command-line argument or user agent ever carries it.
-    let cookie = Cookie::build((bridge::COOKIE_NAME, bootstrap))
+    let cookie = Cookie::build((bridge::COOKIE_NAME, bootstrap.clone()))
         .domain("127.0.0.1")
         .path("/")
         .http_only(true)
@@ -145,6 +151,17 @@ fn start(app: &mut App, assets: Box<dyn Assets<Wry>>) -> Result<(), &'static str
     window
         .set_cookie(cookie)
         .map_err(|_| "无法授权 Lite 窗口。")?;
+    // WebView2's AddOrUpdateCookie dispatches asynchronously without a completion callback.
+    // Querying the same CookieManager before navigate flushes the cookie pipe deterministically.
+    #[cfg(windows)]
+    if !window
+        .cookies_for_url(home.clone())
+        .map_err(|_| "无法确认 Lite 窗口授权。")?
+        .iter()
+        .any(|c| c.name() == bridge::COOKIE_NAME && c.value() == bootstrap)
+    {
+        return Err("无法授权 Lite 窗口。");
+    }
     window.navigate(home).map_err(|_| "无法载入 Lite 界面。")?;
     updater.on_started();
     Ok(())
