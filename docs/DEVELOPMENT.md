@@ -52,6 +52,25 @@ Tauri queries the local and GitHub manifests in parallel. Android queries localh
 - **Runtime & credentials**: Build and install with Node.js 24+. Reuse host private configs for model and signing credentials—never send test prompts to models or populate cleared user chat history just to inspect UI.
 - **Direct error handling & truthful reporting**: Fix real build/runtime errors as they occur; report a blocker only when a concrete missing prerequisite prevents progress. Report truthfully what was changed, executed, and left pending.
 
+<a id="engine-dispatch"></a>
+
+## 6. Work engine dispatch and web search
+
+**Choose the capabilities and evidence needed to meet the user's goal.** Work engines are a normal way to get work done. Never use fewer launches as a success metric in design, implementation or review. The main conversation may start the right engine immediately or resume an existing session for the same task. Use `pi` for independent context and `exec` for a specific command. Neither is a prerequisite for dispatch. Respect user tool choices, authorization, stop controls, privacy, budget and `pi_nesting_forbidden`.
+
+These are design requirements for web access. Each row describes an independent situation. There is no mandatory sequence of attempts.
+
+| Situation | Action for the main conversation |
+| --- | --- |
+| The task needs in-depth research, cross-checking or workspace analysis | Delegate directly to a capable work engine and let it use its own search and research tools. Even if the chat model has web access, an initial search is optional. |
+| An ordinary web query and the current chat API or subscription supports the required search | Use the current connection and model's native tool. Honor pinned connections and disabled routes. Never silently switch to another paid account. |
+| A web-capable engine is available and the current model lacks web access, its native search fails or the evidence is insufficient | Within existing authorization, automatically start or resume that engine with the original question, available evidence and open questions. Users need not name an engine. |
+| Neither the current model's native search nor a web-capable work engine is available | When web access is allowed, offer basic public web search for initial questions, official instructions and engine setup. Prefer a solution requiring no extra key or self-hosted service. Explain evidence gaps and never present fallback results as completed research. |
+
+**Capability discovery.** Detect native tools when connecting APIs and subscriptions. Reassess after a connection or model change and update from provider tool declarations, actual tool events and explicit protocol errors. Track unknown, supported and unsupported states separately by connection, endpoint, protocol, model and tool. Timeouts and rate limits affect current availability only. Keep tool lists and invocation guidance in sync. A brand name, a successful chat request or generated prose alone cannot establish search support.
+
+**Review guidance.** The platform supplies actual capabilities and availability. AI judges what the task requires and whether the evidence is sufficient. Never predict fallback quality from keywords, message length, step counts or apparent simplicity. Even a short question like “Is the local exhibition open today?” goes directly to a web-capable engine when the current model lacks search. Looking up setup instructions for a new user without an engine or native search is a suitable use of the fallback.
+
 ## Source and documentation checks
 
 Run these commands from the repository root with Node.js 24+, npm and Git. The two offline checks work in a fresh checkout.
