@@ -420,8 +420,10 @@ export async function invokeTool(engine, job, name, modelCallId, args, signal, m
       call_id: id,
       signal: job.signal,
       imageInput,
+      ...(name === 'send' ? { replyCitations: job.replyCitations } : {}),
       ...((name === 'web_search' || name === 'find') && job.binding?.model ? { boundModel: job.binding.model } : {}),
     }));
+    if (name === 'web_search') job.replyCitations = result?.structured_citations || [];
     trackRoomActivity(engine, job, name, id, result);
     const returnWaits = !readTools.has(name) && result?.call_id === id
       ? (result.wait_refs ?? []).filter(wait => ['waiting', 'pending_delivery', 'received'].includes(wait.status)) : [];

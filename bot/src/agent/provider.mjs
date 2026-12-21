@@ -580,12 +580,14 @@ export class ModelProvider {
                   const finalText = (received?.content || [])
                     .filter(part => part?.type === 'text' && typeof part.text === 'string')
                     .map(part => part.text)
-                    .join('\n')
-                    .trim();
+                    .join('\n');
                   const observedList = [];
                   for (const { entry, collector } of searchCollectors) {
                     const ev = collector.finalize(finalText);
-                    if (ev.tool_observed || ev.tool_executed || ev.tool_error) {
+                    // A response may carry URL annotations without a search status
+                    // event. Keep those URLs without claiming execution or support.
+                    if (ev.tool_observed || ev.tool_executed || ev.tool_error ||
+                        (searchCollectors.length === 1 && ev.structured_citations.length)) {
                       observedList.push({ source: entry.source, toolKey: entry.toolKey, adapter: entry.adapter?.id || null, ...ev });
                     }
                     if (ev.tool_execution_status === 'completed' || ev.tool_execution_status === 'error') {

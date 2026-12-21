@@ -1,5 +1,6 @@
 import { summonHubRoomId } from '../bot-management/roles.mjs';
 import { idOf, identity, reject } from './contract.mjs';
+import { renderSearchCitations } from '../services/search-citations.mjs';
 
 const normalize = (value, kind) => typeof value === 'string' ? { kind, id: value } : value;
 
@@ -71,6 +72,16 @@ export class RoomMessageTool {
       if (check && !check.allowed) {
         reject('proactive_send_blocked', `Outbound proactive room message blocked (${check.reason}); update attention-field or record_idea silently instead.`, 409);
       }
+    }
+    if (actor.kind === 'bot') {
+      // Only the host can supply evidence, and only to the originating room.
+      const origin = context.conversation?.space;
+      const citations = origin?.kind === 'room' && origin.id === id ? context.replyCitations : [];
+      args = {
+        ...args,
+        ...(args.text ? { text: renderSearchCitations(args.text, citations) } : {}),
+        ...(args.details ? { details: renderSearchCitations(args.details, citations) } : {}),
+      };
     }
     const existingDuplicate = this.#findRecentDuplicateReply(id, actor, args, context);
     if (existingDuplicate) {

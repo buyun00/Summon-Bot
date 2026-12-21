@@ -28,7 +28,7 @@ const LINK_POLICY: &str = r#"
       const target = new URL(link.getAttribute('href'), location.href);
       if (target.origin === location.origin && !target.username && !target.password) return;
     } catch {}
-    // Let the UI's click handler offer a copyable link without navigating.
+    // The trusted click handler opens message links outside this WebView.
     event.preventDefault();
   }
   for (const type of ['click', 'auxclick', 'contextmenu', 'dragstart']) {

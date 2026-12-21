@@ -266,9 +266,9 @@
     }
   });
 
-  // CSP-compliant replacement for readonly select-on-click inputs and external https:// links
-  // (since Lite's native shell denies popup windows and external top-level navigations).
-  document.addEventListener('click', event => {
+  // Keep external pages out of the credentialed Lite WebView. Only an actual
+  // user click on a message link can ask the native bridge to open the browser.
+  document.addEventListener('click', async event => {
     const autoSelect = event.target?.closest?.('[data-lite-autoselect]');
     if (autoSelect && typeof autoSelect.select === 'function') {
       autoSelect.select();
@@ -282,10 +282,20 @@
     try { parsed = new URL(rawHref, location.origin); } catch { return; }
     if (parsed.origin === location.origin) return;
     event.preventDefault();
-    void navigator.clipboard?.writeText?.(parsed.href).then(
-      () => window.SummonLiteNotify?.('已复制链接，请在系统浏览器中打开'),
-      () => window.SummonLiteNotify?.(parsed.href),
-    );
+    if (!event.isTrusted || parsed.username || parsed.password) return;
+    if (anchor.classList.contains('message-link')) {
+      try {
+        const opened = await nativeFetch('/lite/open-link', {
+          method: 'POST', mode: 'same-origin', redirect: 'error',
+          headers: { 'X-Summon-Lite-Link': parsed.href },
+        });
+        if (opened.ok) return;
+      } catch {}
+    }
+    try {
+      await navigator.clipboard.writeText(parsed.href);
+      window.SummonLiteNotify?.('已复制链接，请在系统浏览器中打开');
+    } catch { window.SummonLiteNotify?.(parsed.href); }
   });
 
   const releaseMeta = window.__SUMMON_LITE_RELEASE__;

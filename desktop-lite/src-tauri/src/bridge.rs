@@ -181,6 +181,8 @@ impl Bridge {
             error(StatusCode::FORBIDDEN, "forbidden", "仅允许 Lite 窗口访问")
         } else if !valid_path(path) {
             error(StatusCode::BAD_REQUEST, "invalid_path", "路径无效")
+        } else if path == "/lite/open-link" {
+            open_message_link(&request).await
         } else if path.starts_with("/lite/update/") {
             // All operations, including status, require the exchanged window session,
             // an explicit same-origin fetch, and an empty body. Never proxy this namespace.
@@ -275,6 +277,41 @@ impl Bridge {
             .header(header::CONTENT_TYPE, mime)
             .body(full(bytes.into_owned()))
             .ok()
+    }
+}
+
+async fn open_message_link(request: &Request<Incoming>) -> Reply {
+    // authorized() already requires the window cookie and matching Origin.
+    // No proxy, WebView navigation, arbitrary scheme or file path is involved.
+    let headers = request.headers();
+    if request.method() != Method::POST
+        || request.uri().query().is_some()
+        || headers.get_all(header::ORIGIN).iter().count() != 1
+        || headers.get("sec-fetch-site").is_some_and(|v| v != "same-origin")
+        || headers.get_all("x-summon-lite-link").iter().count() != 1
+        || headers.contains_key(header::TRANSFER_ENCODING)
+        || !hyper::body::Body::is_end_stream(request.body())
+    {
+        return error(StatusCode::FORBIDDEN, "forbidden", "仅允许 Lite 窗口打开链接");
+    }
+    let url = headers["x-summon-lite-link"]
+        .to_str()
+        .ok()
+        .and_then(|s| Url::parse(s).ok())
+        .filter(|url| {
+            matches!(url.scheme(), "https" | "http")
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.host_str().is_some_and(|host| {
+                    !matches!(host, "localhost" | "[::1]") && !host.starts_with("127.")
+                })
+        });
+    let Some(url) = url else {
+        return error(StatusCode::BAD_REQUEST, "invalid_link", "无法打开此链接");
+    };
+    match tokio::task::spawn_blocking(move || open::that_detached(url.as_str())).await {
+        Ok(Ok(())) => Response::builder().status(StatusCode::NO_CONTENT).body(full("")).unwrap(),
+        _ => error(StatusCode::BAD_GATEWAY, "open_failed", "无法启动系统浏览器"),
     }
 }
 

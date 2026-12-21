@@ -1,4 +1,5 @@
 import { connectionModel, isOpenCodeConnection } from '../../bot/src/agent/connections.mjs';
+import { collectCitationRefs, resolveCitationSpans } from './search-citations.mjs';
 
 export const X_POST_URL_RE = /^https?:\/\/(?:www\.|mobile\.)?(?:x\.com|twitter\.com)\/[A-Za-z0-9_]+\/status\/\d+/i;
 const X_POST_URL_INLINE_RE = /https?:\/\/(?:www\.|mobile\.)?(?:x\.com|twitter\.com)\/[A-Za-z0-9_]+\/status\/\d+/i;
@@ -506,8 +507,8 @@ export function createSearchEvidenceCollector({ protocol = 'responses', source =
   let searchUsageCount = 0;
   let toolError = null;
   const callsByKey = new Map();
-  const structuredCitations = [];
-  const seenCitationUrl = new Set();
+  const citationsByUrl = new Map();
+  const citationParts = new Map();
   const observedEventTypes = new Set();
 
   const matchesToolName = name => {
@@ -557,36 +558,37 @@ export function createSearchEvidenceCollector({ protocol = 'responses', source =
     const cleanTitle = cleanStr(title);
     const cleanDate = cleanStr(date);
     const cleanExcerpt = cleanStr(excerpt);
-    if (seenCitationUrl.has(cleanUrl)) {
-      const existing = structuredCitations.find(c => c.url === cleanUrl);
-      if (existing) {
-        if (!existing.title && cleanTitle) existing.title = cleanTitle;
-        if (!existing.date && cleanDate) existing.date = cleanDate;
-        if (!existing.excerpt && cleanExcerpt) existing.excerpt = cleanExcerpt;
-      }
-      return;
+    const existing = citationsByUrl.get(cleanUrl);
+    if (existing) {
+      if (!existing.title && cleanTitle) existing.title = cleanTitle;
+      if (!existing.date && cleanDate) existing.date = cleanDate;
+      if (!existing.excerpt && cleanExcerpt) existing.excerpt = cleanExcerpt;
+      return existing;
     }
-    seenCitationUrl.add(cleanUrl);
-    structuredCitations.push({
+    const citation = {
       url: cleanUrl,
       ...(cleanTitle ? { title: cleanTitle } : {}),
       ...(cleanDate ? { date: cleanDate } : {}),
       ...(cleanExcerpt ? { excerpt: cleanExcerpt } : {}),
       origin,
-    });
+    };
+    citationsByUrl.set(cleanUrl, citation);
+    return citation;
   };
 
-  const observeAnnotation = (ann, origin = 'annotation') => {
+  const observeAnnotation = (ann, origin = 'annotation', part) => {
     if (!ann || typeof ann !== 'object') return;
     const target = ann.url_citation && typeof ann.url_citation === 'object' ? ann.url_citation : ann;
     if (target.url) {
-      pushCitation({
+      const citation = pushCitation({
         url: target.url,
         title: target.title || target.site_name || target.text || '',
         date: target.published_at || target.publish_date || target.date || '',
         excerpt: target.cited_text || target.snippet || target.content || '',
         origin,
       });
+      collectCitationRefs(citation, target, part);
+      if (target !== ann) collectCitationRefs(citation, ann, part);
     }
   };
 
@@ -600,13 +602,14 @@ export function createSearchEvidenceCollector({ protocol = 'responses', source =
       } else if (s && typeof s === 'object') {
         const u = s.url || s.link || s.href || '';
         if (u) {
-          pushCitation({
+          const citation = pushCitation({
             url: u,
             title: s.title || s.name || s.site_name || '',
             date: s.published_at || s.publish_date || s.date || s.page_age || '',
             excerpt: s.snippet || s.excerpt || s.content || s.cited_text || '',
             origin,
           });
+          collectCitationRefs(citation, s);
           count++;
         }
       }
@@ -622,7 +625,8 @@ export function createSearchEvidenceCollector({ protocol = 'responses', source =
       const action = item.action && typeof item.action === 'object' ? item.action : null;
       const sourcesCount = observeSourcesList(action?.sources || item.sources, 'search_action_source');
       if (action?.url) {
-        pushCitation({ url: action.url, title: action.title || '', origin: 'search_action_url' });
+        const citation = pushCitation({ url: action.url, title: action.title || '', origin: 'search_action_url' });
+        collectCitationRefs(citation, action);
       }
       const query = cleanStr(
         action?.query
@@ -652,12 +656,14 @@ export function createSearchEvidenceCollector({ protocol = 'responses', source =
       return true;
     }
     if (itemType === 'message' && Array.isArray(item.content)) {
-      for (const part of item.content) {
+      for (const [index, part] of item.content.entries()) {
+        const key = rememberPart(item.id, index, part?.text);
         if (Array.isArray(part?.annotations)) {
-          for (const ann of part.annotations) observeAnnotation(ann, 'message_annotation');
+          for (const ann of part.annotations) observeAnnotation(ann, 'message_annotation', key);
         }
       }
     }
+    if (itemType === 'function_call' && item.name === 'send') rememberSend(item.id, item.arguments);
     if (Array.isArray(item.citations)) {
       observeSourcesList(item.citations, 'item_citation');
     }
@@ -681,7 +687,10 @@ export function createSearchEvidenceCollector({ protocol = 'responses', source =
         matched = true;
         toolObserved = true;
         const sourcesCount = observeSourcesList(call.sources || call.results, 'deepseek_source');
-        if (call.url) pushCitation({ url: call.url, title: call.title || '', origin: 'deepseek_url' });
+        if (call.url) {
+          const citation = pushCitation({ url: call.url, title: call.title || '', origin: 'deepseek_url' });
+          collectCitationRefs(citation, call);
+        }
         const rawStatus = String(call.status || entry.status || '').toLowerCase();
         const errObj = call.error || entry.error;
         const failed = rawStatus === 'failed' || rawStatus === 'error' || Boolean(errObj);
@@ -809,6 +818,29 @@ export function createSearchEvidenceCollector({ protocol = 'responses', source =
     return false;
   };
 
+  function rememberPart(itemId, index, text) {
+    if (!itemId) return undefined;
+    const key = itemId + ':' + (index ?? 0);
+    if (typeof text === 'string' && text.includes('\uE200cite')) {
+      if (!citationParts.has(key)) citationParts.set(key, new Set());
+      citationParts.get(key).add(text);
+    }
+    return key;
+  }
+
+  function rememberSend(itemId, args) {
+    // An annotation on a function call may use offsets into the wire JSON
+    // or into the decoded message. Keep both scoped to that output item.
+    rememberPart(itemId, 0, args);
+    if (typeof args !== 'string') return;
+    try {
+      const parsed = JSON.parse(args);
+      const message = parsed?.message ?? parsed;
+      rememberPart(itemId, 0, message?.text);
+      rememberPart(itemId, 0, message?.details);
+    } catch {}
+  }
+
   function observeStreamEvent(event) {
     if (!event || typeof event !== 'object') return false;
     let sawSearchSignal = false;
@@ -835,8 +867,10 @@ export function createSearchEvidenceCollector({ protocol = 'responses', source =
         sawSearchSignal = true;
       }
     }
+    if (evType === 'response.output_text.done') rememberPart(event.item_id, event.content_index, event.text);
+    if (evType === 'response.function_call_arguments.done' && event.name === 'send') rememberSend(event.item_id, event.arguments);
     if (evType === 'response.output_text.annotation.added' && event.annotation) {
-      observeAnnotation(event.annotation, 'response_annotation');
+      observeAnnotation(event.annotation, 'response_annotation', rememberPart(event.item_id, event.content_index));
       sawSearchSignal = true;
     }
     if ((evType === 'response.completed' || evType === 'response.done' || evType === 'response.incomplete') && event.response) {
@@ -939,7 +973,9 @@ export function createSearchEvidenceCollector({ protocol = 'responses', source =
 
   function finalize(finalText = '') {
     const text = typeof finalText === 'string' ? finalText.trim() : '';
-    const textUrls = extractPlainTextUrls(text).filter(url => !seenCitationUrl.has(url));
+    const textUrls = extractPlainTextUrls(text).filter(url => !citationsByUrl.has(url));
+    const structuredCitations = [...citationsByUrl.values()];
+    for (const citation of structuredCitations) resolveCitationSpans(citation, citationParts, finalText);
     const toolCalls = [...callsByKey.values()];
     const hasRealXPostCitation = structuredCitations.some(c => isXPostUrl(c.url));
     const toolExecuted = Boolean(toolCompleted && !toolError);

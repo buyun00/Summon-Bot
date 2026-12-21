@@ -47,6 +47,9 @@ export async function prepareRequest(turn, request, compress) {
     const nextCycleIds = (turn.boundary.current || []).map(event => event.id);
     job.currentCycleEventIds = nextCycleIds;
     const nextCycleKey = [...nextCycleIds].sort().join('|');
+    if (nextCycleKey !== turn.currentCycleKey || turn.authorizedView !== turn.boundary.view_revision) {
+      job.replyCitations = [];
+    }
     if (nextCycleKey !== turn.currentCycleKey) {
       turn.currentCycleKey = nextCycleKey;
       turn.cycleSentMessage = false;

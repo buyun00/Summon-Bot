@@ -1,21 +1,25 @@
 import { textMessage } from '../context/projection.mjs';
+import { renderSearchCitations } from '../../../capabilities/services/search-citations.mjs';
 
 export function recordMessage(turn, event) {
   const { engine, job, inbox, runId, conversation, isRoomConversation, completedEvents } = turn;
   if (event.type === 'message_end' && event.message.role !== 'system' && event.message.role !== 'user') {
     const message = engine.clean(event.message);
+    if (message.role === 'assistant' && Array.isArray(message.nativeSearchEvidence) && message.nativeSearchEvidence.length) {
+      // message_end precedes execution of this response's send tool calls.
+      // Keep the original model output intact for the transcript.
+      job.replyCitations = message.nativeSearchEvidence.flatMap(item => item.structured_citations || []);
+      turn.pendingNativeSearchEvidence = message.nativeSearchEvidence.map(item => ({
+        source: item.source || 'web',
+        tool_execution_status: item.tool_execution_status || (item.tool_executed ? 'completed' : 'not_observed'),
+        evidence_status: item.evidence_status || 'unknown',
+        ...(Array.isArray(item.tool_calls) && item.tool_calls.length ? { tool_calls: item.tool_calls } : {}),
+        ...(Array.isArray(item.structured_citations) && item.structured_citations.length ? { structured_citations: item.structured_citations } : {}),
+        ...(Array.isArray(item.text_urls) && item.text_urls.length ? { text_urls: item.text_urls } : {}),
+        ...(item.tool_error ? { tool_error: item.tool_error } : {}),
+      }));
+    }
     if (message.role === 'assistant' && message.stopReason === 'aborted' && (job.preemptedForActivity || job.fastReadInterrupted)) {
-      if (Array.isArray(message.nativeSearchEvidence) && message.nativeSearchEvidence.length) {
-        turn.pendingNativeSearchEvidence = message.nativeSearchEvidence.map(item => ({
-          source: item.source || 'web',
-          tool_execution_status: item.tool_execution_status || (item.tool_executed ? 'completed' : 'not_observed'),
-          evidence_status: item.evidence_status || 'unknown',
-          ...(Array.isArray(item.tool_calls) && item.tool_calls.length ? { tool_calls: item.tool_calls } : {}),
-          ...(Array.isArray(item.structured_citations) && item.structured_citations.length ? { structured_citations: item.structured_citations } : {}),
-          ...(Array.isArray(item.text_urls) && item.text_urls.length ? { text_urls: item.text_urls } : {}),
-          ...(item.tool_error ? { tool_error: item.tool_error } : {}),
-        }));
-      }
       turn.last = message;
       return;
     }
@@ -42,17 +46,6 @@ export function recordMessage(turn, event) {
       convPatch.last_model_call_at = Date.now();
       if (Object.keys(convPatch).length) {
         inbox.putConversation({ id: conversation.id, ...convPatch });
-      }
-      if (Array.isArray(message.nativeSearchEvidence) && message.nativeSearchEvidence.length) {
-        turn.pendingNativeSearchEvidence = message.nativeSearchEvidence.map(item => ({
-          source: item.source || 'web',
-          tool_execution_status: item.tool_execution_status || (item.tool_executed ? 'completed' : 'not_observed'),
-          evidence_status: item.evidence_status || 'unknown',
-          ...(Array.isArray(item.tool_calls) && item.tool_calls.length ? { tool_calls: item.tool_calls } : {}),
-          ...(Array.isArray(item.structured_citations) && item.structured_citations.length ? { structured_citations: item.structured_citations } : {}),
-          ...(Array.isArray(item.text_urls) && item.text_urls.length ? { text_urls: item.text_urls } : {}),
-          ...(item.tool_error ? { tool_error: item.tool_error } : {}),
-        }));
       }
       turn.last = message;
       if (['stop', 'toolUse'].includes(message.stopReason)) for (const id of turn.modelEventIds) completedEvents.add(id);
@@ -178,9 +171,10 @@ function finishRoomTools(turn, message, toolResults) {
 }
 
 function responseResult(message, events) {
+  const text = message.content.filter(part => part.type === 'text').map(part => part.text).join('\n');
   return {
     eventIds: [...events],
-    text: message.content.filter(part => part.type === 'text').map(part => part.text).join('\n'),
+    text: renderSearchCitations(text, message.nativeSearchEvidence?.flatMap(item => item.structured_citations || [])),
     model: message.model,
     response_id: message.responseId,
     ...(Array.isArray(message.nativeSearchEvidence) && message.nativeSearchEvidence.length

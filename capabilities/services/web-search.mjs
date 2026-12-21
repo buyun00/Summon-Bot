@@ -3,6 +3,7 @@ import {
   officialDeepSeekCompletions, readConnectionCatalog,
 } from '../../bot/src/agent/connections.mjs';
 import { reject } from '../platform/contract.mjs';
+import { renderSearchCitations } from './search-citations.mjs';
 import {
   classifySearchError, createSearchEvidenceCollector, isVerifiedNativeToolRecord,
   resolveEffectiveConnectionEndpoint, resolveNativeSearchAdapter,
@@ -446,11 +447,11 @@ async function callNativeSearchViaPiSdk(conn, modelId, adapter, {
   const finalText = (message?.content || [])
     .filter(p => p?.type === 'text' && typeof p.text === 'string')
     .map(p => p.text)
-    .join('\n\n')
-    .trim();
+    .join('\n\n');
 
   const evidence = collector.finalize(finalText);
-  return { text: finalText, evidence, model: effectiveModelId, api: model.api, baseUrl: model.baseUrl };
+  return { text: renderSearchCitations(finalText, evidence.structured_citations).trim(), evidence,
+    model: effectiveModelId, api: model.api, baseUrl: model.baseUrl };
 }
 
 function formatUnavailableOptions(surface, { internalEngineCall = false } = {}) {
