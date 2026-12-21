@@ -24,6 +24,7 @@ function dialog(context) {
 // Minimal tree operations used by the actual keyed reconciler, including node identity and order.
 function sidebarFixture(context) {
   const search = control();
+  search.setAttribute = (name, value) => { search[name] = value; };
   function element(tag = '') {
     const children = [];
     return {
@@ -64,7 +65,7 @@ function sidebarFixture(context) {
 }
 
 test('sidebar preserves unchanged contacts and orders the hub, pins, other rooms and archive drawer', async () => {
-  const { context, state, room, ui, act } = await page();
+  const { context, state, room, ui, act, events } = await page();
   const { sidebar, scroll, controls, strip } = sidebarFixture(context);
   context.SummonHub.renderNodeFilterBar = () => '<node>';
   state.rooms.push({ ...room, id: 'room-default-summon', name: 'Hub', pending_prompt: { kind: 'confirm' } },
@@ -77,14 +78,22 @@ test('sidebar preserves unchanged contacts and orders the hub, pins, other rooms
   assert.deepEqual([sidebar.writes, controls.writes, strip.writes], [1, 1, 1]);
   assert.match(first.markup, /待确认/);
   assert.equal(scroll.markup.match(/data-action="toggle-search"/g)?.length, 1);
-  await act('home-pin', { key: 'room:' + room.id });
+  room.revision = 1;
+  context.refresh = async () => {
+    room.shelf_policy = 'pinned';
+    context.renderTopbar();
+  };
+  await act('home-pin', { id: room.id, key: 'room:' + room.id });
+  assert.deepEqual(events, [['/api/rooms/r%2F1/shelf-policy', 'PATCH', { shelf_policy: 'pinned', revision: 1 }, undefined]]);
   assert.match(scroll.children[1].markup, /pinned-tile/);
   assert.match(scroll.children[2].markup, /&lt;Archive&gt;/);
   assert.match(scroll.children[3].markup, /System/);
   ui.archiveDrawerOpen = true;
   context.renderTopbar();
-  assert.equal(scroll.children.length, 1);
-  assert.match(scroll.markup, /close-archive-assistant/);
+  assert.equal(scroll.children.length, 3);
+  assert.match(scroll.children[0].markup, /close-archive-assistant/);
+  assert.match(scroll.children[1].markup, /id="room-search"/);
+  assert.match(scroll.children[2].markup, /data-id="old"/);
   assert.doesNotMatch(scroll.markup, /pinned-tile/);
 });
 

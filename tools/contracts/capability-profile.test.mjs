@@ -13,7 +13,7 @@ const engine = {
   id: 'sample', name: 'Sample', protocol: 'bridge', installed: true, available: true,
   script_ready: true, script: 'bridge.mjs', detected_path: join(tools, 'sample.exe'),
 };
-const connection = { id: 'c', kind: 'api', model: 'm', web: true, x: false };
+const connection = { id: 'c', kind: 'codex', model: 'm', baseUrl: 'https://example.invalid' };
 let host;
 
 // Use synthetic paths. The real profile and its submodules run against one in-memory
@@ -52,13 +52,6 @@ const adapters = {
     probeAcpCapabilities: async request => {
       host.acpCalls.push(request);
       return host.acp();
-    },
-  },
-  '../services/web-search.mjs': { supportsSearchSource: (conn, source) => Boolean(conn?.[source]) },
-  '../../bot/src/agent/connections.mjs': {
-    connectionModel: conn => {
-      if (conn.invalid) throw new Error('no model');
-      return { id: conn.model, api: conn.resolvedApi || conn.api, baseUrl: conn.baseUrl };
     },
   },
   '../shared/vision-cache.mjs': {
@@ -380,18 +373,19 @@ test('bulk probes only start fresh discovery for available saved Codex entries a
 test('connection features follow effective API, vision cache, model-specific failures and configured providers', t => {
   const { profile, platform, connections } = setup(t);
   const conn = connections[0];
-  Object.assign(conn, { resolvedApi: 'resolved', api: 'old', baseUrl: 'base' });
-  connections.push({ id: 'disabled', x: true, disabled: true, invalid: true });
-  host.vision.set('c/m/resolved/base', { status: 'supported', checked_at: instant });
+  conn.api = 'openai-completions';
+  connections.push({ id: 'disabled', kind: 'grok', model: 'g', disabled: true, contextWindow: 1 });
+  host.vision.set('c/m/openai-codex-responses/' + conn.baseUrl, { status: 'supported', checked_at: instant });
   const current = profile.refreshConnections();
   assert.deepEqual(current.connections.c.input_modalities, ['text', 'image']);
-  assert.equal(current.connections.c.api, 'resolved');
+  assert.equal(current.connections.c.api, 'openai-codex-responses');
   assert.equal(current.connections.disabled.vision.status, 'unprobed');
   assert.deepEqual(profile.hostSearchCapabilities(), { web_search: true, x_search: false });
   assert.equal(profile.markConnectionNativeTool('c', 'unsupported-tool'), null);
   assert.equal(profile.connectionSupportsSearch(conn, 'x'), false);
   const record = profile.markConnectionNativeTool('c', 'web_search', { status: 'unsupported', error_code: 's'.repeat(100) });
   assert.deepEqual(record.native_tools.web_search, {
+    ...current.connections.c.native_tools.web_search, adapter: 'codex_responses_web_search',
     status: 'unsupported', error_code: 's'.repeat(80), checked_at: instant, model: 'm',
   });
   assert.equal(profile.connectionSupportsSearch(conn), false);
@@ -400,8 +394,10 @@ test('connection features follow effective API, vision cache, model-specific fai
   assert.equal(profile.connectionSupportsSearch(conn), true);
   const next = profile.refreshConnections({ write: false }).connections.c;
   assert.equal(next.native_tools.web_search.status, 'unknown');
+  assert.deepEqual(next.model_tools.m.web_search, record.native_tools.web_search);
   assert.deepEqual(next.input_modalities, ['text']);
-  assert.equal(profile.markConnectionNativeTool('missing', 'x_search', { status: 'bad' }).native_tools.x_search.status, 'unknown');
+  assert.equal(profile.markConnectionNativeTool('c', 'web_search', { status: 'bad' }).native_tools.web_search.status, 'unknown');
+  assert.equal(profile.markConnectionNativeTool('missing', 'x_search', { status: 'supported' }), null);
   platform.models.catalog = () => { throw new Error('empty'); };
   assert.equal(profile.refreshConnections(), profile.read());
 });

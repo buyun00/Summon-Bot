@@ -78,9 +78,13 @@ test('room stop fences new work synchronously, skips covered sessions and reconc
 });
 
 test('archiving stops the room before notifying webhook listeners, restoring does not stop it again', async t => {
-  const { platform, chat, runtime, record, events, group } = fixture(t);
+  const { platform, chat, runtime, emit, record, events, group } = fixture(t);
   chat.archiveRoom = () => group;
-  chat.restoreRoom = () => group;
+  chat.restoreRoom = (id, revision, actor, options) => {
+    assert.deepEqual([id, revision, actor, options], [room.id, 2, user, { publish: false }]);
+    return group;
+  };
+  chat.publishRoom = saved => { emit('room', saved); return saved; };
   platform.deliveries.purgeArchivedRoomDeliveries = record('archive');
   platform.deliveries.pauseRoomTimeWakeups = record('pause');
   platform.tasks.cancelAllForRoomSync = record('cancel');
@@ -94,7 +98,10 @@ test('archiving stops the room before notifying webhook listeners, restoring doe
   ]);
   events.length = 0;
   assert.equal(await platform.restoreRoom(room.id, 2), group);
-  assert.deepEqual(events, [['room', group], ['webhooks', { room_id: room.id, action: 'room_restored' }]]);
+  assert.equal(events[0][0], 'field');
+  assert.equal(events[0][1].action, 'post');
+  assert.equal(events[0][1].domain, 'room.work');
+  assert.deepEqual(events.slice(1), [['room', group], ['webhooks', { room_id: room.id, action: 'room_restored' }]]);
 });
 
 test('retry checks the room epoch, gate and mandate version before resuming the owning conversation', t => {

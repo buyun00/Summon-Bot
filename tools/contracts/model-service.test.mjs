@@ -21,6 +21,11 @@ test('first setup, old catalog normalization and cached usage restoration', asyn
 
 test('API connection discovery uses the supplied protocol before saving and never persists a key in catalog data', async t => {
   const models = editing(t, { connections: [], activeId: null });
+  // Keep the post-save server tool lookup separate from the initial request with the supplied key.
+  t.mock.method(models, 'choices', async (id, discover) => {
+    host.trace.push('choices:' + id + ':' + discover);
+    return { source: 'provider', models: [] };
+  });
   let request;
   host.response = (url, init) => { request = [url, init]; return { data: [{ slug: 'discovered' }] }; };
   const result = await models.save({ id: 'custom', kind: 'api', api: 'anthropic-messages', apiKey: ' example ', baseUrl: 'https://example.invalid/' });
@@ -33,7 +38,8 @@ test('API connection discovery uses the supplied protocol before saving and neve
   assert.equal(entry('custom').apiKey, undefined);
   assert.ok(host.authorized.has('custom'));
   assert.equal(host.probes[0].force, true);
-  assert.deepEqual(host.trace.slice(1), ['vision:discovered', 'commit', 'models.changed', 'refresh:false', 'snapshot']);
+  assert.deepEqual(host.trace, ['fetch:https://example.invalid/v1/models', 'vision:discovered', 'commit',
+    'models.changed', 'choices:custom:true', 'refresh:false', 'snapshot']);
 });
 
 test('new activation failure persists a non-active connection but suppresses success callbacks', async t => {

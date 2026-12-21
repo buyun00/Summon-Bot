@@ -66,7 +66,7 @@ function fixture() {
   const log = [], saved = new Map();
   const note = name => (...args) => log.push([name, ...args]);
   const engine = { id: 'demo', enabled_override: false, available: true, protocol: 'acp' };
-  const catalog = { activeId: 'm', connections: [{ id: 'm', name: 'Model' }] };
+  const catalog = { activeId: 'm', connections: [{ id: 'm', name: 'Model', kind: 'grok', model: 'g' }] };
   const store = {
     get: (kind, id) => saved.get(kind + ':' + id),
     save(kind, item) { note('save')(kind, item.id); saved.set(kind + ':' + item.id, { ...store.get(kind, item.id), ...item }); },

@@ -163,7 +163,10 @@ test('conversation identities and search account for node, hidden rows, hub and 
   sequence(block('var allEntries:'), 'store.onlineNodes.count > 1', 'store.mixedGroupRooms', 'store.isConnected && sameNode',
     'multiOnline && !nodeID.isEmpty', '"room:\\(nodeID):\\(room.id)"', '$0.sortDate > $1.sortDate', 'localizedStandardCompare');
   sequence(block('var filteredEntries:'), 'return visibleEntries', '$0.title.localizedCaseInsensitiveContains', '$0.preview.localizedCaseInsensitiveContains');
-  sequence(block('var pinnedEntries:'), 'guard trimmedQuery.isEmpty', 'org.pinnedKeys.compactMap', '!$0.isHub');
+  sequence(block('var nonHubProjectVisible:'), 'visibleEntries.filter', '!$0.isHub && !$0.isFocus');
+  sequence(block('var pinnedEntries:'), 'guard trimmedQuery.isEmpty', 'nonHubProjectVisible.map',
+    '!$0.isSystem && $0.room.isPinnedByPolicy', 'org.pinnedKeys.compactMap', '$0.isSystem || serverPinnedKeys.contains($0.key)',
+    'return byLocalOrder + serverExtra');
   assert.ok(block('var defaultFolderEntries:').includes('!assigned.contains($0.key) && !$0.isSystem'));
   assert.ok(block('var systemFolderEntries:').includes('!assigned.contains($0.key) && $0.isSystem'));
 });

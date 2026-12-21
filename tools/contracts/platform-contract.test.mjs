@@ -26,7 +26,7 @@ test('the platform exposes the versioned tool registry in a stable order', () =>
   assert.deepEqual([...platform.readTools], ['find', 'read']);
   assert.deepEqual(toolNames, [
     'find', 'read', 'send', 'save_file', 'create_bot', 'configure_bot', 'create_room', 'configure_room',
-    'open_session', 'configure_session', 'update_task', 'send_input', 'stop_session', 'set_wakeup',
+    'detach_to_focus', 'open_session', 'configure_session', 'update_task', 'send_input', 'stop_session', 'set_wakeup',
     'configure_workspace', 'record_memory', 'manage_settings', 'manage_hub', 'manage_update',
     'manage_webhooks', 'manage_field', 'web_search',
   ]);

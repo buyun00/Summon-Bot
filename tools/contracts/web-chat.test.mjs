@@ -33,7 +33,7 @@ test('desktop drops prefer the deepest authorized workspace and reject traversal
 
 test('rich messages escape HTML, keep inline formatting and hide restricted reference labels', async () => {
   const { context } = await page();
-  assert.equal(context.richText('**Hi** <b>'), '<strong>Hi</strong> &lt;b&gt;');
+  assert.equal(context.richText('**Hi** <b>'), '<p><strong>Hi</strong> &lt;b&gt;</p>');
   assert.equal(context.safeHref('//outside.invalid'), '');
   assert.equal(context.safeHref('/view?id=1'), '/view?id=1');
   assert.equal(context.safeHref('javascript:alert(1)'), '');

@@ -26,7 +26,6 @@ const overrides = new Map([
   ['/user-profile.mjs', "export const userDisplayName = () => 'User';"],
   ['/system-prompt.mjs', "export const buildSystemSections = () => ({ shared: 'policy', identity: 'bot' });"],
   ['/prompt-context.mjs', "export const collectPromptContext = () => ({ newFacts: [], duty: '', currentFolderBundle: {} });"],
-  ['/turn-tools.mjs', 'export const getPiWatch = () => null, createTurnTools = () => ({ tools: [], refreshToolProgress() {}, isPiToolsExhausted: () => false });'],
   ['/model.mjs', "export const boundModel = (_, model) => model, lowestThinkingLevel = () => 'off';"],
 ]);
 const hooks = registerHooks({
@@ -51,7 +50,7 @@ function fixture() {
     currentRoomActivitySeq: () => 12,
   };
   const engine = Object.assign(Object.create(BotEngine.prototype), {
-    model: {}, platform, emit() {}, clean: Object.assign(value => value, { error: value => value }),
+    model: {}, platform, toolSpecs: [], emit() {}, clean: Object.assign(value => value, { error: value => value }),
     provider: { stream: (_, ctx, options) => ({
       result: () => options.beforeFetch().then(() => ({ stopReason: 'stop', generationBudget: { input: 7, output: 4 } })),
     }) },
