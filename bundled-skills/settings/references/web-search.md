@@ -1,6 +1,6 @@
 # 聊天连接的官方联网搜索工具速查
 
-首轮核对日期为 2026-12-21。下表记录厂商公布的调用方式，供接入、排障和更新时按需查阅。收录某一协议不代表 Summon 已实现该适配，也不代表当前账号、地域和模型已开通。此次仅核对公开资料，未用用户账号发送探测请求。
+核对日期为 2026-12-21。下表以厂商公开资料为基础，标有“实测”的条目另有授权聊天请求的结果。实测结论只适用于列出的入口、协议、模型和参数组合。是否已接入 Summon 搜索路由、其他账号是否开通，需分别确认。
 
 **工作引擎默认可以承接联网任务。** 主对话可以直接启动或续接已启用、获授权的合适引擎，无需先查这张表、枚举引擎工具或试搜。引擎自行选用搜索、网页读取或其他工具。用户禁网、当前会话受限和明确失败仍须尊重。默认可派工只影响任务选择，回答时须依据实际返回的来源，缓存命中不能证明刚刚访问过原网页。
 
@@ -15,7 +15,7 @@
 
 | 连接与官方依据 | 工具名、参数与适用边界 |
 | --- | --- |
-| [ChatGPT 与 Codex](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan) · [开放应用的 ChatGPT 授权推理](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) | Summon 的 `openai-codex-responses` 订阅连接单独记录。Codex 工作引擎能搜，不能据此认定订阅聊天也接受 `web_search`。官方开放应用授权流程另有公开 `/v1/responses` 入口。仅在对应授权和协议允许时参考 OpenAI 行，现有订阅聊天的原生搜索保持待确认。 |
+| [ChatGPT 与 Codex](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan) · [开放应用的 ChatGPT 授权推理](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) | **订阅聊天实测可用。** `openai-codex-responses` 的 `gpt-6.3-astra`、`gpt-6.1-terra` 均可直接传 `{"tools":[{"type":"web_search"}]}`，无需另写 `name`、`parameters` 或启动工作引擎。检查 `response.web_search_call.completed` 和搜索项的 `action.type`，另查 `url_citation`。`gpt-6.3-astra` 还可将 `{"type":"web_search","external_web_access":true}` 与一个普通函数一起声明。公开 `/v1/responses` 授权入口和工作引擎的能力独立判断。 |
 | [Grok 订阅](https://docs.grok.com/x-subscription/overview) · [网页搜索](https://docs.grok.com/developers/tools/web-search) · [X 搜索](https://docs.grok.com/developers/tools/x-search) | Summon 现有 Grok 订阅桥采用 Responses 格式。候选分别是 `{"type":"web_search"}` 和 `{"type":"x_search"}`。分别核对订阅入口是否实际执行，不继承 xAI API 或 Grok Build 的成功记录。 |
 | [Claude 付费计划与 API](https://support.claude.com/en/articles/9876003-why-is-claude-api-usage-billed-separately-from-my-paid-claude-plan) · [Claude Code 工具](https://code.claude.com/docs/en/tools-reference) | Claude Code 的 `WebSearch`、`WebFetch` 由引擎自行使用。Claude 聊天订阅、Claude Code 的登录和开发者 API 权限分别判断。只有 Messages API 连接套用下方版本化定义。 |
 | [Google AI Pro](https://support.google.com/googleone/answer/14534406) · [Gemini API](https://ai.google.dev/gemini-api/docs/billing) | 按实际授权的开发者项目和接口查下方 Gemini 行。不能从 Gemini 应用的搜索体验或订阅等级推断 API 工具权限和额度。 |
@@ -25,7 +25,7 @@
 | [Kimi Code](https://www.kimi.com/code/docs/kimi-code-cli/reference/tools.html) | CLI 的 `WebSearch` 接收 `query: string`，取决于宿主提供的搜索实现。Kimi 开放平台 Responses 用另一种声明。 |
 | [智谱 GLM Coding Plan](https://docs.bigmodel.cn/cn/coding-plan/mcp/search-mcp-server) · [Z.AI Coding Plan](https://docs.z.ai/devpack/mcp/search-mcp-server) | 套餐 MCP 工具 `webSearchPrime`。国内端点为 `https://open.bigmodel.cn/api/mcp/web_search_prime/mcp`，国际端点为 `https://api.z.ai/api/mcp/web_search_prime/mcp`。实际参数名、类型和必填项以各自 `tools/list` 的 `inputSchema` 为准。结果可含标题、链接和摘要。 |
 | [MiniMax 国内 M Plan](https://platform.minimaxi.com/docs/guides/token-plan-mcp-guide) · [海外 Token Plan](https://platform.minimax.io/docs/token-plan/mcp-guide) · [官方 MCP 实现](https://github.com/MiniMax-AI/MiniMax-Coding-Plan-MCP/blob/main/minimax_mcp/server.py) | MCP 工具 `web_search` 必填 `query: string`。官方实现把它映射为 `POST /v1/coding_plan/search` 的 `{"q":"搜索词"}`，结果见 `organic`。不要把这个字段混入聊天请求。 |
-| [OpenCode Go](https://opencode.ai/docs/console/go/) · [OpenCode Console 搜索](https://opencode.ai/docs/console/websearch/) | Go、Zen 的模型推理和 OpenCode 引擎分别处理。Console 搜索是独立的 `POST https://opencode.ai/console/api/websearch`，请求 `{"query":"搜索词"}`，返回 `results[].url/title/content`。需要相应工作区权限和额度。经 Go 使用 DeepSeek 时不能照搬 DeepSeek 直连参数。 |
+| [OpenCode Go](https://opencode.ai/docs/console/go/) · [OpenCode Console 搜索](https://opencode.ai/docs/console/websearch/) | **Go 聊天实测未确认。** `deepseek-v4.1-flash` 的 Chat Completions 分别传工具类型 `deepseek_web_search`、`web_search` 或顶层 `web_search_options: {}`，均返回 HTTP 200，均未见原生搜索记录或结构化引用。不能沿用 DeepSeek 直连的结论。OpenCode 工作引擎单独判断。Console 搜索是独立的 `POST https://opencode.ai/console/api/websearch`，请求 `{"query":"搜索词"}`，返回 `results[].url/title/content`，需要相应工作区权限和额度。 |
 | [OpenRouter 服务端搜索](https://openrouter.ai/docs/guides/features/server-tools/web-search) | Chat Completions 和 Responses 支持 `{"tools":[{"type":"openrouter:web_search"}]}`。可在该工具的 `parameters` 内设 `engine`、`max_results`、`max_total_results`、`search_context_size` 和域名过滤。看 `usage.server_tool_use_details.web_search_requests` 与具体来源。默认引擎可能使用第三方检索。 |
 | [小米 MiMo Code 官方变更说明](https://github.com/XiaomiMiMo/MiMo-Code/blob/main/docs/compose/spec/remove-xiaomi-websearch.md) | MiMo Code 自身的工具实现曾调整。此次未确认可通用于 MiMo 直连和 Token Plan 的厂商请求定义。保留待确认，不能把客户端工具名或第三方示例当作协议。 |
 
@@ -42,6 +42,8 @@
 | Messages | `{"tools":[{"type":"deepseek_web_search","name":"deepseek_web_search"}]}` | `server_tool_use`、`web_search_tool_result`、`citations`。读链接工具同样让 `name` 与 `type` 同名。 |
 
 不要用 `tool_choice` 强制指定这两个工具。Chat Completions 使用这些工具时不能同时传 `web_search_options`。程序主动检索另见[独立搜索与抓取接口](https://api-docs.deepseek.com/zh-cn/guides/search/)。
+
+**直连 Chat Completions 实测可用。** `deepseek-flash` 关闭思考时可单独声明 `{"tools":[{"type":"deepseek_web_search"}]}`。同一请求再声明普通 `function` 会收到 HTTP 400，服务端要求开启思考。使用 `{"thinking":{"type":"enabled"}}` 后，两类工具可以共同声明并完成搜索。流式响应看 `choices[].delta.server_tool_calls`、`delta.annotations` 和 `usage.server_tool_use.tool_search`。保留用户选择的思考模式。关闭思考且需保留普通工具时，可用同一连接单独搜索或直接派给工作引擎。
 
 ### 千问与豆包
 

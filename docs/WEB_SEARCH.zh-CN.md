@@ -1,6 +1,6 @@
 # Summon Bot 联网搜索系统修改方案
 
-**本文为设计讨论稿，尚未实施。** 方案细化[工作引擎调度与联网搜索开发约定](DEVELOPMENT.zh-CN.md#engine-dispatch)。范围仅限公开网页和 X 原帖检索，群历史、记忆、文件及知识库检索沿用各自入口。
+**本文为设计讨论稿，路由改造尚未实施。** 第 3 节记录了已完成的聊天接口实测。方案细化[工作引擎调度与联网搜索开发约定](DEVELOPMENT.zh-CN.md#engine-dispatch)。范围仅限公开网页和 X 原帖检索，群历史、记忆、文件及知识库检索沿用各自入口。
 
 **目标是让最适合完成任务的模型或工作引擎直接取得证据。** Summon 提供当前可用的能力、上下文、授权和派工入口。工作引擎启动次数不作为优化指标。平台无需预测自己的搜索能否答对，也不建设独立的抓取、索引、排序或深度研究服务。
 
@@ -32,7 +32,28 @@
 
 厂商工具名、请求参数、响应字段和官方出处统一维护在[内置联网搜索工具速查](../bundled-skills/settings/references/web-search.md)。该文件随设置技能分发，按需读取。接入时先匹配官方入口和已知声明。没有明确证据的组合保留未知，等真实任务需要时再确认。工作引擎不经过这套探测流程。
 
-在[模型接入与订阅授权](../capabilities/models/service.mjs)时自动读取当前协议和服务端工具声明。按**连接、实际接口地址、协议、实际模型、工具**分别记录能力、调用方式、依据和更新时间。网页搜索与 X 原帖搜索分别判断。即使 Codex 工作引擎能联网，同账号的 `openai-codex-responses` 聊天连接仍需独立确认。
+### 2026-12-21 聊天接口实测
+
+**Codex 订阅可直接调用原生网页搜索。** 主对话和 Pi 所用的 `gpt-6.3-astra`、该连接默认的 `gpt-6.1-terra` 都返回了服务端搜索完成事件。DeepSeek 直连也有明确执行记录。OpenCode Go 仍待确认。当前[搜索服务的协议筛选](../capabilities/services/web-search.mjs#L107)仍会排除本次三条连接，日常聊天中的 Summon `web_search` 尚不能通过该路由使用这些原生能力。
+
+本次使用 Summon Bot 0.9.8（311）随附的 Pi SDK 和已有聊天授权，在 `onPayload` 中为单次请求加入工具声明，通过 SSE 观察服务端事件。公开问题要求从 Python 官网查询 3.14 系列最新稳定版并给出来源。未启动工作引擎，未调用独立搜索服务。混合请求只额外声明了一个名为 `read` 的普通函数，未执行本地读取。结果用于判断原生工具是否执行，不评价答案准确率或搜索覆盖面。
+
+| 聊天入口与模型 | 请求条件 | 实际返回 |
+| --- | --- | --- |
+| Codex 订阅 · `gpt-6.3-astra` | `openai-codex-responses`，仅 `{"tools":[{"type":"web_search"}]}` | HTTP 200。`search` 和 `find_in_page` 均完成，有 Python 官网下载页地址。本次未见 `url_citation`。 |
+| Codex 订阅 · `gpt-6.1-terra` | 同上 | HTTP 200。`search` 和 `open_page` 均完成，收到指向 Python 官网发布页的 `url_citation`。 |
+| Codex 订阅 · `gpt-6.3-astra` | 在普通函数旁追加 `{"type":"web_search","external_web_access":true}` | HTTP 200。收到 `response.web_search_call.completed`、动作 `search` 和 `response.output_text.annotation.added` 中的 URL 引用。该参数获接受，无法据此断定每个页面都实时回源。 |
+| DeepSeek 直连 · `deepseek-flash` | `openai-completions`，关闭思考，仅 `{"tools":[{"type":"deepseek_web_search"}]}` | HTTP 200。`choices[].delta.server_tool_calls` 有已完成的搜索及来源，`usage.server_tool_use.tool_search` 为 2。 |
+| DeepSeek 直连 · `deepseek-flash` | 同时声明普通函数和 `deepseek_web_search` | `thinking.type=disabled` 返回 HTTP 400，明确要求混用时开启思考。设为 `enabled` 后返回 HTTP 200，有已完成的 `deep_search`、`url_citation` 和 3 次搜索用量。 |
+| OpenCode Go · `deepseek-v4.1-flash` | `openai-completions`，分三次独立尝试 `tools[].type=deepseek_web_search`、`tools[].type=web_search`、顶层 `web_search_options: {}` | 均为 HTTP 200。前两次回复 `NO_SEARCH`，第三次正文带网址。三次均未见服务端搜索事件、搜索用量或结构化引用。保持未知，不能推断网关永久不支持，也不能据此判断 OpenCode 工作引擎。 |
+
+**对接时保留两种证据。** 在[聊天请求与流事件回调](../bot/src/agent/provider.mjs#L319)中，按协议分开提取工具执行记录与回答引用。Codex 可从 `response.output_item.done` 的 `item.type=web_search_call` 读取状态和动作。DeepSeek 要读取流式 `delta`。本次 Pi SDK 的 `onProviderStreamEvent` 能看到相应事件，单看最终回复正文会遗漏执行记录。没有引用时仍可确认执行过，正文有网址也不能单独证明执行过。
+
+**混用范围。** 这次只确认了原生搜索和一个不同名的函数可以共同声明，未验证完整工具列表或同名 `web_search` 函数并存。接入时保留派工、停止等已有工具。DeepSeek 关闭思考且需要普通函数时，可在同一连接单独搜索或直接派工，不擅自改变思考设置。
+
+### 能力记录与派工
+
+在[模型接入与订阅授权](../capabilities/models/service.mjs)时自动读取当前协议和服务端工具声明。按**连接、实际接口地址、协议、实际模型、工具**分别记录能力、调用方式、依据和更新时间。网页搜索与 X 原帖搜索分别判断。混用限制按思考模式和工具组合记录。Codex 工作引擎与同账号的 `openai-codex-responses` 聊天连接分别判断。
 
 | 获得的信号 | 如何处理 |
 | --- | --- |
