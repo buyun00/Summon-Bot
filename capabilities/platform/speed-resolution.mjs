@@ -37,7 +37,7 @@ export function resolveChatSpeed(service, { roomId, purpose, connectionId, model
     connection: conn,
     modelId,
     discoveredModels,
-    accountMatchesLocalCodex: connectionMatchesLocalCodex(service, conn),
+    accountMatchesLocalCodex: connectionMatchesLocalCodex(service.models, conn),
   });
 
   // Strict billing & connection boundary: NEVER silently carry an authorization across different connections/accounts/billing modes!

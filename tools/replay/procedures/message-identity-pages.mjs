@@ -1,4 +1,5 @@
-export async function execute({ api, rooms }, { expect }) {
+export async function execute({ api, rooms, opt }, { expect, pauseChatBots }) {
+  if (opt.mode === 'scripted') await pauseChatBots();
   const path = '/rooms/' + rooms.desk.id + '/messages';
   const posted = [];
   async function send(clientId, text) {

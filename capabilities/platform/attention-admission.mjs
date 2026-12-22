@@ -92,7 +92,7 @@ export function checkProblemBudget(scheduler, problemId, { maxCalls = null, maxT
   };
 }
 
-export function structuralPreScreen(scheduler, candidates = [], {
+export function structuralPreScreen(cognitionStore, candidates = [], {
   nowMs = Date.now(),
   maxK = DEFAULT_BATCH_CAPACITY,
   cursorKey = null,
@@ -110,10 +110,10 @@ export function structuralPreScreen(scheduler, candidates = [], {
   if (eligible.length <= maxK) {
     selected = eligible;
     if (cursorKey && persistCursor) {
-      scheduler.cognitionStore.saveCursor(cursorKey, { last_id: null, total_eligible: eligible.length });
+      cognitionStore.saveCursor(cursorKey, { last_id: null, total_eligible: eligible.length });
     }
   } else {
-    const prevCursor = cursorKey ? scheduler.cognitionStore.getCursor(cursorKey) : null;
+    const prevCursor = cursorKey ? cognitionStore.getCursor(cursorKey) : null;
     const lastId = prevCursor?.last_id || null;
     let startIdx = 0;
     if (lastId) {
@@ -125,7 +125,7 @@ export function structuralPreScreen(scheduler, candidates = [], {
       selected.push(eligible[(startIdx + i) % eligible.length]);
     }
     if (cursorKey && persistCursor && selected.length) {
-      scheduler.cognitionStore.saveCursor(cursorKey, {
+      cognitionStore.saveCursor(cursorKey, {
         last_id: selected[selected.length - 1].id,
         total_eligible: eligible.length,
         batch_size: selected.length,
@@ -137,16 +137,16 @@ export function structuralPreScreen(scheduler, candidates = [], {
   return selected.sort((a, b) => (b.structural_score - a.structural_score) || String(a.id).localeCompare(String(b.id)));
 }
 
-export function checkExternalQuotaAdmission(scheduler, engineId, { reservePercent = DEFAULT_FOREGROUND_RESERVE_PCT, nowMs = Date.now(), requireKnown = true } = {}) {
+export function checkExternalQuotaAdmission(platform, engineId, { reservePercent = DEFAULT_FOREGROUND_RESERVE_PCT, nowMs = Date.now(), requireKnown = true } = {}) {
   if (!engineId) return { allowed: false, code: 'engine_required', reason: 'No engine specified' };
-  const models = scheduler.platform.models;
+  const models = platform.models;
   if (!models?.buildQuotaTanks) {
     return requireKnown
       ? { allowed: false, code: 'quota_unknown', reason: 'Quota telemetry unavailable for autonomous heavy work' }
       : { allowed: true, tank: null, known: false };
   }
   const catalog = models.catalog?.();
-  const engine = scheduler.platform.engines?.get?.(engineId, { fresh: false });
+  const engine = platform.engines?.get?.(engineId, { fresh: false });
   if (!engine || !engine.available) {
     return { allowed: false, code: 'engine_unavailable', reason: `Engine ${engineId} is not available` };
   }

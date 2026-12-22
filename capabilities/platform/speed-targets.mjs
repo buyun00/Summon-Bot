@@ -1,12 +1,12 @@
 import { discoverSpeedCapabilities, readLocalCodexAccountId } from '../models/inference-speed.mjs';
 import { projectTankQuota } from './speed-quota.mjs';
 
-export function connectionMatchesLocalCodex(service, conn) {
+export function connectionMatchesLocalCodex(models, conn) {
   if (!conn || conn.kind !== 'codex') return false;
   if (conn.authMode === 'codex-local') return true;
   const localAcct = readLocalCodexAccountId();
   if (!localAcct) return false;
-  const usageAcct = service.models.usageFor?.(conn.id)?.accountId || null;
+  const usageAcct = models.usageFor?.(conn.id)?.accountId || null;
   return Boolean(usageAcct && usageAcct === localAcct);
 }
 
@@ -31,7 +31,7 @@ export function resolveRoomChatTarget(service, roomId, preferredBotId = null) {
     connection,
     modelId,
     discoveredModels,
-    accountMatchesLocalCodex: connectionMatchesLocalCodex(service, connection),
+    accountMatchesLocalCodex: connectionMatchesLocalCodex(service.models, connection),
   });
   return { botId: bot?.id || botId, connection, modelId, capabilities: caps };
 }
@@ -92,10 +92,10 @@ export async function capabilitiesForRoom(service, roomId, { botId = null, engin
       connection_name: chatTarget.connection.name,
       model_id: chatTarget.modelId,
       capabilities: chatTarget.capabilities,
-      quota: chatTank ? projectTankQuota(service, chatTank) : null,
+      quota: chatTank ? projectTankQuota(service.windowSamples, chatTank) : null,
     } : null,
     engines: engineTargets,
-    ...(codexTank ? { codex_quota: projectTankQuota(service, codexTank) } : {}),
+    ...(codexTank ? { codex_quota: projectTankQuota(service.windowSamples, codexTank) } : {}),
   };
 }
 

@@ -144,28 +144,17 @@ export function checkDeliveryMandate(scheduler, exp) {
   return { mandateActive, actionCancelled, mandateExpired };
 }
 
-export async function stopExperimentSessions(scheduler, exp) {
-  const stopUnconfirmed = [];
-  for (const sid of (exp.session_ids || [])) {
-    try { scheduler.cognitionResolver?.revokeSessionQueryTokens?.(sid); } catch {}
-    const sess = scheduler.platform.store.get('platform-sessions', sid);
-    if (sess && scheduler.platform.isActiveSession(sess)) {
-      try {
-        const { record } = scheduler.platform.calls.begin('stop_session', { actor: { kind: 'platform', id: 'attention_scheduler' } });
-        await scheduler.platform.executions.stop(
-          { target: { kind: 'session', id: sid }, scope: 'target_and_owned_calls' },
-          { actor: { kind: 'user', id: 'user' } },
-          record,
-          { suppressReceipt: true, suppressWake: true },
-        );
-        const afterSess = scheduler.platform.store.get('platform-sessions', sid);
-        if (afterSess && scheduler.platform.isActiveSession(afterSess)) {
-          stopUnconfirmed.push(sid);
-        }
-      } catch {
-        stopUnconfirmed.push(sid);
-      }
+export function collectWorkspaceChanges(exp) {
+  const unattributedChanges = [];
+  for (const [wsPath, baseline] of Object.entries(exp.prod_baselines || {})) {
+    if (!Array.isArray(baseline)) continue;
+    const after = captureGitDirtyBaseline(wsPath);
+    if (!Array.isArray(after)) continue;
+    const beforeSet = new Set(baseline);
+    const added = after.filter(line => !beforeSet.has(line));
+    if (added.length) {
+      unattributedChanges.push({ workspace: wsPath, newly_modified_entries: added.slice(0, 40) });
     }
   }
-  return stopUnconfirmed;
+  return unattributedChanges;
 }

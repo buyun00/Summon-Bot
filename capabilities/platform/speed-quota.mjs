@@ -1,6 +1,6 @@
 import { summarizeResetCredits } from './speed-records.mjs';
 
-export function projectTankQuota(service, tank) {
+export function projectTankQuota(windowSamples, tank) {
   if (!tank) return null;
   const windows = Array.isArray(tank.usage?.windows) ? tank.usage.windows.map(w => ({
     name: w.name,
@@ -10,7 +10,7 @@ export function projectTankQuota(service, tank) {
     remaining_percent: Number.isFinite(Number(w.remainingPercent)) ? Math.round(Number(w.remainingPercent)) : null,
     resets_at: w.resetsAt || null,
   })) : [];
-  const sampleInfo = tankBurnSummary(service, tank.id, windows);
+  const sampleInfo = tankBurnSummary(windowSamples, tank.id, windows);
   const tankKind = String(tank.id || '').startsWith('codex:') || tank.usage?.source === 'ChatGPT 订阅'
     ? 'codex'
     : (String(tank.id || '').startsWith('grok:') ? 'grok' : 'api');
@@ -29,8 +29,8 @@ export function projectTankQuota(service, tank) {
   };
 }
 
-function tankBurnSummary(service, tankId, windows) {
-  const byWin = service.windowSamples.get(tankId);
+function tankBurnSummary(windowSamples, tankId, windows) {
+  const byWin = windowSamples.get(tankId);
   if (!byWin || !Array.isArray(windows)) return [];
   const out = [];
   for (const w of windows) {
@@ -54,11 +54,11 @@ function tankBurnSummary(service, tankId, windows) {
   return out;
 }
 
-export function recordTankActivity(service, tankId, { acceleratedCalls = 0, userMessages = 0 } = {}) {
+export function recordTankActivity(activitySinceEvalByTank, tankId, { acceleratedCalls = 0, userMessages = 0 } = {}) {
   if (!tankId) return;
-  const cur = service.activitySinceEvalByTank.get(tankId) || { acceleratedCalls: 0, userMessages: 0, lastAtMs: 0 };
+  const cur = activitySinceEvalByTank.get(tankId) || { acceleratedCalls: 0, userMessages: 0, lastAtMs: 0 };
   cur.acceleratedCalls += acceleratedCalls;
   cur.userMessages += userMessages;
   cur.lastAtMs = Date.now();
-  service.activitySinceEvalByTank.set(tankId, cur);
+  activitySinceEvalByTank.set(tankId, cur);
 }

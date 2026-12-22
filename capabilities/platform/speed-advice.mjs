@@ -31,7 +31,7 @@ export function publishAdvice(service, args = {}, context = { actor: { kind: 'pl
     : 'turn_off';
   const surface = args.surface === 'private_card' ? 'private_card' : 'panel';
   const tank = service.resolveTankForTarget({ connectionId: targetSetting.connection_id, engineId: targetSetting.engine_id });
-  const tankQuota = tank ? projectTankQuota(service, tank) : null;
+  const tankQuota = tank ? projectTankQuota(service.windowSamples, tank) : null;
   const autoSig = tankQuota
     ? `${tankQuota.windows.map(w => `${w.limit_id}:${w.duration_minutes}:${w.remaining_percent}:${w.resets_at}`).join('|')}||${tankQuota.reset_credits?.status === 'known' ? tankQuota.reset_credits.availableCount : 'u'}||${tankQuota.balance_label || ''}`
     : null;

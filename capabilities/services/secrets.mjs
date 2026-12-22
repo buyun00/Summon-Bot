@@ -1,11 +1,11 @@
 import { existsSync } from 'node:fs';
-import { unlink } from 'node:fs/promises';
+import { readFile, unlink } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { createPathAccess, pathWithin, sensitivePath } from '../../bot/src/capabilities/file-policy.mjs';
 import { protectedRuntimeDirs } from '../bot-management/folders.mjs';
 import { reject, user } from '../platform/contract.mjs';
 import { loadOrCreateVaultMasterKey, readEncryptedVault, writeEncryptedVaultAtomically } from './vault-crypto.mjs';
-import { importVaultItems, importEnvironmentItems } from './secret-import.mjs';
+import { createMigration, importVaultItems, importEnvironmentItems } from './secret-import.mjs';
 import { VAULT_REF_SINGLE_RE, ENV_NAME_RE, VAULT_PLACEHOLDER_RE, VAULT_FIELD_KEY_RE, slugifyVaultToken, validateEnvName, validateEnvValue, VAULT_ID_RE, normalizeHttpPolicy, writeProjectEnvFileAtomically, MODEL_PRESETS, RESERVED_ENV_NAMES } from './secret-format.mjs';
 
 export class SecretService {
@@ -66,7 +66,6 @@ export class SecretService {
 
     let items = [];
 
-
     if (existsSync(this.vaultEncPath)) {
       const decrypted = await readEncryptedVault(this.vaultEncPath, this.masterKey);
       if (Array.isArray(decrypted?.items)) items = decrypted.items;
@@ -77,19 +76,24 @@ export class SecretService {
     const hasLegacyJson = existsSync(this.legacyVaultJsonPath);
     const hasLegacyEnv = existsSync(this.legacyRuntimeEnvPath);
     if (hasLegacyJson || hasLegacyEnv) {
-      const existingIds = new Set(items.map(i => i.id));
-      const linkedEnvNames = new Set();
-      for (const item of items) {
-        for (const f of (item.fields || [])) {
-          if (typeof f?.env_name === 'string' && f.env_name.trim()) linkedEnvNames.add(f.env_name.trim());
+      const migration = createMigration(items);
+      if (hasLegacyJson) {
+        try {
+          importVaultItems(migration, await readFile(this.legacyVaultJsonPath, 'utf8'));
+        } catch (err) {
+          console.warn(`[vault-migration] failed reading legacy vault.json (${err?.message || 'parse_error'}); preserving source file`);
+        }
+      }
+      if (hasLegacyEnv) {
+        try {
+          importEnvironmentItems(migration, await readFile(this.legacyRuntimeEnvPath, 'utf8'));
+        } catch (err) {
+          console.warn(`[vault-migration] failed reading legacy runtime.env (${err?.message || 'read_error'}); preserving source file`);
         }
       }
 
-      const { jsonMigratedOk, expectedJsonIds, dirty: jsonChanged } = await importVaultItems({ service: this, hasLegacyJson, existingIds, items, linkedEnvNames });
-
-      const { envMigratedOk, expectedEnvNames, dirty: envChanged } = await importEnvironmentItems({ service: this, hasLegacyEnv, linkedEnvNames, existingIds, items });
-
-      if (jsonChanged || envChanged || !existsSync(this.vaultEncPath)) {
+      const { jsonMigratedOk, expectedJsonIds, envMigratedOk, expectedEnvNames } = migration;
+      if (migration.dirty || !existsSync(this.vaultEncPath)) {
         await this.persistVaultUnlocked(items);
       }
       this.vaultItems = items;

@@ -78,8 +78,7 @@ function compactTerminalTask(task) {
   };
 }
 
-export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId, canReadReference, boundModel = null }) {
-  const facts = [];
+function appendRoomPins({ platform, conversation, actor, room, canReadReference, facts }) {
   if (Array.isArray(room?.pins) && room.pins.length) {
     const readablePins = room.pins
       .filter(canReadReference)
@@ -120,9 +119,9 @@ export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId,
       }));
     }
   }
-  const actorBotRecord = actor.kind === 'bot' ? platform.store.get('platform-bots', actor.id) : null;
-  const isEggBotActor = actorBotRecord?.built_in_role?.id === eggbotRole;
-  const allRoomTasks = (!isEggBotActor && taskRoomId) ? (platform.tasks?.listForRoom(taskRoomId) || []) : [];
+}
+
+function appendTasksAndPrompts(platform, taskRoomId, facts, allRoomTasks) {
   if (taskRoomId) {
     const openPrompts = platform.room?.listOpenPrompts?.(taskRoomId) || [];
     if (openPrompts.length) {
@@ -159,110 +158,119 @@ export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId,
       }));
     }
   }
-  if (!isEggBotActor) {
-    const allEngines = platform.engines?.list?.() || [];
-    const catalog = (() => { try { return platform.models?.catalog?.(); } catch { return null; } })();
-    const staticTools = [];
-    const liveEngines = [];
-    for (const eng of allEngines.filter(e => e.available || (e.enabled && e.runtime_error))) {
-      const cap = platform.capabilityProfile?.engineSummary?.(eng.id) || null;
-      const tiers = platform.models?.engineTiersFor?.(catalog, eng.id) || null;
-      const stamina = platform.models?.engineStaminaSummary?.(eng, catalog) || null;
-      staticTools.push({
-        id: eng.id,
-        name: eng.name,
-        runtime_shape: eng.runtime_shape || 'session',
-        web_search_capable: Boolean(eng.available && !eng.runtime_error),
-        ...(eng.protocol === 'acp' ? { protocol: 'acp' } : {}),
-        ...(cap?.capabilities?.length ? { capabilities: cap.capabilities } : {}),
-        ...(cap?.input_modalities?.length ? { input_modalities: cap.input_modalities } : {}),
-        ...(cap?.transport_modalities?.length && !cap?.input_modalities?.includes('image') ? { transport_modalities: cap.transport_modalities } : {}),
-        ...(cap?.best_for ? { best_for: cap.best_for } : {}),
-        ...(cap?.skills?.length ? { skills: cap.skills } : {}),
-        ...(cap?.mcp_servers?.length ? { mcp_servers: cap.mcp_servers } : {}),
-        ...(tiers && Object.keys(tiers).length ? { tiers } : {}),
-      });
-      liveEngines.push({
-        id: eng.id,
-        status: stamina?.text || (eng.available ? 'ready' : 'unavailable'),
-      });
-    }
+}
 
-    const discoveredTools = (platform.capabilityProfile?.discoveredTools?.() || [])
-      .slice(0, 10)
-      .map(t => ({
-        id: t.id,
-        name: t.name,
-        runtime_shape: 'discovered',
-        status: 'discovered',
-        ...(t.path ? { path: t.path } : {}),
-        ...(t.note ? { note: t.note } : {}),
-      }));
-
-    const knownTools = platform.capabilityProfile?.knownHostTools?.() || {};
-    const searchSurface = (() => {
-      try {
-        return resolveSearchSurface(platform, {
-          connectionId: boundModel?.connection_id || null,
-          modelId: boundModel?.model_id || null,
-          thinkingLevel: boundModel?.thinking_level ?? null,
-          hasCustomTools: true,
-          purpose: conversation.session_id ? 'pi_session' : 'conversation',
-          catalog,
-        });
-      } catch {
-        return null;
-      }
-    })();
-
-    const compactSearchSide = side => ({
-      status: side.status,
-      mode: side.mode,
-      usable: Boolean(side.usable),
-      availability: side.availability,
-      evidence: side.evidence,
-      ...(side.inline_reason ? { note: side.inline_reason } : {}),
-      ...(side.availability_error ? { availability_error: side.availability_error } : {}),
-      ...(side.cooldown_until ? { cooldown_until: side.cooldown_until } : {}),
+function collectWorkbenchTools(platform) {
+  const allEngines = platform.engines?.list?.() || [];
+  const catalog = (() => { try { return platform.models?.catalog?.(); } catch { return null; } })();
+  const staticTools = [];
+  const liveEngines = [];
+  for (const eng of allEngines.filter(e => e.available || (e.enabled && e.runtime_error))) {
+    const cap = platform.capabilityProfile?.engineSummary?.(eng.id) || null;
+    const tiers = platform.models?.engineTiersFor?.(catalog, eng.id) || null;
+    const stamina = platform.models?.engineStaminaSummary?.(eng, catalog) || null;
+    staticTools.push({
+      id: eng.id,
+      name: eng.name,
+      runtime_shape: eng.runtime_shape || 'session',
+      web_search_capable: Boolean(eng.available && !eng.runtime_error),
+      ...(eng.protocol === 'acp' ? { protocol: 'acp' } : {}),
+      ...(cap?.capabilities?.length ? { capabilities: cap.capabilities } : {}),
+      ...(cap?.input_modalities?.length ? { input_modalities: cap.input_modalities } : {}),
+      ...(cap?.transport_modalities?.length && !cap?.input_modalities?.includes('image') ? { transport_modalities: cap.transport_modalities } : {}),
+      ...(cap?.best_for ? { best_for: cap.best_for } : {}),
+      ...(cap?.skills?.length ? { skills: cap.skills } : {}),
+      ...(cap?.mcp_servers?.length ? { mcp_servers: cap.mcp_servers } : {}),
+      ...(tiers && Object.keys(tiers).length ? { tiers } : {}),
     });
+    liveEngines.push({
+      id: eng.id,
+      status: stamina?.text || (eng.available ? 'ready' : 'unavailable'),
+    });
+  }
 
-    const searchCapabilities = searchSurface ? {
-      current_model: {
-        connection_id: searchSurface.current_model.connection_id,
-        connection_name: searchSurface.current_model.connection_name,
-        model_id: searchSurface.current_model.model_id,
-        api: searchSurface.current_model.api,
-        web_search: compactSearchSide(searchSurface.current_model.web_search),
-        x_search: compactSearchSide(searchSurface.current_model.x_search),
-      },
-      ...(searchSurface.dispatchable_work_engines.length ? {
-        work_engines_web_policy: '已启用且获授权的工作引擎默认可承接联网与深度调研任务，无需预先检查搜索记录；深入调查、当前模型无法联网、搜索失败或证据不足时直接派工。',
-      } : {}),
-      ...(searchSurface.other_search_connections.length ? {
-        other_connections: searchSurface.other_search_connections,
-        other_connections_note: searchSurface.inline_native.has_web
-          ? '以上为本机其他账号连接，不代表当前模型能力，不会自动切换消费；本轮已随聊天请求直接声明当前模型的原生 web_search（已省略同名自定义 web_search 函数以避免冲突），如需其他渠道或 X 检索请优先直接派发对应工作引擎。'
-          : '以上为本机其他账号连接，不代表当前模型能力，不会自动切换消费；仅在用户明确指定或已授权时显式传 connection 调用。',
-      } : {}),
-      ...(searchSurface.basic_fallback.eligible ? {
-        basic_fallback: {
-          available: true,
-          scope: 'public_web_only',
-          note: searchSurface.basic_fallback.note,
-        },
-      } : {}),
-      ...(!searchSurface.current_model.web_search.usable && !searchSurface.dispatchable_work_engines.length && !searchSurface.basic_fallback.eligible ? {
-        web_unavailable_note: '当前模型无可用原生搜索、无可用工作引擎且基础搜索未启用，当前无法联网，请如实告知用户。',
-      } : {}),
-    } : null;
+  const discoveredTools = (platform.capabilityProfile?.discoveredTools?.() || [])
+    .slice(0, 10)
+    .map(t => ({
+      id: t.id,
+      name: t.name,
+      runtime_shape: 'discovered',
+      status: 'discovered',
+      ...(t.path ? { path: t.path } : {}),
+      ...(t.note ? { note: t.note } : {}),
+    }));
 
-    // Collect warm resumable sessions (can_continue: true) in this room/space so Bot never loses warm context
-    const warmSessions = [];
-    const warmCutoffMs = Date.now() - 24 * 3_600_000;
+  const knownTools = platform.capabilityProfile?.knownHostTools?.() || {};
+  return { catalog, staticTools, liveEngines, discoveredTools, knownTools };
+}
+
+function buildSearchCapabilities(platform, conversation, boundModel, catalog) {
+  const searchSurface = (() => {
     try {
-      const targetSpaceId = taskRoomId || (conversation.space?.kind === 'room' ? conversation.space.id : null);
-      const rawCandidates = targetSpaceId
-        ? platform.store.db.prepare(`WITH matched AS (
+      return resolveSearchSurface(platform, {
+        connectionId: boundModel?.connection_id || null,
+        modelId: boundModel?.model_id || null,
+        thinkingLevel: boundModel?.thinking_level ?? null,
+        hasCustomTools: true,
+        purpose: conversation.session_id ? 'pi_session' : 'conversation',
+        catalog,
+      });
+    } catch {
+      return null;
+    }
+  })();
+
+  const compactSearchSide = side => ({
+    status: side.status,
+    mode: side.mode,
+    usable: Boolean(side.usable),
+    availability: side.availability,
+    evidence: side.evidence,
+    ...(side.inline_reason ? { note: side.inline_reason } : {}),
+    ...(side.availability_error ? { availability_error: side.availability_error } : {}),
+    ...(side.cooldown_until ? { cooldown_until: side.cooldown_until } : {}),
+  });
+
+  const searchCapabilities = searchSurface ? {
+    current_model: {
+      connection_id: searchSurface.current_model.connection_id,
+      connection_name: searchSurface.current_model.connection_name,
+      model_id: searchSurface.current_model.model_id,
+      api: searchSurface.current_model.api,
+      web_search: compactSearchSide(searchSurface.current_model.web_search),
+      x_search: compactSearchSide(searchSurface.current_model.x_search),
+    },
+    ...(searchSurface.dispatchable_work_engines.length ? {
+      work_engines_web_policy: '已启用且获授权的工作引擎默认可承接联网与深度调研任务，无需预先检查搜索记录；深入调查、当前模型无法联网、搜索失败或证据不足时直接派工。',
+    } : {}),
+    ...(searchSurface.other_search_connections.length ? {
+      other_connections: searchSurface.other_search_connections,
+      other_connections_note: searchSurface.inline_native.has_web
+        ? '以上为本机其他账号连接，不代表当前模型能力，不会自动切换消费；本轮已随聊天请求直接声明当前模型的原生 web_search（已省略同名自定义 web_search 函数以避免冲突），如需其他渠道或 X 检索请优先直接派发对应工作引擎。'
+        : '以上为本机其他账号连接，不代表当前模型能力，不会自动切换消费；仅在用户明确指定或已授权时显式传 connection 调用。',
+    } : {}),
+    ...(searchSurface.basic_fallback.eligible ? {
+      basic_fallback: {
+        available: true,
+        scope: 'public_web_only',
+        note: searchSurface.basic_fallback.note,
+      },
+    } : {}),
+    ...(!searchSurface.current_model.web_search.usable && !searchSurface.dispatchable_work_engines.length && !searchSurface.basic_fallback.eligible ? {
+      web_unavailable_note: '当前模型无可用原生搜索、无可用工作引擎且基础搜索未启用，当前无法联网，请如实告知用户。',
+    } : {}),
+  } : null;
+  return searchCapabilities;
+}
+
+function collectWarmSessions(platform, conversation, actor, taskRoomId) {
+  // Collect warm resumable sessions (can_continue: true) in this room/space so Bot never loses warm context
+  const warmSessions = [];
+  const warmCutoffMs = Date.now() - 24 * 3_600_000;
+  try {
+    const targetSpaceId = taskRoomId || (conversation.space?.kind === 'room' ? conversation.space.id : null);
+    const rawCandidates = targetSpaceId
+      ? platform.store.db.prepare(`WITH matched AS (
               SELECT rowid AS pos FROM records WHERE kind='platform-sessions' AND json_extract(data,'$.origin_room.id')=?
               UNION
               SELECT rowid AS pos FROM records WHERE kind='platform-sessions' AND json_extract(data,'$.project_room.id')=?
@@ -271,33 +279,72 @@ export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId,
             )
             SELECT records.data FROM matched JOIN records ON records.rowid=matched.pos
             ORDER BY COALESCE(json_extract(records.data,'$.updated_at'), records.created_at) DESC LIMIT 20`)
-            .all(targetSpaceId, targetSpaceId, targetSpaceId)
-            .map(row => JSON.parse(row.data))
-        : (actor.kind === 'bot' ? (platform.executions?.botWork?.(actor.id) || []).slice(-20) : []);
-      const seenWarm = new Set();
-      for (const s of rawCandidates) {
-        if (!s || seenWarm.has(s.id) || s.authority_revoked || s.control?.state !== 'active') continue;
-        if (s.engine === 'exec') continue;
-        if (!s.can_continue) continue;
-        const updatedMs = Date.parse(s.updated_at || s.created_at || 0) || 0;
-        if (updatedMs && updatedMs < warmCutoffMs) continue;
-        if (actor.kind === 'bot' && platform.executions && !platform.executions.permission({ kind: 'session', id: s.id }, s, { actor })) {
-          continue;
-        }
-        seenWarm.add(s.id);
-        warmSessions.push({
-          id: String(s.id).slice(0, 8),
-          engine: s.engine,
-          status: s.status,
-          can_continue: true,
-          ...(s.workspace?.path ? { workspace: clipText(s.workspace.path, 120) } : {}),
-          ...(s.work_summary ? { work_summary: clipText(s.work_summary, 90) } : {}),
-          ...(s.task_id ? { task_id: String(s.task_id).slice(0, 8) } : {}),
-          ...(s.updated_at ? { updated_at: s.updated_at } : {}),
-        });
-        if (warmSessions.length >= 6) break;
+          .all(targetSpaceId, targetSpaceId, targetSpaceId)
+          .map(row => JSON.parse(row.data))
+      : (actor.kind === 'bot' ? (platform.executions?.botWork?.(actor.id) || []).slice(-20) : []);
+    const seenWarm = new Set();
+    for (const s of rawCandidates) {
+      if (!s || seenWarm.has(s.id) || s.authority_revoked || s.control?.state !== 'active') continue;
+      if (s.engine === 'exec') continue;
+      if (!s.can_continue) continue;
+      const updatedMs = Date.parse(s.updated_at || s.created_at || 0) || 0;
+      if (updatedMs && updatedMs < warmCutoffMs) continue;
+      if (actor.kind === 'bot' && platform.executions && !platform.executions.permission({ kind: 'session', id: s.id }, s, { actor })) {
+        continue;
       }
-    } catch {}
+      seenWarm.add(s.id);
+      warmSessions.push({
+        id: String(s.id).slice(0, 8),
+        engine: s.engine,
+        status: s.status,
+        can_continue: true,
+        ...(s.workspace?.path ? { workspace: clipText(s.workspace.path, 120) } : {}),
+        ...(s.work_summary ? { work_summary: clipText(s.work_summary, 90) } : {}),
+        ...(s.task_id ? { task_id: String(s.task_id).slice(0, 8) } : {}),
+        ...(s.updated_at ? { updated_at: s.updated_at } : {}),
+      });
+      if (warmSessions.length >= 6) break;
+    }
+  } catch {}
+  return warmSessions;
+}
+
+function appendNamingRequest({ platform, conversation, actor, room, facts }) {
+  if (!conversation.session_id && room && room.mode === 'group' && room.id !== botMaintenanceRoomId) {
+    const leadBot = platform.store.get('platform-bots', actor.id);
+    const isRoomLead = room.lead_bot_id === actor.id || leadBot?.built_in_role?.id === groupLeadRole;
+    const needsRoomTitle = isRoomLead && room.auto_title_pending === true;
+    if (needsRoomTitle) {
+      const existingGroupNames = platform.store.list('rooms')
+        .filter(item => item.mode === 'group' && item.id !== room.id && item.name)
+        .map(item => item.name)
+        .slice(0, 40);
+      facts.push(textMessage({
+        type: 'room_naming_required',
+        room: { id: room.id, name: room.name, revision: room.revision },
+        needs_room_title: true,
+        ...(existingGroupNames.length ? { existing_group_names: existingGroupNames } : {}),
+        instruction: [
+          `当前新建群聊尚未完成 AI 总结命名。请在调用 send 回复用户前，结合用户消息的核心目标与主题（严禁机械截取用户原话前几个字），调用 configure_room({ room: "${room.id}", revision: ${room.revision}, title: "<2-12字简洁总结群名>" }) 更新群名（避开已有群名）；`,
+          '仅当用户首条消息是完全没有主题的纯寒暄且未绑定明确目录时，可先问清目标待下轮再命名。',
+        ].join(' '),
+      }));
+    }
+  }
+}
+
+export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId, canReadReference, boundModel = null }) {
+  const facts = [];
+  appendRoomPins({ platform, conversation, actor, room, canReadReference, facts });
+  const actorBotRecord = actor.kind === 'bot' ? platform.store.get('platform-bots', actor.id) : null;
+  const isEggBotActor = actorBotRecord?.built_in_role?.id === eggbotRole;
+  const allRoomTasks = (!isEggBotActor && taskRoomId) ? (platform.tasks?.listForRoom(taskRoomId) || []) : [];
+  appendTasksAndPrompts(platform, taskRoomId, facts, allRoomTasks);
+  if (!isEggBotActor) {
+    const { catalog, staticTools, liveEngines, discoveredTools, knownTools } = collectWorkbenchTools(platform);
+    const searchCapabilities = buildSearchCapabilities(platform, conversation, boundModel, catalog);
+
+    const warmSessions = collectWarmSessions(platform, conversation, actor, taskRoomId);
 
     if (staticTools.length || discoveredTools.length || Object.keys(knownTools).length || searchCapabilities) {
       facts.push(textMessage({
@@ -320,26 +367,6 @@ export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId,
       }));
     }
   }
-  if (!conversation.session_id && room && room.mode === 'group' && room.id !== botMaintenanceRoomId) {
-    const leadBot = platform.store.get('platform-bots', actor.id);
-    const isRoomLead = room.lead_bot_id === actor.id || leadBot?.built_in_role?.id === groupLeadRole;
-    const needsRoomTitle = isRoomLead && room.auto_title_pending === true;
-    if (needsRoomTitle) {
-      const existingGroupNames = platform.store.list('rooms')
-        .filter(item => item.mode === 'group' && item.id !== room.id && item.name)
-        .map(item => item.name)
-        .slice(0, 40);
-      facts.push(textMessage({
-        type: 'room_naming_required',
-        room: { id: room.id, name: room.name, revision: room.revision },
-        needs_room_title: true,
-        ...(existingGroupNames.length ? { existing_group_names: existingGroupNames } : {}),
-        instruction: [
-          `当前新建群聊尚未完成 AI 总结命名。请在调用 send 回复用户前，结合用户消息的核心目标与主题（严禁机械截取用户原话前几个字），调用 configure_room({ room: "${room.id}", revision: ${room.revision}, title: "<2-12字简洁总结群名>" }) 更新群名（避开已有群名）；`,
-          '仅当用户首条消息是完全没有主题的纯寒暄且未绑定明确目录时，可先问清目标待下轮再命名。',
-        ].join(' '),
-      }));
-    }
-  }
+  appendNamingRequest({ platform, conversation, actor, room, facts });
   return facts;
 }

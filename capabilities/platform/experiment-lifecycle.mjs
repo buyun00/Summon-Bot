@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { cleanShort } from './cognition-store.mjs';
 import { experimentRecords } from './cognition-evidence.mjs';
 import { reject } from './contract.mjs';
-import { captureGitDirtyBaseline, checkDeliveryMandate, deliverExperimentResult, stopExperimentSessions } from './experiment-completion.mjs';
+import { captureGitDirtyBaseline, checkDeliveryMandate, deliverExperimentResult, collectWorkspaceChanges } from './experiment-completion.mjs';
 
 export class ExperimentLifecycle {
   constructor({ platform, cognitionStore, cognitionResolver, activeExperiments, settings, checkQuota }) {
@@ -333,20 +333,30 @@ export class ExperimentLifecycle {
     const startMs = Date.parse(exp.started_at || exp.prepared_at || nowIso);
     const elapsedMin = exp.started_at ? Math.max(0.1, (Date.now() - startMs) / 60_000) : 0;
 
-    const stopUnconfirmed = await stopExperimentSessions(this, exp);
-
-    const unattributedChanges = [];
-    for (const [wsPath, baseline] of Object.entries(exp.prod_baselines || {})) {
-      if (!Array.isArray(baseline)) continue;
-      const after = captureGitDirtyBaseline(wsPath);
-      if (!Array.isArray(after)) continue;
-      const beforeSet = new Set(baseline);
-      const added = after.filter(line => !beforeSet.has(line));
-      if (added.length) {
-        unattributedChanges.push({ workspace: wsPath, newly_modified_entries: added.slice(0, 40) });
+    const stopUnconfirmed = [];
+    for (const sid of (exp.session_ids || [])) {
+      try { this.cognitionResolver?.revokeSessionQueryTokens?.(sid); } catch {}
+      const sess = this.platform.store.get('platform-sessions', sid);
+      if (sess && this.platform.isActiveSession(sess)) {
+        try {
+          const { record } = this.platform.calls.begin('stop_session', { actor: { kind: 'platform', id: 'attention_scheduler' } });
+          await this.platform.executions.stop(
+            { target: { kind: 'session', id: sid }, scope: 'target_and_owned_calls' },
+            { actor: { kind: 'user', id: 'user' } },
+            record,
+            { suppressReceipt: true, suppressWake: true },
+          );
+          const afterSess = this.platform.store.get('platform-sessions', sid);
+          if (afterSess && this.platform.isActiveSession(afterSess)) {
+            stopUnconfirmed.push(sid);
+          }
+        } catch {
+          stopUnconfirmed.push(sid);
+        }
       }
     }
 
+    const unattributedChanges = collectWorkspaceChanges(exp);
     const wasNeverStarted = exp.status === 'prepared';
     exp.status = wasNeverStarted ? 'cancelled_before_start' : (preempted ? 'preempted' : reason);
     exp.teardown_reason = reason;

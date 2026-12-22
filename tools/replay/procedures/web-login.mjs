@@ -7,7 +7,8 @@ async function login(web) {
   const r = await open(web.url, '/auth/session', { method: 'POST', headers: { authorization: 'Bearer ' + web.accessToken } });
   return { status: r.status, cookie: r.headers.get('set-cookie')?.split(';')[0], authenticated: (await r.json()).authenticated };
 }
-export async function execute(run, { expect, startWeb, stopWeb }) {
+export async function execute(run, { expect, startWeb, stopWeb, pauseChatBots }) {
+  await pauseChatBots();
   const { api, rooms } = run, id = rooms.desk.id;
   const messagePath = '/api/rooms/' + id + '/messages';
   const file = await api.post('/attachments', { name: 'entry.txt', data: Buffer.from('SCROLL-119').toString('base64'), mimeType: 'text/plain' });

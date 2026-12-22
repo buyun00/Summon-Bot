@@ -83,7 +83,7 @@ export function roomSpeedSummary(service, roomId, { includePanel = false, catalo
   const addTank = tank => {
     if (!tank || seenTankIds.has(tank.id)) return;
     seenTankIds.add(tank.id);
-    quotaTanks.push(projectTankQuota(service, tank));
+    quotaTanks.push(projectTankQuota(service.windowSamples, tank));
   };
   for (const it of items) {
     addTank(service.resolveTankForTarget({ connectionId: it.connection_id, engineId: it.engine_id, catalog: cat, tanks: liveTanks }));

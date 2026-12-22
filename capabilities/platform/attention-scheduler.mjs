@@ -51,11 +51,11 @@ export class AttentionScheduler {
   }
 
   structuralPreScreen(candidates, options) {
-    return structuralPreScreen(this, candidates, options);
+    return structuralPreScreen(this.cognitionStore, candidates, options);
   }
 
   checkExternalQuotaAdmission(engineId, options) {
-    return checkExternalQuotaAdmission(this, engineId, options);
+    return checkExternalQuotaAdmission(this.platform, engineId, options);
   }
 
   preemptForForeground({ kind = 'models', engine_id = null, tank_id = null } = {}) {

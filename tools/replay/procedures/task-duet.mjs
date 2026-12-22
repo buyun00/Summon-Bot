@@ -1,4 +1,5 @@
-export async function execute({ api, rooms, bots }, { expect }) {
+export async function execute({ api, rooms, bots, opt }, { expect, pauseChatBots }) {
+  if (opt.mode === 'scripted') await pauseChatBots();
   const path = '/rooms/' + rooms.desk.id;
   const ask = await api.post(path + '/messages', { text: '核对春季目录的版本。', clientId: 'spring-inquiry' });
   const change = await api.post(path + '/messages', { text: '编排冬季目录的序号。', clientId: 'winter-execute' });

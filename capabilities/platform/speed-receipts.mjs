@@ -73,7 +73,7 @@ export function recordChatResult(service, {
 
   if (isAcceleratedSpeed(requestedSpeed)) {
     const tank = service.resolveTankForTarget({ connectionId });
-    if (tank) recordTankActivity(service, tank.id, { acceleratedCalls: 1 });
+    if (tank) recordTankActivity(service.activitySinceEvalByTank, tank.id, { acceleratedCalls: 1 });
   }
   service.emit('inference_speed', { roomId, settingId });
   service.emit('room', { id: roomId });
@@ -127,7 +127,7 @@ export function recordEngineResult(service, {
   const effSpeed = requestedSpeed || normalizeSpeed(inheritedWireValue);
   if (isAcceleratedSpeed(effSpeed)) {
     const tank = service.resolveTankForTarget({ engineId });
-    if (tank) recordTankActivity(service, tank.id, { acceleratedCalls: 1 });
+    if (tank) recordTankActivity(service.activitySinceEvalByTank, tank.id, { acceleratedCalls: 1 });
   }
 }
 

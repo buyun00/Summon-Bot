@@ -26,7 +26,7 @@
 | 原能力档案以粗粒度协议推断初始状态，[工作台](../bot/src/context/room-work-facts.mjs)混列全机连接。 | [能力连接档案](../capabilities/engines/capability-connections.mjs)按「连接、端点、协议、模型、工具」统一记录 API 与订阅的能力、调用模式、当前可用性与依据，区分当前模型、其他账号与默认可联网的工作引擎，保留未知状态。 |
 | 原解析在核对证据前就写入支持状态，并用文本长度判断是否降级。 | [证据采集器](../capabilities/services/search-evidence.mjs#L18)分开记录服务端工具执行事件、结构化引用与正文纯文本网址，去掉文本长度判断；未观测到真实执行事件时绝不标为支持。 |
 | 原[主对话与 Pi 提示](../bot/src/agent/system-prompt.mjs)倾向少启工作引擎，[工具执行入口](../capabilities/platform/tool-execution.mjs#L336)未透传本轮绑定模型。 | 移除少启动引擎与固定试错倾向；[模型流](../bot/src/agent/model-stream.mjs)与[本轮工具](../bot/src/agent/turn-tools.mjs)按同一份搜索视图动态决定随请求声明或独立 `web_search`；主对话负责派工，搜索函数只返回检索结果与状态。 |
-| [工作引擎搜索脚本](../capabilities/services/summon-native-search.mjs)经[本机网关](../capabilities/gateway/index.mjs#L355)调用同一个搜索服务。 | 工作引擎优先自主使用自身工具；宿主 `/api/internal/native-search` 入口标记 `internalEngineCall: true`，仅提供显式宿主原生搜索并禁止触发引擎派工或基础兜底递归。 |
+| [工作引擎搜索脚本](../capabilities/services/summon-native-search.mjs)经[本机网关](../capabilities/gateway/index.mjs#L422)调用同一个搜索服务。 | 工作引擎优先自主使用自身工具；宿主 `/api/internal/native-search` 入口标记 `internalEngineCall: true`，仅提供显式宿主原生搜索并禁止触发引擎派工或基础兜底递归。 |
 
 ## 3. 聊天 API 与订阅按协议查表，按需确认
 

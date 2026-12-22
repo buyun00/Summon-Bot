@@ -249,15 +249,15 @@ export class ActivationNerves {
   }
 
   isUserActivelyViewingRoom(roomId, nowMs) {
-    return isUserActivelyViewingRoom(this, roomId, nowMs);
+    return isUserActivelyViewingRoom(this.activeDevices, roomId, nowMs);
   }
 
   isUserComposing(roomId, nowMs) {
-    return isUserComposing(this, roomId, nowMs);
+    return isUserComposing(this.activeDevices, roomId, nowMs);
   }
 
   activeDeviceSummary(nowMs) {
-    return activeDeviceSummary(this, nowMs);
+    return activeDeviceSummary(this.activeDevices, nowMs);
   }
 
   recordPresenceTransition(input) {

@@ -12,7 +12,7 @@ export function noteRoomUserMessage(service, roomId) {
   for (const item of active) {
     const tank = service.resolveTankForTarget({ connectionId: item.connection_id, engineId: item.engine_id });
     if (tank) {
-      recordTankActivity(service, tank.id, { userMessages: 1 });
+      recordTankActivity(service.activitySinceEvalByTank, tank.id, { userMessages: 1 });
       touchedTankIds.add(tank.id);
     }
   }
@@ -30,7 +30,7 @@ export function getActiveTankContextsForRoom(service, roomId) {
   for (const item of active) {
     const tank = service.resolveTankForTarget({ connectionId: item.connection_id, engineId: item.engine_id, catalog, tanks });
     if (!tank || byTank.has(tank.id)) continue;
-    const quota = projectTankQuota(service, tank);
+    const quota = projectTankQuota(service.windowSamples, tank);
     const activity = service.activitySinceEvalByTank.get(tank.id) || { acceleratedCalls: 0, userMessages: 0, lastAtMs: 0 };
     const allContexts = collectGroupedActiveTankContexts(service, catalog, tanks);
     const sharedInfo = allContexts.find(c => c.tank_id === tank.id);
@@ -176,7 +176,7 @@ export function onQuotaUpdated(service, tanksInput = null) {
 function describeActiveTanks(service, grouped, resetWindowsByTank) {
   const contexts = [];
   for (const [tankId, { tank, scopes }] of grouped.entries()) {
-    const quota = projectTankQuota(service, tank);
+    const quota = projectTankQuota(service.windowSamples, tank);
     const activity = service.activitySinceEvalByTank.get(tankId) || { acceleratedCalls: 0, userMessages: 0, lastAtMs: 0 };
     const resetCardSig = quota.reset_credits.status === 'known'
       ? `${quota.reset_credits.availableCount}:${quota.reset_credits.credits.map(c => `${c.resetType}:${c.expiresAt || ''}:${c.status}`).sort().join(',')}`

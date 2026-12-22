@@ -4,11 +4,11 @@ const PRESENCE_EVAL_MIN_GAP_MS = 20 * 60_000;
 const ACTIVE_DEVICE_TTL_MS = 60_000;
 const COMPOSING_TTL_MS = 12_000;
 
-export function isUserActivelyViewingRoom(nerves, roomId, nowMs = Date.now()) {
+export function isUserActivelyViewingRoom(activeDevices, roomId, nowMs = Date.now()) {
   if (!roomId) return false;
-  for (const [id, entry] of nerves.activeDevices.entries()) {
+  for (const [id, entry] of activeDevices.entries()) {
     if (nowMs - entry.last_seen_at_ms > ACTIVE_DEVICE_TTL_MS) {
-      nerves.activeDevices.delete(id);
+      activeDevices.delete(id);
       continue;
     }
     if (entry.visible && entry.active_room_id === roomId) return true;
@@ -16,10 +16,10 @@ export function isUserActivelyViewingRoom(nerves, roomId, nowMs = Date.now()) {
   return false;
 }
 
-export function isUserComposing(nerves, roomId = null, nowMs = Date.now()) {
-  for (const [id, entry] of nerves.activeDevices.entries()) {
+export function isUserComposing(activeDevices, roomId = null, nowMs = Date.now()) {
+  for (const [id, entry] of activeDevices.entries()) {
     if (nowMs - entry.last_seen_at_ms > ACTIVE_DEVICE_TTL_MS) {
-      nerves.activeDevices.delete(id);
+      activeDevices.delete(id);
       continue;
     }
     if (!entry.composing || !entry.composing_until_ms || entry.composing_until_ms <= nowMs) continue;
@@ -28,11 +28,11 @@ export function isUserComposing(nerves, roomId = null, nowMs = Date.now()) {
   return false;
 }
 
-export function activeDeviceSummary(nerves, nowMs = Date.now()) {
+export function activeDeviceSummary(activeDevices, nowMs = Date.now()) {
   const list = [];
-  for (const [id, entry] of nerves.activeDevices.entries()) {
+  for (const [id, entry] of activeDevices.entries()) {
     if (nowMs - entry.last_seen_at_ms > ACTIVE_DEVICE_TTL_MS) {
-      nerves.activeDevices.delete(id);
+      activeDevices.delete(id);
       continue;
     }
     const composingActive = Boolean(entry.composing && entry.composing_until_ms && entry.composing_until_ms > nowMs);
@@ -49,7 +49,7 @@ export function activeDeviceSummary(nerves, nowMs = Date.now()) {
 }
 
 export function recordPresenceTransition(nerves, input = {}) {
-  const { type, eventRoomId, nowMs, activeRoomId, composingState } = updatePresence(nerves, input);
+  const { type, eventRoomId, nowMs, activeRoomId, composingState } = updatePresence(nerves.activeDevices, input);
 
   if (!['focus_return', 'idle_gap', 'room_entered'].includes(type)) {
     return { ok: true, evaluated: false, composing: composingState.composing, active_devices: nerves.activeDevices.size };
@@ -88,7 +88,7 @@ export function recordPresenceTransition(nerves, input = {}) {
   return wakeForPresence({ nerves, type, activeRoomId, nowMs, eventRoomId });
 }
 
-function updatePresence(nerves, input) {
+function updatePresence(activeDevices, input) {
   const type = typeof input.type === 'string' ? input.type.trim() : 'heartbeat';
   const allowedTypes = new Set(['focus_return', 'idle_gap', 'room_entered', 'heartbeat', 'hidden']);
   if (!allowedTypes.has(type)) {
@@ -108,7 +108,7 @@ function updatePresence(nerves, input) {
     ? input.room_id.trim()
     : activeRoomId;
   const visible = type === 'hidden' ? false : input.visible !== false;
-  const prevDevice = nerves.activeDevices.get(deviceId);
+  const prevDevice = activeDevices.get(deviceId);
   // Ephemeral composing signal (Section 6.3 / R10): never stores drafts, auto-expires if stop signal is lost!
   const composingInput = input.composing;
   const composing = visible && composingInput === true;
@@ -123,7 +123,7 @@ function updatePresence(nerves, input) {
           composing_until_ms: prevDevice?.composing_until_ms || 0,
         };
 
-  nerves.activeDevices.set(deviceId, {
+  activeDevices.set(deviceId, {
     device_id: deviceId,
     active_room_id: visible ? activeRoomId : null,
     visible,

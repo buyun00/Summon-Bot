@@ -14,7 +14,8 @@ export async function scriptEngine(run, { start, input, startCall }) {
   return [{ type: 'result', text: run.answers.map(a => a.request + '=' + a.text).join(' '), confirmed: true },
     { type: 'outcome', status: 'completed' }];
 }
-export async function execute(run, { expect, http, until }) {
+export async function execute(run, { expect, http, until, pauseChatBots }) {
+  if (run.opt.mode === 'scripted') await pauseChatBots();
   const { api, rooms } = run;
   const room = rooms.desk.id;
   const user = await api.post('/rooms/' + room + '/messages', { clientId: 'load-request', text: '核对装载日期和收货点。' });

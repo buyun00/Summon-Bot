@@ -40,7 +40,7 @@ Shared state lives at 578–593. Reply writes `ui.draftReplies[roomId]` and the 
 3. **Medium–high** Use `chat-composer.js → existing send action → room-outbox.js → api`. The composer and pending dock read the task, work state and anchors from one room snapshot. One outbox owns queueing, receipt lookup, submission and rejected-send restoration. Individual anchor cancellation keeps its existing focus action (2443, 4704, 5940–6025).
 4. **High** Let `room-sync.js → api + SummonCache` own the handshake, SSE, request sequences, snapshots and restoration. The entry point keeps one `state/ui`, its event subscriptions and the render callback. Startup remains `restoreCachedState → refresh` (1251, 6441–6453, 6529–6535). Deferred scripts load in dependency order with `clients.js` after the entry point. Each new script needs a URL, file and MIME entry on both the local Web and Hub servers or it can return 404 on one of them.
 
-Related entry points · [Entry script](../web/frontend/index.html#L75) · [Web](../web/backend/server.mjs#L246) · [Relay](../relay/src/server.mjs#L150)
+Related entry points · [Entry script](../web/frontend/index.html#L75) · [Web](../web/backend/server.mjs#L169) · [Relay](../relay/src/server.mjs#L340)
 
 ## [T6-02] The Cybercab stylesheet cascade
 

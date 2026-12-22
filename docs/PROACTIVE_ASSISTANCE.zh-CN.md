@@ -178,7 +178,7 @@ flowchart TD
 | 调查 | 提供会话范围内的只读查询。每次校验 `session_id`、主体、目标版本、访问范围和有效期。只返回所需片段与可追溯的原件。 | 工作者可以查缺失的原话或附件并提出反证。没有查询能力的引擎通过现有续接通道收到经平台复核的补充包。 |
 | 变更或撤回 | 先使旧版本的读取与提交许可失效，再按新范围更新材料、改道或停止。会话结束收回查询权限并释放临时副本。 | 只用仍有效的证据推进。已经读取的内容无法收回，撤权时必须同时控制在途工作。 |
 
-**外部引擎通过本机只读通道回查。** 沿用[原生搜索脚本](../capabilities/services/summon-native-search.mjs#L2)和[执行器注入地址的方式](../capabilities/services/exec-environment.mjs#L45-L48)，在现有网关内提供独立的认知查询入口。平台为获准的会话签发短期只读凭证，绑定执行主体、`session_id`、`goal_revision` 与来源范围。服务端按每次请求复核并在撤权、版本变化或会话结束时使凭证失效。当前[原生搜索令牌](../capabilities/gateway/index.mjs#L254)由网关创建，仅用于搜索，不能用来授权认知查询。无需另起服务。
+**外部引擎通过本机只读通道回查。** 沿用[原生搜索脚本](../capabilities/services/summon-native-search.mjs#L2)和[执行器注入地址的方式](../capabilities/services/exec-environment.mjs#L45-L48)，在现有网关内提供独立的认知查询入口。平台为获准的会话签发短期只读凭证，绑定执行主体、`session_id`、`goal_revision` 与来源范围。服务端按每次请求复核并在撤权、版本变化或会话结束时使凭证失效。当前[原生搜索令牌](../capabilities/gateway/index.mjs#L175)由网关创建，仅用于搜索，不能用来授权认知查询。无需另起服务。
 
 外部引擎不得通过共享目录、环境变量或历史会话扩大权限。为自主实验提供按范围裁剪的项目记忆和知识索引。必需附件超出单批上限时分批提供。无法读取、失效或不支持的材料逐项返回原因，禁止静默跳过后宣称已核对。缺少决定范围的资料时先调查或等待。群主写下的“一关”只是一项建议，除非能追溯到用户的有效要求。
 
@@ -419,7 +419,7 @@ $$
 | [阶段自动解锁](../capabilities/platform/task-update.mjs#L51) · [确认](../capabilities/platform/tasks.mjs#L448) · [恢复](../capabilities/platform/task-lifecycle.mjs#L97) · [网关](../capabilities/gateway/room-routes.mjs#L51) | 移除依赖回复时间的自动放行。当前恢复锁定任务会转入批准路径。拆开恢复与批准，后端统一比对授权人、目标版本和阶段。 |
 | [续接门控](../capabilities/platform/execution-input.mjs#L89) · [提交前检查](../capabilities/platform/execution-input.mjs#L112) · [停止代次](../capabilities/platform/delivery-cleanup.mjs#L77-L91) | 目前此处的阶段检查只针对 `next`。把校验提前到提供材料之前，并在真正提交时复核。把目标版本与房间停止信号传到执行和回执处理。 |
 | [Codex 改道](../bundled-engines/codex/bridge.mjs#L211) · [启动参数](../bundled-engines/codex/bridge.mjs#L240) · [进程回收](../capabilities/services/exec-runner.mjs#L357) | 桥接默认 `danger-full-access`。自主实验按第 4.4 节联合检查平台权限与有效写入边界，登记子进程和临时端口，在结束或抢占时回收。 |
-| [账号额度](../capabilities/models/service.mjs#L247) · [更新](../capabilities/gateway/index.mjs#L459) · [外部执行记账](../capabilities/platform/execution-receipts.mjs#L21) | 已有账号窗口和外部执行占用记录。将其用于执行前准入、运行中抢占和结束结算。额度未知或缓存过期时，单凭 `ready` 不足以启动重型工作。 |
+| [账号额度](../capabilities/models/service.mjs#L247) · [更新](../capabilities/gateway/index.mjs#L327) · [外部执行记账](../capabilities/platform/execution-receipts.mjs#L21) | 已有账号窗口和外部执行占用记录。将其用于执行前准入、运行中抢占和结束结算。额度未知或缓存过期时，单凭 `ready` 不足以启动重型工作。 |
 
 ### 7.3 四端交付、确认与设置迁移
 

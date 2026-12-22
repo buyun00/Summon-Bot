@@ -2,7 +2,7 @@
 
 # 网页与 App 访问认证
 
-`web/backend/auth.mjs` 负责实例业务 API、SSE 流、附件下载和静态资源的认证，本机回环访问同样适用。Web 服务在校验实例会话前单独处理几类请求，包括校验来源的本机发行目录（`/api/releases`）、实例探测（`/auth/instance`）、带独立密钥的入站 Webhook（`/api/webhooks/*/ingest`、`/h/*`），以及凭专用票据读取的已发布游戏资源。[实例路由](../web/backend/server.mjs#L149-L173)
+`web/backend/auth.mjs` 负责实例业务 API、SSE 流、附件下载和静态资源的认证，本机回环访问同样适用。Web 服务在校验实例会话前单独处理几类请求，包括校验来源的本机发行目录（`/api/releases`）、实例探测（`/auth/instance`）、带独立密钥的入站 Webhook（`/api/webhooks/*/ingest`、`/h/*`），以及凭专用票据读取的已发布游戏资源。[实例路由](../web/backend/server.mjs#L96-L120)
 
 ## 1. 访问令牌（`web.accessToken`）
 

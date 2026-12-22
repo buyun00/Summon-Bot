@@ -40,7 +40,7 @@
 3. **中高**　`chat-composer.js → 现有发送动作 → room-outbox.js → api`。输入框和待答栏取同一房间快照中的任务、工作状态及引用。队列、查回执、提交和拒收恢复归同一个 outbox。取消单个引用后的焦点沿用现有动作（2443、4704、5940–6025）。
 4. **高**　`room-sync.js → api + SummonCache` 承接握手、SSE、请求序号、快照与恢复。入口持有唯一的 `state/ui`、事件监听和渲染回调，按 `restoreCachedState → refresh` 启动（1251、6441–6453、6529–6535）。浏览器的 `defer` 脚本须按依赖先后装载，`clients.js` 位于入口后。新增脚本须在本机 Web 和 Hub 的静态表同时登记 URL、文件与 MIME，缺一处会在相应入口返回 404。
 
-相关入口 · [入口脚本](../web/frontend/index.html#L75) · [Web](../web/backend/server.mjs#L246) · [Relay](../relay/src/server.mjs#L150)
+相关入口 · [入口脚本](../web/frontend/index.html#L75) · [Web](../web/backend/server.mjs#L169) · [Relay](../relay/src/server.mjs#L340)
 
 ## [T6-02] Cybercab 样式的层叠顺序
 

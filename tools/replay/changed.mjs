@@ -200,6 +200,17 @@ function contract(name, ...owners) {
   testSources.set('tools/contracts/' + name + '.test.mjs', owners);
 }
 contract('acp-bridge', 'capabilities/engines/acp-bridge.mjs');
+contract('attention-lifecycle', 'capabilities/platform/attention-scheduler.mjs', 'capabilities/platform/activation-nerves.mjs',
+  'capabilities/platform/attention-field.mjs', 'capabilities/platform/inference-speed.mjs');
+contract('bot-split-behavior', 'bot/src/runtime/room-dreamer.mjs', 'bot/src/runtime/reflection-runtime.mjs',
+  'bot/src/runtime/fast-read.mjs', 'bot/src/context/prompt-context.mjs');
+contract('search-execution', 'capabilities/services/web-search.mjs');
+contract('history-scanner', 'capabilities/platform/local-history-scanner.mjs');
+contract('secret-migration', 'capabilities/services/secrets.mjs');
+contract('server-boundaries', 'capabilities/gateway/index.mjs', 'web/backend/server.mjs', 'relay/src/server.mjs');
+contract('codex-bridge', 'bundled-engines/codex/bridge.mjs');
+contract('bot-boundaries', 'bot/src/runtime/fast-read.mjs', 'bot/src/context/run-context.mjs',
+  'bot/src/runtime/aux-tool-loop.mjs', 'bot/src/runtime/deep-engine-runner.mjs', 'bot/src/context/room-work-facts.mjs');
 contract('attention-scheduling', 'capabilities/platform/attention-scheduler.mjs', 'capabilities/platform/activation-nerves.mjs',
   'capabilities/platform/cognition-resolver.mjs', 'capabilities/platform/inference-speed.mjs');
 contract('search-boundaries', 'capabilities/services/web-search.mjs', 'capabilities/platform/local-history-scanner.mjs', 'capabilities/engines/acp-bridge.mjs');
@@ -299,6 +310,8 @@ const hints = [
   [/^(?:capabilities\/gateway\/card-actions|tools\/contracts\/gateway-cards\.test)\.mjs$/, ['21.04','21.05','21.06']],
   [/^capabilities\/gateway\/index\.mjs$/, ['16.04']],
   [/^bot\/src\/runtime\/fast-read|^bot\/src\/storage\/inbox\.mjs$/, ['04.01','04.02','04.03']],
+  [/^bot\/src\/runtime\/(?:aux-tool-loop|deep-engine-runner)\.mjs$/, ['07.06','07.07','21.06','21.08','21.11']],
+  [/^bot\/src\/context\/room-work-facts\.mjs$/, ['21.04','21.05','21.06','24.01']],
   [/^bot\/src\/runtime\/session-input\.mjs$/, ['07.06']],
   [/^bot\/src\/runtime\/task-observer/, ['06.07','06.08','15.05']],
   [/^bot\/src\/runtime\/room-dreamer/, ['09.01','09.02','09.03','15.06']],

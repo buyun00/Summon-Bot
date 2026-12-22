@@ -310,7 +310,7 @@ function buildStatePayload({ sections, sigs, nonEmpty }, prevTrack) {
   return { field: 'state_diff', value: Object.keys(diff).length ? diff : null };
 }
 
-export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch, eventIds, snapshot, namingContext, model, modelKey = '', connectionId = null, track = null }) {
+function prepareFastReadIdentity({ intake, liveBot, room, roomId, namingContext }) {
   const needsRoomTitle = namingContext?.needsRoomTitle;
   const existingGroupNames = needsRoomTitle
     ? intake.platform.store.list('rooms')
@@ -346,7 +346,11 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
     timestamp: 0,
     content: buildFastReadRoleSystemPrompt(selfRole),
   };
+  return { needsRoomTitle, existingGroupNames, currentUserName, members, memberNameById, selfRole, selfDuty,
+  rawInstructions, privateMemoryCatalog, systemMessage };
+}
 
+function collectFastReadEvents(batch, eventIds, snapshot) {
   const pendingSet = new Set(eventIds);
   const rawHistoryEvents = snapshot.messages.map(roomEvent);
   const seenPublicIds = new Set(rawHistoryEvents.map(ev => ev.id));
@@ -356,7 +360,10 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
       seenPublicIds.add(route.event_id);
     }
   }
+  return { pendingSet, rawHistoryEvents };
+}
 
+function selectFastReadTeam({ intake, room, members, selfRole, rawHistoryEvents }) {
   const hasSpecialistMember = members.some(m => m.kind === 'bot' && m.role !== groupLeadRole && m.role !== eggbotRole);
   const isSummonHub = room.id === summonHubRoomId;
   const isHubOrigin = room.origin_room?.id === summonHubRoomId;
@@ -379,6 +386,11 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
         }))
     : [];
 
+  return { isSummonHub, isNewEmptyGroup, availableTeamBots };
+}
+
+function buildFastReadAnchor({ intake, bot, liveBot, room, snapshot, namingContext, modelKey, connectionId, members, selfRole, selfDuty,
+  rawInstructions, privateMemoryCatalog, isSummonHub, isNewEmptyGroup, availableTeamBots }) {
   const {
     roomWorkspaceId,
     roomWorkspaceDisplay,
@@ -449,7 +461,10 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
     autoNaming: Boolean(namingContext),
     anchor: anchorPayload,
   });
+  return { workspaceDisplay, workspaceAuthorized, authStamp, anchorPayload, anchorFingerprint };
+}
 
+function collectPendingFastReadState({ intake, bot, roomId, batch, model, currentUserName, memberNameById, selfRole, pendingSet, rawHistoryEvents }) {
   const pendingMentions = {};
   for (const route of batch) {
     const mentionIds = route.event?.mentions || [];
@@ -470,7 +485,13 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
   const maxBatchSeq = pendingSeqs.length ? Math.max(...pendingSeqs) : 0;
 
   const inputBudget = Math.max(1024, Math.floor(model.contextWindow * 0.85));
+  return { pendingMentions, spillDir, stateBundle, pendingEntries, firstPendingIdx, firstPendingSeq, maxBatchSeq,
+  inputBudget };
+}
 
+function createDeltaBuilder({ eventIds, namingContext, track, needsRoomTitle, existingGroupNames, currentUserName, pendingSet,
+  rawHistoryEvents, workspaceDisplay, workspaceAuthorized, pendingMentions, spillDir, stateBundle,
+  pendingEntries, firstPendingIdx, firstPendingSeq }) {
   const buildDeltaMessage = reuseTrack => {
     const { field: stateField, value: stateVal } = buildStatePayload(stateBundle, reuseTrack ? track : null);
     let precedingMessage = null;
@@ -509,40 +530,11 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
       } : {}),
     });
   };
+  return buildDeltaMessage;
+}
 
-  const trackTokenCap = Math.min(FAST_READ_MAX_TRACK_TOKENS, inputBudget);
-
-  // Attempt to extend existing warm track when anchor, TTL, turn cap, and token cap all hold.
-  const canTryTrack = Boolean(
-    track &&
-    track.anchorFingerprint === anchorFingerprint &&
-    track.turns < FAST_READ_MAX_TRACK_TURNS &&
-    (Date.now() - track.lastUsedMs) < FAST_READ_TRACK_IDLE_TTL_MS,
-  );
-  if (canTryTrack) {
-    const deltaMessage = buildDeltaMessage(true);
-    const candidateMessages = [track.systemMessage, track.anchorMessage, ...track.history, deltaMessage];
-    if (contextTokens(candidateMessages) <= trackTokenCap) {
-      return {
-        messages: candidateMessages,
-        selfMainPresence: stateBundle.selfMainPresence,
-        openPromptIds: stateBundle.openPromptIds,
-        trackPlan: {
-          reuse: true,
-          epochId: track.epochId,
-          anchorFingerprint,
-          authStamp,
-          systemMessage: track.systemMessage,
-          anchorMessage: track.anchorMessage,
-          deltaMessage,
-          stateSigs: stateBundle.sigs,
-          stateNonEmpty: stateBundle.nonEmpty,
-          maxBatchSeq,
-        },
-      };
-    }
-  }
-
+function createFreshFastReadTrack({ room, batch, systemMessage, authStamp, anchorPayload, anchorFingerprint, stateBundle, maxBatchSeq,
+  inputBudget, buildDeltaMessage, trackTokenCap }) {
   // Fresh epoch: stable static anchor + complete initial state + preceding message.
   let anchorMessage = textMessage(anchorPayload, Date.parse(room.createdAt) || 0);
   let deltaMessage = buildDeltaMessage(false);
@@ -579,4 +571,61 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
       maxBatchSeq,
     } : null,
   };
+}
+
+export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch, eventIds, snapshot, namingContext, model, modelKey = '', connectionId = null, track = null }) {
+  const identity = prepareFastReadIdentity({ intake, liveBot, room, roomId, namingContext });
+  const events = collectFastReadEvents(batch, eventIds, snapshot);
+  const team = selectFastReadTeam({
+    intake, room, members: identity.members, selfRole: identity.selfRole, rawHistoryEvents: events.rawHistoryEvents,
+  });
+  const anchor = buildFastReadAnchor({
+    intake, bot, liveBot, room, snapshot, namingContext, modelKey, connectionId, ...identity, ...team,
+  });
+  const { authStamp, anchorFingerprint } = anchor;
+  const pending = collectPendingFastReadState({
+    intake, bot, roomId, batch, model, currentUserName: identity.currentUserName,
+    memberNameById: identity.memberNameById, selfRole: identity.selfRole, ...events,
+  });
+  const { stateBundle, maxBatchSeq, inputBudget } = pending;
+  const buildDeltaMessage = createDeltaBuilder({
+    eventIds, namingContext, track, ...identity, ...events, ...anchor, ...pending,
+  });
+  const trackTokenCap = Math.min(FAST_READ_MAX_TRACK_TOKENS, inputBudget);
+
+  // Attempt to extend existing warm track when anchor, TTL, turn cap, and token cap all hold.
+  const canTryTrack = Boolean(
+    track &&
+    track.anchorFingerprint === anchorFingerprint &&
+    track.turns < FAST_READ_MAX_TRACK_TURNS &&
+    (Date.now() - track.lastUsedMs) < FAST_READ_TRACK_IDLE_TTL_MS,
+  );
+  if (canTryTrack) {
+    const deltaMessage = buildDeltaMessage(true);
+    const candidateMessages = [track.systemMessage, track.anchorMessage, ...track.history, deltaMessage];
+    if (contextTokens(candidateMessages) <= trackTokenCap) {
+      return {
+        messages: candidateMessages,
+        selfMainPresence: stateBundle.selfMainPresence,
+        openPromptIds: stateBundle.openPromptIds,
+        trackPlan: {
+          reuse: true,
+          epochId: track.epochId,
+          anchorFingerprint,
+          authStamp,
+          systemMessage: track.systemMessage,
+          anchorMessage: track.anchorMessage,
+          deltaMessage,
+          stateSigs: stateBundle.sigs,
+          stateNonEmpty: stateBundle.nonEmpty,
+          maxBatchSeq,
+        },
+      };
+    }
+  }
+
+  return createFreshFastReadTrack({
+    room, batch, systemMessage: identity.systemMessage, ...anchor, stateBundle, maxBatchSeq,
+    inputBudget, buildDeltaMessage, trackTokenCap,
+  });
 }
