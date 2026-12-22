@@ -24,13 +24,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: summon-ios-testflight
+  group: summon-ios-compile-split-0921
   cancel-in-progress: false
 
 jobs:
   release:
-    if: vars.SUMMON_IOS_RELEASE_ENABLED == 'true' || (github.event_name == 'workflow_dispatch' && inputs.action == 'compile')
-    runs-on: macos-26
+    if: github.event_name == 'workflow_dispatch' && inputs.action == 'compile'
+    runs-on: macos-15-intel
     timeout-minutes: 90
     env:
       ACTION: ${{ github.event_name == 'workflow_dispatch' && inputs.action || 'release' }}
