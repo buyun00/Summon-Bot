@@ -90,7 +90,7 @@ npm run summon:replay -- --plan --targets 17.06 --neighbors 11.03
 
 ## 主动协助的历史场景
 
-[主动协助方案第 8 节](../../docs/PROACTIVE_ASSISTANCE.zh-CN.md) 的 R01–R17 可以直接选测。场景描述一项用户体验，目标编号对应可以独立观察的行为。以下命令都只生成计划。
+[主动协作的历史场景](../../docs/PROACTIVE_ASSISTANCE.zh-CN.md#evaluation) 的 R01–R17 可以直接选测。场景描述一项用户体验，目标编号对应可以独立观察的行为。以下命令都只生成计划。
 
 ```sh
 npm run summon:replay -- --plan --scenarios R06,R08
@@ -127,9 +127,9 @@ npm run summon:replay -- --plan --targets 21.01,21.02,21.05
 | `procedures/relay-http.mjs`、`procedures/room-inputs.mjs` | 通过直接导入者及其 YAML 找到行为目标。前者涉及 17.01–17.06，后者随实际例程涉及成员、流式文件、Pi、Web 或 Relay。 |
 | `cases/observer-routing.yaml`、`cases/dreamer-routing.yaml`、`procedures/background-routing.mjs` | 两个 YAML 分别提示 21.07 与 15.05、21.08 与 15.06，共用例程提示全部四项。`routingCheck.case` 下的脚本观察用途路由。模型实际如何告警或整理仍需独立选取真实评估。 |
 
-## 已登记、尚未执行的场景
+## 按客户端和变体选择场景
 
-在覆盖账按“编号 + `variant` + `platform`”查找。`recipe-defined` 需要对应例程，`dedicated-environment` 需要所列客户端或专项环境，`infrastructure-pending` 仍缺所列环境能力。下表的变体没有可执行命令。已有命名案例的历史结果归其原有断言。[业务覆盖账](coverage.json)
+在[业务覆盖账](coverage.json)中按编号、`variant` 和 `platform` 确认执行前提。下表列出同一行为在不同端需要观察的结果。是否有可执行脚本和历史结论，分别查看 `readiness` 与 `lastRun`。
 
 | 行为与变体 | 选择端别及可观察的结果 |
 | --- | --- |

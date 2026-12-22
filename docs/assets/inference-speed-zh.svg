@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1100" height="466" viewBox="0 0 1100 466" role="img" aria-labelledby="title desc" lang="zh-CN">
-  <title id="title">Summon Bot 加速模式设计提案</title>
+  <title id="title">Summon Bot 加速设置与额度提醒示意图</title>
   <desc id="desc">左侧桌面端显示产品讨论群的 Fast 设置、最近实际档位、各窗口剩余量和重置卡。右侧手机端提示联调前的额度风险，可保持开启或关闭超高速。</desc>
   <defs>
     <style>
