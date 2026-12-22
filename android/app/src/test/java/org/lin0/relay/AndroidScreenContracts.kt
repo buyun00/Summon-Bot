@@ -67,16 +67,16 @@ object AndroidScreenContracts {
     }
 
     private fun messageSegments() {
-        fun parse(text: String) = chat("parseMessageSegments", text) as List<*>
+        fun parse(text: String) = SummonMarkdown.parseBlocks(text).ifEmpty { listOf(MarkdownBlock.Paragraph(text)) }
         val fence = "```"
         val parts = parse(" intro \n${fence}kt\n  val x = 1\n${fence}\nend")
         expect(3, parts.size)
-        expect("intro", parts[0]!!.call("getText"))
-        expect("kt", parts[1]!!.call("getLanguage"))
-        expect("  val x = 1", parts[1]!!.call("getCode"))
-        expect("end", parts[2]!!.call("getText"))
-        expect("a\nb", parse("$fence\na\nb").single()!!.call("getCode"))
-        expect(" ", parse(" ").single()!!.call("getText"))
+        expect(MarkdownBlock.Paragraph(" intro "), parts[0])
+        expect("kt", (parts[1] as MarkdownBlock.Code).language)
+        expect("  val x = 1", (parts[1] as MarkdownBlock.Code).code)
+        expect(MarkdownBlock.Paragraph("end"), parts[2])
+        expect("a\nb", (parse("$fence\na\nb").single() as MarkdownBlock.Code).code)
+        expect(MarkdownBlock.Paragraph(" "), parse(" ").single())
     }
 
     private fun legacyCards() {
@@ -84,8 +84,10 @@ object AndroidScreenContracts {
             chat("isLegacySupersededHubCard", msg.copy(card = json("kind" to kind, "badge" to badge)))
         expect(false, chat("isLegacySupersededHubCard", msg))
         expect(true, hidden("idea"))
-        expect(true, hidden("relay", "待确认"))
-        expect(true, hidden("relay", "等你回复"))
+        val superseded = SummonJson.Obj(mapOf("kind" to SummonJson.Str("relay"), "superseded" to SummonJson.Bool(true)))
+        expect(true, isLegacySupersededHubCard(msg.copy(card = superseded)))
+        expect(false, hidden("relay", "待确认"))
+        expect(false, hidden("relay", "等你回复"))
         expect(false, hidden("relay", "已响应"))
         expect(false, hidden("completion", "待确认"))
     }

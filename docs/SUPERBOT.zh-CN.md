@@ -48,7 +48,7 @@
 1. **长期专业身份**：岗位职责、核心方法论与用户明确写下的长期红线，随成员永久保留。
 2. **个人经验与技能**：成员在 `skills/`、`scripts/` 与 `.local/memory/` 中沉淀的可复用方法；Summon 可在确有真实教训、跨项目串味、职责漂移或用户要求时修订非系统专员的设定与技能文件。
 3. **项目绑定资料与规矩**：项目代码路径、附属工作区、项目活规矩板（`memory/rooms/<shortKey>.md`）与 `knowledge/projects/<slug>/` 严格绑定项目与群，并统一以**目录 + 简要摘要 + 完整可读文件入口**交付给模型按需直读（不再用自然语言正则删改专员指令行）。
-4. **临时关注点与独立关注项**：Summon 可通过 `manage_field(action: "set_temporary_focus")` 为群内成员设置带独立版本号的临时关注点，随 `state_diff` 增量送达并在事项结束时显式清除，不污染跨群复用的同一专员，也不破坏静态前缀缓存；专员自身通过 `register_watch` 登记的关注项与 `object_decision` 异议通道受平台保护，召集人无权抹除或关闭。[身份组装](../bot/src/agent/system-prompt.mjs) · [动态关注与异议入口](../capabilities/platform/field-actions.mjs)
+4. **临时关注点与独立关注项**：Summon 可通过 `manage_field(action: "set_temporary_focus")` 为群内成员设置带独立版本号的临时关注点，随 `state_diff` 增量送达并在事项结束时显式清除，不污染跨群复用的同一专员，也不破坏静态前缀缓存；专员自身通过 `register_watch` 登记的关注项与 `object_decision` 异议通道受平台保护，召集人无权抹除或关闭。[身份组装](../bot/src/agent/system-prompt.mjs) · [动态关注与异议入口](../capabilities/platform/field-actions.mjs#L61) · [关注管理](../capabilities/platform/field-focus.mjs) · [异议处理](../capabilities/platform/field-decisions.mjs#L93)
 
 ---
 
@@ -142,11 +142,11 @@ flowchart TB
 
 SuperBot 体系建立在一整套防“假性失忆”与防信息丢失的运行时基础设施之上：
 
-- **动作保留裁剪与精准估算**：按供应商实际输入结构估算上下文 token，裁剪时优先保住当前用户要求、最新纠正与停止指令、未完成操作及最近完整的工具调用/回执整组（避免只剩半截工具调用或刚读完文件就被裁掉），极端超长时保存最小续做状态而不空转重试。[估算与投影](../bot/src/context/projection.mjs) · [群历史裁剪](../bot/src/context/room-history.mjs)
+- **动作保留裁剪与精准估算**：按供应商实际输入结构估算上下文 token，裁剪时优先保住当前用户要求、最新纠正与停止指令、未完成操作及最近完整的工具调用/回执整组（避免只剩半截工具调用或刚读完文件就被裁掉），极端超长时保存最小续做状态而不空转重试。[估算与投影](../bot/src/context/projection.mjs) · [群历史裁剪](../bot/src/context/transcript-pruning.mjs#L218)
 - **读图事实与重载状态分离**：分别记录“当时读到的版本”与“此刻能否重新读取”；旧图换版、过大或不可访问时保留历史状态并附当前原因，不把旧成功误报成过去读图失败。[读图事实保护](../bot/src/agent/model-images.mjs)
 - **周期强反思检查点与防重复发/派工**：主对话连续 `exec`、轻量 `pi` 多步与同版本重复 `read` 全部取消硬阻断，改为在触发点注入强硬反思提示（经 AI 判断确实需要时允许继续执行）；`read` 缓存签名含 `lines` 且仅在非活跃终态且新旧版本均可信相等时复用；消息发送（精确同文+同目标防抖，移除模糊相似度吞消息）与派工复用已落盘调用记录，取消事务同步落盘防止旧回执复活已停任务。[工具调用与反思检查点](../bot/src/agent/tool-invocation.mjs) · [同步取消事务](../capabilities/platform/tool-execution.mjs) · [启动恢复](../capabilities/platform/platform-startup.mjs)
 - **全仓零语言依赖与原话完整溯源**：移除全部自然语言词表、正则和字数阈值预判，严格按结构化身份、引用与回复关系区分“引发本轮的消息”与“定义目标的用户原话”；用户原话、决策、异议与引擎/工具结果零静默截断，超大内容无损落盘至 `capabilities/tool-spills/` 并交付路径与总字数/总行数。[原话溯源](../capabilities/platform/cognition-origin.mjs)
-- **完整本地历史读取与推理档位审计**：本地历史扫描取消 2M+6M 切头切尾与关键词抽样，直接提供完整可读会话文件与双向问答提取；`usage.sqlite` 端到端记录 `requested_effort`、`policy_effort`、`sent_effort`、`reasoning_status`、`turn_kind` 与 `prune_stage`，让策略意图与实际推理档位完全透明可查。[本地历史扫描](../capabilities/platform/local-history-scanner.mjs) · [用量与推理审计](../bot/src/agent/usage.mjs)
+- **完整本地历史读取与推理档位审计**：本地历史扫描取消 2M+6M 切头切尾与关键词抽样，直接提供完整可读会话文件与双向问答提取；`usage.sqlite` 端到端记录 `requested_effort`、`policy_effort`、`sent_effort`、`reasoning_status`、`turn_kind` 与 `prune_stage`，让策略意图与实际推理档位完全透明可查。[本地历史扫描](../capabilities/platform/local-history-scanner.mjs) · [会话提取](../capabilities/platform/history-turns.mjs#L33) · [用量与推理审计](../bot/src/agent/usage.mjs)
 
 ---
 

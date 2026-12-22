@@ -115,11 +115,12 @@ object AndroidDomainContracts {
             return result.javaClass.getMethod(getter).invoke(result)
         }
         val windows = array(
-            fields("name" to "5 hours", "remainingPercent" to 99),
-            fields("name" to "5 hours", "remainingPercent" to 15, "limitId" to "primary"),
-            fields("name" to "每周", "remainingPercent" to 130, "limitId" to "codex"),
+            fields("name" to "5 hours", "durationMinutes" to 300, "remainingPercent" to 99),
+            fields("name" to "5 hours", "durationMinutes" to 300, "remainingPercent" to 15, "limitId" to "primary"),
+            fields("name" to "每周", "durationMinutes" to 10080, "remainingPercent" to 130, "limitId" to "codex"),
         )
         val item = fields("usage" to fields("windows" to windows))
+        expect(null, metric(fields("usage" to fields("windows" to array(fields("name" to "5 hours", "remainingPercent" to 15)))), "getFiveHourPercent"))
         expect(15.0, metric(item, "getFiveHourPercent"))
         expect(100.0, metric(item, "getWeeklyPercent"))
         expect(true, metric(item, "isLow"))

@@ -93,11 +93,121 @@ registerParts('capabilities/chatroom/service.mjs', [
   'prompt-state.mjs', 'prompts.mjs', 'room-history.mjs', 'room-lifecycle.mjs',
 ]);
 
+registerParts('android/app/src/main/java/org/lin0/relay/DetailsScreens.kt', [
+  'DetailsEditor.kt', 'DetailsLifecycle.kt', 'DetailsPlaybook.kt',
+]);
+registerParts('android/app/src/main/java/org/lin0/relay/PaperAvatars.kt', [
+  'PaperAvatarCanvas.kt', 'PaperLibrary.kt', 'PaperMotion.kt',
+]);
+registerParts('bot/src/agent/connections.mjs', ['engine-tiers.mjs', 'thinking-levels.mjs']);
+registerParts('bot/src/agent/provider.mjs', [
+  'provider-events.mjs', 'provider-settings.mjs', 'provider-transport.mjs', 'provider-usage.mjs',
+  'provider-wire.mjs',
+]);
+registerParts('bot/src/context/prompt-context.mjs', [
+  'prompt-activity.mjs', 'prompt-attention.mjs', 'prompt-catalogs.mjs', 'prompt-facts.mjs',
+  'prompt-signatures.mjs',
+]);
+registerParts('bot/src/context/room-history.mjs', [
+  'transcript-folding.mjs', 'transcript-pruning.mjs', 'transcript-units.mjs', 'transcript-watermark.mjs',
+]);
+registerParts('bot/src/runtime/room-dreamer.mjs', [
+  'dream-archives.mjs', 'dream-consolidation.mjs', 'dream-digest.mjs', 'dream-extractions.mjs',
+  'dream-model.mjs', 'dream-promotion.mjs', 'dream-settings.mjs',
+]);
+registerParts('bot/src/runtime/fast-read.mjs', [
+  'fast-read-access.mjs', 'fast-read-batch.mjs', 'fast-read-commit.mjs', 'fast-read-model.mjs',
+  'fast-read-peer.mjs', 'fast-read-routing.mjs',
+]);
+registerParts('bot/src/runtime/pulse-glance.mjs', [
+  'pulse-decisions.mjs', 'pulse-handoffs.mjs', 'pulse-prompt.mjs',
+]);
+registerParts('bot/src/runtime/reflection-runtime.mjs', [
+  'reflection-actions.mjs', 'reflection-discovery.mjs', 'reflection-evidence.mjs',
+  'reflection-investigation.mjs', 'reflection-run.mjs',
+]);
+registerParts('capabilities/engines/acp-bridge.mjs', [
+  'acp-events.mjs', 'acp-options.mjs', 'acp-transport.mjs', 'acp-turns.mjs',
+]);
+registerParts('capabilities/platform/activation-nerves.mjs', [
+  'activation-dreams.mjs', 'activation-presence.mjs', 'activation-settings.mjs', 'activation-signals.mjs',
+]);
+registerParts('capabilities/platform/attention-scheduler.mjs', [
+  'attention-admission.mjs', 'attention-candidates.mjs', 'attention-dispatch.mjs', 'attention-dreams.mjs',
+  'attention-signals.mjs', 'attention-subscriptions.mjs', 'experiment-completion.mjs',
+  'experiment-lifecycle.mjs',
+]);
+registerParts('capabilities/platform/attention-field.mjs', [
+  'attention-delivery.mjs', 'attention-ideas.mjs', 'attention-post.mjs', 'attention-values.mjs',
+]);
+registerParts('capabilities/platform/cognition-resolver.mjs', [
+  'cognition-cutoff.mjs', 'cognition-directory.mjs', 'cognition-packet.mjs', 'cognition-search.mjs',
+]);
+registerParts('capabilities/platform/cognition-store.mjs', [
+  'cognition-proposals.mjs', 'cognition-questions.mjs',
+]);
+registerParts('capabilities/platform/platform.mjs', [
+  'field-decisions.mjs', 'field-experiments.mjs', 'field-focus.mjs', 'field-scope.mjs',
+  'field-subscriptions.mjs', 'resource-capabilities.mjs', 'resource-projections.mjs',
+  'resource-records.mjs',
+]);
+registerParts('capabilities/platform/local-history-scanner.mjs', [
+  'history-agy.mjs', 'history-claude.mjs', 'history-codex.mjs', 'history-files.mjs',
+  'history-projects.mjs', 'history-turns.mjs',
+]);
+registerParts('capabilities/platform/inference-speed.mjs', [
+  'speed-activity.mjs', 'speed-advice.mjs', 'speed-panel.mjs', 'speed-quota.mjs', 'speed-receipts.mjs',
+  'speed-records.mjs', 'speed-resolution.mjs', 'speed-settings.mjs', 'speed-targets.mjs',
+]);
+registerParts('capabilities/platform/tasks.mjs', ['task-archive.mjs', 'task-views.mjs']);
+registerParts('capabilities/services/web-search-protocols.mjs', ['search-evidence.mjs', 'search-sources.mjs']);
+registerParts('capabilities/services/web-search.mjs', [
+  'search-native.mjs', 'search-options.mjs', 'search-surface.mjs',
+]);
+registerParts('capabilities/services/secrets.mjs', ['secret-format.mjs', 'secret-import.mjs']);
+registerParts('desktop-lite/frontend/build.mjs', [
+  'build/attachments.mjs', 'build/composer.mjs', 'build/navigation.mjs', 'build/session.mjs',
+  'build/settings.mjs', 'build/transform.mjs',
+]);
+registerParts('desktop-lite/frontend/lite-hub.js', [
+  'lite-account.js', 'lite-hub-views.js', 'lite-nodes.js', 'lite-transport.js',
+]);
+registerParts('ios/Summon/Components/SummonMarkdown.swift', [
+  'MarkdownInlineScanner.swift', 'MarkdownPreview.swift', 'MarkdownRenderer.swift',
+]);
+registerParts('ios/Summon/Models/SummonModels.swift', ['SummonMessageModels.swift', 'SummonTaskModels.swift']);
+registerParts('ios/Summon/Store/SummonStore.swift', [
+  'SummonAttachmentStaging.swift', 'SummonDeliveryQueue.swift', 'SummonMessageHistory.swift',
+  'SummonRoomDirectory.swift',
+]);
+registerParts('ios/Summon/Views/ChatView.swift', ['ChatConversationData.swift', 'ChatWorkProjection.swift']);
+registerParts('ios/Summon/Views/ConversationListView.swift', [
+  'ConversationDirectory.swift', 'ConversationProfileMenu.swift',
+]);
+registerParts('ios/Summon/Views/DetailsViews.swift', ['RoomEditView.swift']);
+registerParts('web/backend/relay-connector.mjs', ['relay-http.mjs']);
+registerParts('web/frontend/app/markdown.js', [
+  'markdown-blocks.js', 'markdown-inline.js', 'markdown-preview.js', 'markdown-tokens.js',
+]);
+registerParts('web/frontend/app/room-canvas/sandbox-host.js', [
+  'canvas-files.js', 'canvas-mount.js', 'canvas-rpc.js', 'canvas-state.js', 'catalog.js',
+]);
+registerParts('web/frontend/cybercab/inference-speed.css', ['speed-advice.css', 'speed-composer.css']);
+
 // A test suite can cover more than one entry point. Reuse those hints without duplicating target IDs.
 const testSources = new Map();
 function contract(name, ...owners) {
   testSources.set('tools/contracts/' + name + '.test.mjs', owners);
 }
+contract('acp-bridge', 'capabilities/engines/acp-bridge.mjs');
+contract('attention-scheduling', 'capabilities/platform/attention-scheduler.mjs', 'capabilities/platform/activation-nerves.mjs',
+  'capabilities/platform/cognition-resolver.mjs', 'capabilities/platform/inference-speed.mjs');
+contract('search-boundaries', 'capabilities/services/web-search.mjs', 'capabilities/platform/local-history-scanner.mjs', 'capabilities/engines/acp-bridge.mjs');
+contract('bot-aux-split', 'bot/src/runtime/fast-read.mjs', 'bot/src/runtime/room-dreamer.mjs', 'bot/src/runtime/reflection-runtime.mjs', 'bot/src/runtime/pulse-glance.mjs');
+contract('bot-provider', 'bot/src/agent/provider.mjs');
+contract('native-room-transitions', iosViews + 'ChatView.swift', 'ios/Summon/Store/SummonStore.swift', androidDir + 'DetailsScreens.kt');
+contract('platform-resource-queries', 'capabilities/platform/platform.mjs', 'capabilities/platform/tasks.mjs');
+contract('web-lite-boundaries', 'desktop-lite/frontend/build.mjs', 'web/frontend/app/markdown.js', 'web/backend/relay-connector.mjs');
 contract('bot-runtime', 'bot/src/runtime/bot.mjs');
 contract('bot-runtime-behavior', 'bot/src/runtime/bot.mjs', 'bot/src/runtime/session-input.mjs');
 contract('bot-runtime-lifecycle', 'bot/src/runtime/bot.mjs');
@@ -141,6 +251,11 @@ testSources.set('tools/contracts/android-jvm/Context.java', [androidDir + 'Store
 
 // Paths suggest owning contracts. Only an explicit behavior selection enters the execution plan.
 const hints = [
+  [/^capabilities\/platform\/inference-speed\.mjs$/, ['05.04','05.09','20.03','21.11']],
+  [/^capabilities\/platform\/local-history-scanner\.mjs$/, ['01.03','01.04','09.01']],
+  [/^capabilities\/services\/web-search(?:-protocols)?\.mjs$/, ['05.04','05.05','05.09']],
+  [/^desktop-lite\/frontend\//, ['16.04','17.01','17.04','18.01','18.05']],
+  [/^tools\/replay\/(?:scenarios|run|changed)\.mjs$/, ['08.01','21.06','21.08']],
   [/^(?:capabilities\/platform\/task-(?:activity|events|gates|lifecycle|observer|plan|records|update|watchdog)|tools\/contracts\/task-(?:fixture|(?:manager|runtime)\.test))\.mjs$/, ['06.01','06.03','06.05','06.06','21.01','21.02','21.03','21.12']],
   [/^(?:capabilities\/gateway\/(?:activity|room)-routes|tools\/contracts\/gateway-(?:routes|resources|services)\.test)\.mjs$/, ['03.09','06.05','21.01','21.04','21.05','21.06']],
   [/^capabilities\/gateway\/bot-routes\.mjs$/, ['01.05','02.01','02.02','02.03']],

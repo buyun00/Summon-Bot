@@ -1,10 +1,6 @@
-import { readFileSync, existsSync } from 'node:fs';
-import { readFile, writeFile, open, mkdir, rename, unlink, rmdir } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { join, resolve, dirname } from 'node:path';
 import { homedir } from 'node:os';
-import { randomUUID } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
-import { createModels, createProvider, getSupportedThinkingLevels } from '@earendil-works/pi-ai';
+import { readFileSync, existsSync } from 'node:fs';
 import { openaiCodexProvider } from '@earendil-works/pi-ai/providers/openai-codex';
 import { xaiProvider } from '@earendil-works/pi-ai/providers/xai';
 import { deepseekProvider } from '@earendil-works/pi-ai/providers/deepseek';
@@ -12,13 +8,72 @@ import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { anthropicProvider } from '@earendil-works/pi-ai/providers/anthropic';
 import { opencodeGoProvider } from '@earendil-works/pi-ai/providers/opencode-go';
 import { opencodeProvider } from '@earendil-works/pi-ai/providers/opencode';
-import { withOpenCodeSessionHeader } from '@earendil-works/pi-ai/providers/opencode-headers';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
 import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.lazy';
 import { openAICodexResponsesApi } from '@earendil-works/pi-ai/api/openai-codex-responses.lazy';
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy';
+import { semanticTierForPurpose, INTERNAL_MANAGED_PURPOSES, resolveSemanticThinkingLevel, normalizeWorkStyle,
+  modelPurposes } from './thinking-levels.mjs';
+import { normalizeEngineRouting } from './engine-tiers.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { mkdir, open, rename, unlink, readFile, rmdir, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { readVisionCacheEntry } from '../../../capabilities/shared/vision-cache.mjs';
+import { getSupportedThinkingLevels, createProvider, createModels } from '@earendil-works/pi-ai';
+import { withOpenCodeSessionHeader } from '@earendil-works/pi-ai/providers/opencode-headers';
 import { redactText } from '../../../capabilities/shared/redaction.mjs';
+
+export { modelPurposes, workStyles, INTERNAL_MANAGED_PURPOSES, engineTiers, normalizeWorkStyle,
+  semanticTierForPurpose, resolveSemanticThinkingLevel } from './thinking-levels.mjs';
+export { defaultEngineTiers } from './engine-tiers.mjs';
+
+function normalizeSearchRouting(catalog, connById) {
+  const searchRouting = {};
+  const rawSearch = catalog?.searchRouting && typeof catalog.searchRouting === 'object' && !Array.isArray(catalog.searchRouting)
+    ? catalog.searchRouting : {};
+  for (const toolKey of ['web_search', 'x_search']) {
+    const cfg = rawSearch[toolKey];
+    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) continue;
+    const cleanIds = list => [...new Set((Array.isArray(list) ? list : [])
+      .filter(id => typeof id === 'string' && connById.has(id.trim()))
+      .map(id => id.trim()))];
+    const disable = cleanIds(cfg.disable);
+    const disableSet = new Set(disable);
+    const prefer = cleanIds(cfg.prefer).filter(id => !disableSet.has(id));
+    const disableFallback = toolKey === 'web_search' && (cfg.disable_fallback === true || cfg.disableFallback === true);
+    if (prefer.length || disable.length || disableFallback) {
+      searchRouting[toolKey] = {
+        ...(prefer.length ? { prefer } : {}),
+        ...(disable.length ? { disable } : {}),
+        ...(disableFallback ? { disable_fallback: true } : {}),
+      };
+    }
+  }
+  return searchRouting;
+}
+
+function normalizeDeepDiscuss(catalog, connById) {
+  let deepDiscuss = { mode: 'auto' };
+  const rawDeep = catalog?.deepDiscuss;
+  if (rawDeep && typeof rawDeep === 'object' && !Array.isArray(rawDeep)) {
+    const mode = typeof rawDeep.mode === 'string' ? rawDeep.mode.trim().toLowerCase() : 'auto';
+    if (mode === 'off') {
+      deepDiscuss = { mode: 'off' };
+    } else if (mode === 'chat' && typeof rawDeep.connection_id === 'string' && connById.has(rawDeep.connection_id.trim())) {
+      const connection_id = rawDeep.connection_id.trim();
+      const model = typeof rawDeep.model === 'string' && rawDeep.model.trim() ? rawDeep.model.trim() : null;
+      const thinking_level = typeof rawDeep.thinking_level === 'string' && rawDeep.thinking_level.trim()
+        ? rawDeep.thinking_level.trim().toLowerCase() : null;
+      deepDiscuss = { mode: 'chat', connection_id, ...(model ? { model } : {}), thinking_level };
+    } else if (mode === 'engine' && typeof rawDeep.engine_id === 'string' && rawDeep.engine_id.trim()) {
+      const engine_id = rawDeep.engine_id.trim();
+      const model = typeof rawDeep.model === 'string' && rawDeep.model.trim() ? rawDeep.model.trim() : null;
+      const effort = typeof rawDeep.effort === 'string' && rawDeep.effort.trim() ? rawDeep.effort.trim().toLowerCase() : null;
+      deepDiscuss = { mode: 'engine', engine_id, ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
+    }
+  }
+  return deepDiscuss;
+}
 
 export const DEFAULT_IMAGE_RESIZE_LIMITS = Object.freeze({
   maxWidth: 2000,
@@ -101,87 +156,6 @@ const codexSupplementalModels = Object.freeze([
     compat: { supportsOpenAIGrammarTools: true, supportsAdditionalTools: true, supportsToolSearch: true, supportsMidConvoSystemMessages: true } },
 ]);
 
-export const modelPurposes = Object.freeze(['fast_read', 'task_observer', 'room_dream', 'conversation', 'pi_session', 'reflection']);
-export const workStyles = Object.freeze(['balanced', 'economy', 'deep']);
-// #7: Keep task_observer & compression forced lowest, while fast_read & room_dream preserve explicit user thinking_level choices!
-export const INTERNAL_MANAGED_PURPOSES = Object.freeze(new Set(['task_observer', 'compression']));
-export const engineTiers = Object.freeze(['standard', 'deep', 'fast']);
-
-const LOWEST_ORDER = Object.freeze(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
-const HIGHEST_NON_MAX_ORDER = Object.freeze(['xhigh', 'high', 'medium', 'low', 'minimal']);
-const SEMANTIC_TIER_PRIORITIES = Object.freeze({
-  lowest: ['off', 'low', 'minimal', 'medium', 'high'],
-  light: ['low', 'minimal', 'medium', 'high'],
-  balanced: ['medium', 'high', 'low'],
-  work_standard: ['high', 'medium', 'low'],
-  deep_chat: ['high', 'xhigh', 'medium'],
-  deep_discuss_high: ['xhigh', 'high', 'medium'],
-  deep_discuss_max: ['max', 'xhigh', 'high', 'medium'],
-});
-
-export function normalizeWorkStyle(style) {
-  const s = typeof style === 'string' ? style.trim().toLowerCase() : '';
-  return workStyles.includes(s) ? s : 'balanced';
-}
-
-export function semanticTierForPurpose(purpose = 'conversation', { workStyle = 'balanced', sessionTier = null } = {}) {
-  if (INTERNAL_MANAGED_PURPOSES.has(purpose)) return 'lowest';
-  const style = normalizeWorkStyle(workStyle);
-  if (purpose === 'fast_read') return 'lowest';
-  if (purpose === 'room_dream') return style === 'deep' ? 'balanced' : 'light';
-  if (purpose === 'deep_discuss') {
-    return style === 'economy' ? 'work_standard' : 'deep_discuss_max';
-  }
-  if (purpose === 'pi_session') {
-    if (String(sessionTier || '').trim().toLowerCase() === 'fast') return 'light';
-    return style === 'economy' ? 'balanced' : 'work_standard';
-  }
-  if (purpose === 'reflection') {
-    if (style === 'economy') return 'light';
-    if (style === 'deep') return 'deep_chat';
-    return 'balanced';
-  }
-  if (style === 'economy') return 'light';
-  if (style === 'deep') return 'deep_chat';
-  return 'balanced';
-}
-
-export function resolveSemanticThinkingLevel(thinkingLevels, semanticTier = 'balanced', { fallbackLevel = null, reasoning = true } = {}) {
-  if (reasoning === false) return 'off';
-  const levels = Array.isArray(thinkingLevels)
-    ? [...new Set(thinkingLevels.filter(level => typeof level === 'string' && level.trim()).map(level => level.trim().toLowerCase()))]
-    : [];
-  if (!levels.length) return fallbackLevel ?? null;
-  const priority = SEMANTIC_TIER_PRIORITIES[semanticTier] || SEMANTIC_TIER_PRIORITIES.balanced;
-  for (const candidate of priority) {
-    if (levels.includes(candidate)) return candidate;
-  }
-  const lowestSupported = LOWEST_ORDER.find(level => levels.includes(level)) || levels[0];
-  const nonOff = levels.filter(level => level !== 'off');
-  if (semanticTier === 'lowest' || semanticTier === 'light') {
-    return lowestSupported;
-  }
-  if (semanticTier === 'balanced') {
-    return LOWEST_ORDER.find(level => level !== 'off' && levels.includes(level)) || lowestSupported;
-  }
-  if (semanticTier === 'work_standard') {
-    const nonMax = nonOff.filter(level => level !== 'max');
-    if (nonMax.length) return HIGHEST_NON_MAX_ORDER.find(level => nonMax.includes(level)) || nonMax[0];
-    if (nonOff.length === 1 && nonOff[0] === 'max') return 'max';
-    return lowestSupported;
-  }
-  if (semanticTier === 'deep_chat') {
-    return HIGHEST_NON_MAX_ORDER.find(level => levels.includes(level)) || nonOff[0] || lowestSupported;
-  }
-  if (semanticTier === 'deep_discuss_max') {
-    return ['max', ...HIGHEST_NON_MAX_ORDER].find(level => levels.includes(level)) || nonOff[0] || lowestSupported;
-  }
-  if (semanticTier === 'deep_discuss_high') {
-    return HIGHEST_NON_MAX_ORDER.find(level => levels.includes(level)) || nonOff[0] || lowestSupported;
-  }
-  return lowestSupported;
-}
-
 export function resolveModelSemanticThinking(connection, modelId, purpose = 'conversation', { workStyle = 'balanced', sessionTier = null } = {}) {
   if (!connection) return null;
   const targetModelId = typeof modelId === 'string' && modelId.trim() ? modelId.trim() : connection.model;
@@ -203,58 +177,12 @@ export function resolveModelSemanticThinking(connection, modelId, purpose = 'con
   }
 }
 
-const DEFAULT_ENGINE_TIERS = Object.freeze({
-  agy: {
-    standard: { model: 'gemini-4-hydrogen', effort: 'high', when: '常规现场摸底、排障、脚本与中等修改（默认）' },
-    deep: { model: 'gemini-4-neon', effort: 'xhigh', when: '复杂多文件开发、深度架构设计与疑难根因攻关' },
-    fast: { model: 'gemini-3.8-flash', effort: 'low', when: '极速轻量采样、小脚本或简单文件整理' },
-  },
-  codex: {
-    standard: { model: 'gpt-6.2-sol', effort: 'high', when: '常规现场摸底、排障、脚本与中等修改（默认）' },
-    deep: { model: 'gpt-6.2-astra', effort: 'xhigh', when: '复杂多文件开发、深度架构设计与疑难根因攻关' },
-    fast: { model: 'gpt-6.1-terra', effort: 'low', when: '极速轻量采样或单文件小改' },
-  },
-  'claude-code': {
-    standard: { model: 'claude-sonnet-4-5', effort: 'high', when: '常规现场摸底、排障与日常开发（默认）' },
-    deep: { model: 'claude-opus-4-1', effort: 'high', when: '复杂多文件开发与深度架构攻关' },
-  },
-  'grok-build': {
-    standard: { model: 'grok-4', effort: 'high', when: '常规现场摸底、排障与脚本任务（默认）' },
-  },
-  opencode: {
-    standard: { model: 'opencode-go/deepseek-v4.1-flash', effort: 'high', when: '常规现场摸底、排障、脚本与中等修改（默认）' },
-    deep: { model: 'opencode-go/deepseek-v4-pro', effort: 'high', when: '复杂多文件开发、深度架构设计与疑难根因攻关' },
-    fast: { model: 'opencode-go/deepseek-v4.1-flash', effort: 'low', when: '极速轻量采样、小脚本或简单文件整理' },
-  },
-});
-
-export function defaultEngineTiers(engineId) {
-  const preset = DEFAULT_ENGINE_TIERS[engineId];
-  return preset ? structuredClone(preset) : {};
-}
-
 function defaultRoleSlot(entry, purpose, workStyle = 'balanced') {
   if (!entry) return null;
   const thinking = INTERNAL_MANAGED_PURPOSES.has(purpose)
     ? resolveModelSemanticThinking(entry, entry.model, purpose, { workStyle })
     : null;
   return { connection_id: entry.id, model: entry.model, thinking_level: thinking };
-}
-
-function cleanTierEntry(raw, fallbackWhen = '', engineId = '') {
-  if (!raw || typeof raw !== 'object') return null;
-  let model = typeof raw.model === 'string' ? raw.model.trim() : '';
-  if (!model) return null;
-  let effort = typeof raw.effort === 'string' && raw.effort.trim() ? raw.effort.trim().toLowerCase() : null;
-  if (engineId === 'agy' && !/orchestrator/i.test(model)) {
-    const match = model.match(/-(low|medium|high|xhigh|max)$/i);
-    if (match) {
-      model = model.slice(0, -match[0].length);
-      if (!effort) effort = match[1].toLowerCase();
-    }
-  }
-  const when = typeof raw.when === 'string' && raw.when.trim() ? raw.when.trim().slice(0, 120) : fallbackWhen;
-  return { model, effort, when };
 }
 
 export function normalizeModelCatalog(catalog) {
@@ -290,41 +218,9 @@ export function normalizeModelCatalog(catalog) {
     activeId = roleRouting.conversation.connection_id;
   }
 
-  const engineRouting = {};
-  const rawEngines = catalog?.engineRouting && typeof catalog.engineRouting === 'object' && !Array.isArray(catalog.engineRouting)
-    ? catalog.engineRouting : {};
-  for (const [engineId, cfg] of Object.entries(rawEngines)) {
-    if (!engineId || !cfg || typeof cfg !== 'object' || Array.isArray(cfg)) continue;
-    const cleaned = {};
-    const defaults = defaultEngineTiers(engineId);
-    for (const tier of engineTiers) {
-      const item = cleanTierEntry(cfg[tier], defaults[tier]?.when || '', engineId);
-      if (item) cleaned[tier] = item;
-    }
-    if (Object.keys(cleaned).length) engineRouting[engineId] = cleaned;
-  }
+  const engineRouting = normalizeEngineRouting(catalog);
 
-  const searchRouting = {};
-  const rawSearch = catalog?.searchRouting && typeof catalog.searchRouting === 'object' && !Array.isArray(catalog.searchRouting)
-    ? catalog.searchRouting : {};
-  for (const toolKey of ['web_search', 'x_search']) {
-    const cfg = rawSearch[toolKey];
-    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) continue;
-    const cleanIds = list => [...new Set((Array.isArray(list) ? list : [])
-      .filter(id => typeof id === 'string' && connById.has(id.trim()))
-      .map(id => id.trim()))];
-    const disable = cleanIds(cfg.disable);
-    const disableSet = new Set(disable);
-    const prefer = cleanIds(cfg.prefer).filter(id => !disableSet.has(id));
-    const disableFallback = toolKey === 'web_search' && (cfg.disable_fallback === true || cfg.disableFallback === true);
-    if (prefer.length || disable.length || disableFallback) {
-      searchRouting[toolKey] = {
-        ...(prefer.length ? { prefer } : {}),
-        ...(disable.length ? { disable } : {}),
-        ...(disableFallback ? { disable_fallback: true } : {}),
-      };
-    }
-  }
+  const searchRouting = normalizeSearchRouting(catalog, connById);
 
   const rawAuto = catalog?.autoConfig && typeof catalog.autoConfig === 'object' ? catalog.autoConfig : {};
   const autoConfig = {
@@ -334,25 +230,7 @@ export function normalizeModelCatalog(catalog) {
     rationale: typeof rawAuto.rationale === 'string' ? rawAuto.rationale.slice(0, 600) : '',
   };
 
-  let deepDiscuss = { mode: 'auto' };
-  const rawDeep = catalog?.deepDiscuss;
-  if (rawDeep && typeof rawDeep === 'object' && !Array.isArray(rawDeep)) {
-    const mode = typeof rawDeep.mode === 'string' ? rawDeep.mode.trim().toLowerCase() : 'auto';
-    if (mode === 'off') {
-      deepDiscuss = { mode: 'off' };
-    } else if (mode === 'chat' && typeof rawDeep.connection_id === 'string' && connById.has(rawDeep.connection_id.trim())) {
-      const connection_id = rawDeep.connection_id.trim();
-      const model = typeof rawDeep.model === 'string' && rawDeep.model.trim() ? rawDeep.model.trim() : null;
-      const thinking_level = typeof rawDeep.thinking_level === 'string' && rawDeep.thinking_level.trim()
-        ? rawDeep.thinking_level.trim().toLowerCase() : null;
-      deepDiscuss = { mode: 'chat', connection_id, ...(model ? { model } : {}), thinking_level };
-    } else if (mode === 'engine' && typeof rawDeep.engine_id === 'string' && rawDeep.engine_id.trim()) {
-      const engine_id = rawDeep.engine_id.trim();
-      const model = typeof rawDeep.model === 'string' && rawDeep.model.trim() ? rawDeep.model.trim() : null;
-      const effort = typeof rawDeep.effort === 'string' && rawDeep.effort.trim() ? rawDeep.effort.trim().toLowerCase() : null;
-      deepDiscuss = { mode: 'engine', engine_id, ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
-    }
-  }
+  const deepDiscuss = normalizeDeepDiscuss(catalog, connById);
 
   const { fastId, purposeDefaults, connectionPurposes, externalEngines, primaryEngineId: _ignoredPrimary, ...rest } = catalog || {};
   return {

@@ -14,6 +14,7 @@ npm run summon:replay -- --case report-lookup --mode scripted
 npm run summon:replay -- --suite release
 npm run summon:replay -- --suite proactive
 npm run summon:replay -- --suite background
+npm run summon:replay -- --suite all
 npm run summon:replay -- --case report-lookup --fault missing-receipt-body
 ```
 
@@ -39,6 +40,8 @@ YAML 中每个任务分别定义用户动作、各成员快读决策、工具或
 ## 主动协助与后台回放
 
 `release` 在原有 8 例和目标换版、案例归档、主群简报之外，还检查单主控重启、共用项目的群归档恢复、专员跨群复用与会话隔离。还会运行工作者分页，以及下列双工作区用例。完整列表见[集合定义](cases/suites.yaml)。`proactive` 包含下表前 7 例。`background` 包含反思、观察、整理 3 例。手动触发 GitHub Actions 时，`selection` 可填集合名或单例名。发布集合另有回执正文丢失的反向对照。
+
+集合 `all` 从案例目录自动选取所有支持脚本模式的用例，各执行一次。CI 另跑回执正文丢失的反向对照，不调用真实模型。
 
 | 案例 | 判定依据 |
 | --- | --- |

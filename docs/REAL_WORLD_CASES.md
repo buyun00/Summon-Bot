@@ -72,6 +72,6 @@ The numbers below are aggregated directly from `usage.sqlite` on that always-on 
 
 - Silent `details`-only handoff discipline & user-visibility filter: [system-prompt.mjs](../bot/src/agent/system-prompt.mjs#L27-L29) · [isInternalOnlyMessage](../capabilities/chatroom/message-data.mjs#L150)
 - Immediate writes to `host-profile.md`, per-Bot private memory, and shared knowledge: [tool-files.mjs](../capabilities/platform/tool-files.mjs#L32-L162) · [folders.mjs](../capabilities/bot-management/folders.mjs#L185-L207)
-- Asynchronous background consolidation (RoomDreamer): [room-dreamer.mjs](../bot/src/runtime/room-dreamer.mjs#L138)
+- Asynchronous background consolidation (RoomDreamer): [room-dreamer.mjs](../bot/src/runtime/room-dreamer.mjs#L214)
 - Interactive prompt cards & response validation: [normalizePromptResponse](../capabilities/chatroom/prompts.mjs#L139-L232)
 - Usage ledger & cache hit accounting: [usage.mjs normalization](../bot/src/agent/usage.mjs#L9-L33) · [usage.mjs totals](../bot/src/agent/usage.mjs#L95-L105) · [usage.js](../web/frontend/usage.js#L46)

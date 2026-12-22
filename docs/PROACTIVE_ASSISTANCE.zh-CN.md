@@ -399,24 +399,24 @@ $$
 | 当前入口 | 修改范围 |
 | --- | --- |
 | [平台装配](../capabilities/platform/platform-services.mjs#L22-L108) · [运行时](../bot/src/runtime/bot-workers.mjs#L32-L47) · [周期调度](../capabilities/platform/platform.mjs#L421) | 平台装配 `CognitionStore`、`CognitionResolver`、`AttentionScheduler`。运行时装配 `ReflectionRuntime`，接入现有暂停、排空、取消和恢复。平台按变化和到期条件工作。 |
-| [引擎变化](../capabilities/platform/activation-nerves.mjs#L371) · [Webhook 入站](../capabilities/platform/webhooks.mjs#L566) · [到期检查](../capabilities/platform/activation-nerves.mjs#L584) | 保留 `ActivationNerves` 感知和既有事件投递。先归一来源与修订，再增量关联。区分入站通知、观察条件和定时承诺，避免一次事件被常规处理与自主路径重复执行。 |
-| [能量衰减](../capabilities/platform/attention-field.mjs#L131) · [复查状态](../capabilities/platform/attention-field.mjs#L659) · [认领](../capabilities/platform/attention-field.mjs#L385) | 现在按 `updated_at` 衰减，单改复查时间也可能让旧信息重新变热。改用独立时间字段。保留业务领域和可见性，另加张力类型、目标、证据版本、认知主责与等待条件。 |
-| [想法存储](../capabilities/platform/attention-field.mjs#L734) · [采用与延后](../capabilities/platform/attention-field.mjs#L826) · [近期动态](../capabilities/platform/attention-field.mjs#L881) | 想法保留证据、受阻条件和放弃条件，采用后链接目标。近期动态只作召回线索，不重复计权。拒绝的想法不能仅靠改名重新出现。 |
-| [选择 Bot](../capabilities/platform/activation-nerves.mjs#L729) · [派送](../bot/src/runtime/dispatch.mjs#L80-L83) · [张力快读](../bot/src/runtime/pulse-glance.mjs#L116) | 现有 [轻判选模](../bot/src/runtime/pulse-glance.mjs#L79) 优先使用 `fast_read`，其次 `task_observer`。明确归属沿用 `field.activate`。未定目标先做必要关联和反思。保留 `sleep / defer / wake_main`，增加请求深度反思的受控出口。每次应用判断前复核版本，避免轻判和主聊重复唤醒。 |
-| [普通快读](../bot/src/runtime/fast-read-request.mjs#L199) · [主聊上下文](../bot/src/context/prompt-context.mjs#L505) · [执行准备](../capabilities/platform/session-preparation.mjs#L190) | 快读得到精简相关线索，主聊与工作会话按各自权限取一手资料。任务来源可为用户、既有任务、长期委托或自主候选。自主目标保留真实来源，不能伪造用户消息。 |
-| [记忆整理](../bot/src/runtime/room-dreamer.mjs#L56) · [任务观察](../bot/src/runtime/task-observer.mjs#L104) · [交付反思](../capabilities/platform/activation-nerves.mjs#L642) | 按来源引用关联消息、任务、会话、执行操作和产物。补齐阶段完成、失败、修正与反例。沿用群规、用户画像、宿主经验和知识库的写入权限。 |
-| [用户答复](../capabilities/platform/task-events.mjs#L129) · [门控更新](../capabilities/platform/tasks.mjs#L416) · [写入会话门控](../capabilities/platform/session-preparation.mjs#L112-L148) | 目前会记录 `user_replied_at`。分开保存“收到答复”和“有效放行”。任务与执行入口共同检查目标、阶段、版本和有效选择，覆盖在途续接与新会话。 |
-| [模型用途](../bot/src/agent/connections.mjs#L104) · [模型发现](../capabilities/engines/service.mjs#L648) · [能力检查](../capabilities/engines/capability-profile.mjs#L348) · [执行配置](../capabilities/platform/execution-control.mjs#L7) | 为反思增加独立路由和用量归属。按问题重要性选择深度。按任务类别关联真实结果，保留厂商说明、探测、请求配置及实际模型之间的差异。 |
+| [引擎变化](../capabilities/platform/activation-signals.mjs#L34) · [Webhook 入站](../capabilities/platform/webhooks.mjs#L566) · [到期检查](../capabilities/platform/activation-nerves.mjs#L267-L274) | 保留 `ActivationNerves` 感知和既有事件投递。先归一来源与修订，再增量关联。区分入站通知、观察条件和定时承诺，避免一次事件被常规处理与自主路径重复执行。 |
+| [能量衰减](../capabilities/platform/attention-values.mjs#L133) · [复查状态](../capabilities/platform/attention-field.mjs#L227) · [认领](../capabilities/platform/attention-delivery.mjs#L5) | 现在按 `updated_at` 衰减，单改复查时间也可能让旧信息重新变热。改用独立时间字段。保留业务领域和可见性，另加张力类型、目标、证据版本、认知主责与等待条件。 |
+| [想法存储](../capabilities/platform/attention-ideas.mjs#L6) · [采用与延后](../capabilities/platform/attention-ideas.mjs#L75) · [近期动态](../capabilities/platform/attention-field.mjs#L343) | 想法保留证据、受阻条件和放弃条件，采用后链接目标。近期动态只作召回线索，不重复计权。拒绝的想法不能仅靠改名重新出现。 |
+| [选择 Bot](../capabilities/platform/activation-nerves.mjs#L337) · [派送](../bot/src/runtime/dispatch.mjs#L80-L83) · [张力快读](../bot/src/runtime/pulse-glance.mjs#L93) | 现有 [轻判选模](../bot/src/runtime/pulse-glance.mjs#L45) 优先使用 `fast_read`，其次 `task_observer`。明确归属沿用 `field.activate`。未定目标先做必要关联和反思。保留 `sleep / defer / wake_main`，增加请求深度反思的受控出口。每次应用判断前复核版本，避免轻判和主聊重复唤醒。 |
+| [普通快读](../bot/src/runtime/fast-read-request.mjs#L199) · [主聊上下文](../bot/src/context/prompt-context.mjs#L72) · [执行准备](../capabilities/platform/session-preparation.mjs#L190) | 快读得到精简相关线索，主聊与工作会话按各自权限取一手资料。任务来源可为用户、既有任务、长期委托或自主候选。自主目标保留真实来源，不能伪造用户消息。 |
+| [记忆整理](../bot/src/runtime/dream-consolidation.mjs#L210) · [任务观察](../bot/src/runtime/task-observer.mjs#L104) · [交付反思](../capabilities/platform/activation-dreams.mjs#L132) | 按来源引用关联消息、任务、会话、执行操作和产物。补齐阶段完成、失败、修正与反例。沿用群规、用户画像、宿主经验和知识库的写入权限。 |
+| [用户答复](../capabilities/platform/task-events.mjs#L129) · [门控更新](../capabilities/platform/tasks.mjs#L376) · [写入会话门控](../capabilities/platform/session-preparation.mjs#L112-L148) | 目前会记录 `user_replied_at`。分开保存“收到答复”和“有效放行”。任务与执行入口共同检查目标、阶段、版本和有效选择，覆盖在途续接与新会话。 |
+| [模型用途](../bot/src/agent/connections.mjs#L466) · [模型发现](../capabilities/engines/service.mjs#L648) · [能力检查](../capabilities/engines/capability-profile.mjs#L348) · [执行配置](../capabilities/platform/execution-control.mjs#L7) | 为反思增加独立路由和用量归属。按问题重要性选择深度。按任务类别关联真实结果，保留厂商说明、探测、请求配置及实际模型之间的差异。 |
 | [用量账本](../capabilities/platform/resources.mjs#L38) · [额度窗口](../capabilities/models/quota-summary.mjs#L139) · [唤醒保护](../capabilities/platform/delivery-guards.mjs#L59) | 保留限频、冷却与退避。将 `HostResources` 的调用记录和实时资源窗口接入按问题累计的预算与预留，覆盖反思、委派和重试。 |
-| [回归触发](../capabilities/platform/activation-nerves.mjs#L547) · [主群转达](../capabilities/platform/room-notifications.mjs#L84) · [转达条件](../capabilities/platform/tool-messages.mjs#L112-L155) | 回归路径按有效能量选至多三条活跃张力。转达另有来源、静默、在场和折叠规则。保留有效约束，统一按成果版本认领交付。 |
+| [回归触发](../capabilities/platform/activation-presence.mjs#L138) · [主群转达](../capabilities/platform/room-notifications.mjs#L84) · [转达条件](../capabilities/platform/tool-messages.mjs#L112-L155) | 回归路径按有效能量选至多三条活跃张力。转达另有来源、静默、在场和折叠规则。保留有效约束，统一按成果版本认领交付。 |
 
 ### 7.2 跨模块的修改点
 
 | 入口 | 当前缺口与拟议修改 |
 | --- | --- |
-| [SQLite 存储](../capabilities/shared/store.mjs#L7) · [用户新消息清理](../capabilities/platform/tasks.mjs#L618) · [取消清理](../capabilities/platform/tasks.mjs#L654) · [移除](../capabilities/platform/tasks.mjs#L721) | 按第 3.3 节新增记录类型和检索索引。覆盖直接移除和普通清理路径。不能只在 [历史扫描](../capabilities/platform/local-history-scanner.mjs#L215) 时补录，该入口会跳过超过 12 MiB 的会话文件。 |
+| [SQLite 存储](../capabilities/shared/store.mjs#L7) · [用户新消息清理](../capabilities/platform/tasks.mjs#L584) · [取消清理](../capabilities/platform/tasks.mjs#L639) · [移除](../capabilities/platform/tasks.mjs#L711) | 按第 3.3 节新增记录类型和检索索引。覆盖直接移除和普通清理路径。不能只在 [历史扫描](../capabilities/platform/history-projects.mjs#L12-L18) 时补录，该入口只深入读取用户选定的项目和会话。 |
 | [执行器初始上下文](../capabilities/services/exec-launch.mjs#L35) · [附件物化](../capabilities/platform/session-work.mjs#L17) · [新增输入](../capabilities/platform/executions.mjs#L307) | 现有执行器可提示项目记忆与知识索引，附件每批取前 12 项。补齐原话快照、分批与缺失说明、受限查询、版本更新和退出回执。自主工作还要收窄[环境变量可见范围](../capabilities/services/exec-environment.mjs#L91)。 |
-| [阶段自动解锁](../capabilities/platform/task-update.mjs#L51) · [确认](../capabilities/platform/tasks.mjs#L499) · [恢复](../capabilities/platform/task-lifecycle.mjs#L97) · [网关](../capabilities/gateway/room-routes.mjs#L51) | 移除依赖回复时间的自动放行。当前恢复锁定任务会转入批准路径。拆开恢复与批准，后端统一比对授权人、目标版本和阶段。 |
+| [阶段自动解锁](../capabilities/platform/task-update.mjs#L51) · [确认](../capabilities/platform/tasks.mjs#L448) · [恢复](../capabilities/platform/task-lifecycle.mjs#L97) · [网关](../capabilities/gateway/room-routes.mjs#L51) | 移除依赖回复时间的自动放行。当前恢复锁定任务会转入批准路径。拆开恢复与批准，后端统一比对授权人、目标版本和阶段。 |
 | [续接门控](../capabilities/platform/execution-input.mjs#L89) · [提交前检查](../capabilities/platform/execution-input.mjs#L112) · [停止代次](../capabilities/platform/delivery-cleanup.mjs#L77-L91) | 目前此处的阶段检查只针对 `next`。把校验提前到提供材料之前，并在真正提交时复核。把目标版本与房间停止信号传到执行和回执处理。 |
 | [Codex 改道](../bundled-engines/codex/bridge.mjs#L211) · [启动参数](../bundled-engines/codex/bridge.mjs#L240) · [进程回收](../capabilities/services/exec-runner.mjs#L357) | 桥接默认 `danger-full-access`。自主实验按第 4.4 节联合检查平台权限与有效写入边界，登记子进程和临时端口，在结束或抢占时回收。 |
 | [账号额度](../capabilities/models/service.mjs#L247) · [更新](../capabilities/gateway/index.mjs#L459) · [外部执行记账](../capabilities/platform/execution-receipts.mjs#L21) | 已有账号窗口和外部执行占用记录。将其用于执行前准入、运行中抢占和结束结算。额度未知或缓存过期时，单凭 `ready` 不足以启动重型工作。 |
@@ -425,12 +425,12 @@ $$
 
 | 范围 | 具体修改 |
 | --- | --- |
-| [在线接口](../capabilities/gateway/activity-routes.mjs#L216) · [在线状态](../capabilities/platform/activation-nerves.mjs#L498) · [消息卡更新](../capabilities/chatroom/service.mjs#L386) | 消息投影与卡片原地更新保留各项 `delivery_meta`。按用户、房间和成果版本幂等合并第 6.3 节的快照。`composing` 只进入短时在线状态。 |
+| [在线接口](../capabilities/gateway/activity-routes.mjs#L216) · [在线状态](../capabilities/platform/activation-presence.mjs#L51) · [消息卡更新](../capabilities/chatroom/service.mjs#L386) | 消息投影与卡片原地更新保留各项 `delivery_meta`。按用户、房间和成果版本幂等合并第 6.3 节的快照。`composing` 只进入短时在线状态。 |
 | Web 与 Tauri 桌面共用[在线上报](../web/frontend/app/presence.js#L71)、[本机已读位置](../web/frontend/app/conversation-list.js#L23)和[放行请求](../web/frontend/app/actions/task.js#L111) | 接入成果可见、输入礼让、带版本确认和委托的暂停与撤销。旧本机位置只作本机未读提示，不能导入为跨端确认。 |
-| iOS [上报](../ios/Summon/Store/SummonStore+Presence.swift#L121) · [放行](../ios/Summon/Store/SummonStore+Work.swift#L90) · [任务展示](../ios/Summon/Views/ChatView.swift#L92-L94) | SwiftUI 按房间合并可见成果快照，离线时保留待同步版本。更新交互、确认及任务入口。 |
+| iOS [上报](../ios/Summon/Store/SummonStore+Presence.swift#L121) · [放行](../ios/Summon/Store/SummonStore+Work.swift#L90) · [任务展示](../ios/Summon/Views/ChatView.swift#L93-L94) | SwiftUI 按房间合并可见成果快照，离线时保留待同步版本。更新交互、确认及任务入口。 |
 | Android [上报](../android/app/src/main/java/org/lin0/relay/StorePresence.kt#L87) · [放行](../android/app/src/main/java/org/lin0/relay/StoreTasks.kt#L27) · [任务展示](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L105-L106) | Compose 遵循相同的版本和离线语义。重组或切换前后台不得重复确认、放行或交付。 |
 
-现有 [`proactivity_tier`](../capabilities/chatroom/message-data.mjs#L68) 同时影响提醒、[近期动态注入](../bot/src/context/prompt-context.mjs#L621)和[任务展示](../web/frontend/app/chat.js#L90)。创建、读取、更新群及四端同步统一使用下表的两个字段。`initiative_policy` 控制是否探索和何时主动提醒，`room_presentation` 控制近期动态与任务栏。修改其中一项保留另一项。两者均不授予执行权限。
+现有 [`proactivity_tier`](../capabilities/chatroom/message-data.mjs#L68) 同时影响提醒、[近期动态注入](../bot/src/context/prompt-attention.mjs#L410-L420)和[任务展示](../web/frontend/app/chat.js#L90)。创建、读取、更新群及四端同步统一使用下表的两个字段。`initiative_policy` 控制是否探索和何时主动提醒，`room_presentation` 控制近期动态与任务栏。修改其中一项保留另一项。两者均不授予执行权限。
 
 | 旧值 | `initiative_policy` | `room_presentation` |
 | --- | --- | --- |
@@ -440,7 +440,7 @@ $$
 
 新建普通群默认 `important_only + work`，主群默认 `ambient + companion`。旧值缺失时按原群默认值转换。切换展示方式不能打开已关闭的探索、绕过静默或扩大可见范围。
 
-迁移时保留全局关闭和安静时段。同步调整[工具契约](../capabilities/platform/contract-rooms.mjs#L233-L262)、[平台检查](../capabilities/platform/activation-nerves.mjs#L208)、[快读检查](../bot/src/runtime/pulse-glance.mjs#L136)、[Web 与桌面](../web/frontend/app/room-editor.js#L39)、[iOS](../ios/Summon/Views/DetailsViews.swift#L633-L650) 和 [Android](../android/app/src/main/java/org/lin0/relay/DetailsScreens.kt#L688-L719) 的读写与展示。移除旧字段和分支。禁止把旧档位转换成 L1–L5 或长期委托。
+迁移时保留全局关闭和安静时段。同步调整[工具契约](../capabilities/platform/contract-rooms.mjs#L272-L301)、[平台检查](../capabilities/platform/activation-settings.mjs#L187-L197)、[快读检查](../bot/src/runtime/pulse-glance.mjs#L106)、[Web 与桌面](../web/frontend/app/room-editor.js#L51)、[iOS](../ios/Summon/Views/RoomEditView.swift#L79-L91) 和 [Android](../android/app/src/main/java/org/lin0/relay/DetailsEditor.kt#L128-L161) 的读写与展示。移除旧字段和分支。禁止把旧档位转换成 L1–L5 或长期委托。
 
 **原始消息、工作记录、工具记录、用户文件和已有长期记忆留在原处。** 新增关系优先由现有内部引用构建，先覆盖新工作和获准选取的历史案例。缺失的历史版本、时间或实际模型标为未知。既有活跃目标和注册职责保持原有语义。对必须转换的字段做一次性转换，避免保留两套路由或反复重放历史外部动作。
 
@@ -480,7 +480,7 @@ $$
 
 ### 8.2 分开验证机制和价值
 
-- **机制。** 可复用[回放框架](../tools/replay/README.zh-CN.md#L20)的脚本应答、事件、权限、重连和重启能力。当前[默认脚本](../tools/replay/scripted-model.mjs#L66)对张力快读返回 `sleep`，[事件时钟](../tools/replay/state.mjs#L11)用于通知变化。拟增加可控的业务时间、证据版本、主动分支及[独立反思用途](../tools/replay/options.mjs#L33)。脚本只证明机制遵守约束。
+- **机制。** 可复用[回放框架](../tools/replay/README.zh-CN.md#L21)的脚本应答、事件、权限、重连和重启能力。当前[默认脚本](../tools/replay/scripted-model.mjs#L66)对张力快读返回 `sleep`，[事件时钟](../tools/replay/state.mjs#L11)用于通知变化。拟增加可控的业务时间、证据版本、主动分支及[独立反思用途](../tools/replay/options.mjs#L33)。脚本只证明机制遵守约束。
 - **决策。** 固定模型、工具、输入和总预算，依次比较现有系统、加入范围化画像、增加一手资料访问、加入完整调度与反思。另设只增加推理投入的对照，单列额外成本。独立评价者在不知道分组的情况下检查实际产物和有效约束。
 - **真实收益。** 后续有授权时，先只记录系统会选什么，不派工、不发言、不改变正式记忆。该阶段只能估计行为差异。用户是否采用、节约了多少监督和返工，只能从真正交付后的结果判断。
 

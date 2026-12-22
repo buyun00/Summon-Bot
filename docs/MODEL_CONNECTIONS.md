@@ -27,7 +27,7 @@ The repository bundles declarative adapter manifests for `agy`, `claude-code`, `
 
 ### OpenCode as a concrete example
 
-One provider can appear in both model settings and engine settings. With OpenCode Go as the chat connection, Pi sends the conversation and tool declarations to a model API. With `opencode` selected for `open_session`, the host starts `opencode acp` as specified in the manifest and exchanges work and progress over the Agent Client Protocol (ACP). Chat connectivity, CLI availability and job completion can each be checked independently. A member can use the engine without adding a new Bot to the room. [Chat connection resolution](../bot/src/agent/connections.mjs#L49) · [OpenCode manifest](../bundled-engines/opencode/engine.json) · [ACP bridge](../capabilities/engines/acp-bridge.mjs)
+One provider can appear in both model settings and engine settings. With OpenCode Go as the chat connection, Pi sends the conversation and tool declarations to a model API. With `opencode` selected for `open_session`, the host starts `opencode acp` as specified in the manifest and exchanges work and progress over the Agent Client Protocol (ACP). Chat connectivity, CLI availability and job completion can each be checked independently. A member can use the engine without adding a new Bot to the room. [Chat connection resolution](../bot/src/agent/connections.mjs#L306) · [OpenCode manifest](../bundled-engines/opencode/engine.json) · [ACP bridge](../capabilities/engines/acp-bridge.mjs)
 
 ## Configuration, usage and quota
 

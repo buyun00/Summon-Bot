@@ -27,7 +27,7 @@
 
 ### 以 OpenCode 为例
 
-同一品牌可以同时出现在模型设置和工作引擎设置里。选择 OpenCode Go 作为聊天连接时，Pi 向模型 API 发送当前对话和工具声明。选择 `open_session` 的 `opencode` 引擎时，宿主按清单启动 `opencode acp`，通过 Agent Client Protocol（ACP）传递工作与进展。聊天连通、CLI 可用和某项任务已完成分别有自己的依据。加一个工作引擎也无需为它另建一个群成员。[聊天连接解析](../bot/src/agent/connections.mjs#L49) · [OpenCode 引擎清单](../bundled-engines/opencode/engine.json) · [ACP 桥](../capabilities/engines/acp-bridge.mjs)
+同一品牌可以同时出现在模型设置和工作引擎设置里。选择 OpenCode Go 作为聊天连接时，Pi 向模型 API 发送当前对话和工具声明。选择 `open_session` 的 `opencode` 引擎时，宿主按清单启动 `opencode acp`，通过 Agent Client Protocol（ACP）传递工作与进展。聊天连通、CLI 可用和某项任务已完成分别有自己的依据。加一个工作引擎也无需为它另建一个群成员。[聊天连接解析](../bot/src/agent/connections.mjs#L306) · [OpenCode 引擎清单](../bundled-engines/opencode/engine.json) · [ACP 桥](../capabilities/engines/acp-bridge.mjs)
 
 ## 配置、用量与额度
 

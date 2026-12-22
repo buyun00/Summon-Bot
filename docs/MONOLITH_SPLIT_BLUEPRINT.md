@@ -40,7 +40,7 @@ Shared state lives at 578–593. Reply writes `ui.draftReplies[roomId]` and the 
 3. **Medium–high** Use `chat-composer.js → existing send action → room-outbox.js → api`. The composer and pending dock read the task, work state and anchors from one room snapshot. One outbox owns queueing, receipt lookup, submission and rejected-send restoration. Individual anchor cancellation keeps its existing focus action (2443, 4704, 5940–6025).
 4. **High** Let `room-sync.js → api + SummonCache` own the handshake, SSE, request sequences, snapshots and restoration. The entry point keeps one `state/ui`, its event subscriptions and the render callback. Startup remains `restoreCachedState → refresh` (1251, 6441–6453, 6529–6535). Deferred scripts load in dependency order with `clients.js` after the entry point. Each new script needs a URL, file and MIME entry on both the local Web and Hub servers or it can return 404 on one of them.
 
-Related entry points · [Entry script](../web/frontend/index.html#L71) · [Web](../web/backend/server.mjs#L246) · [Relay](../relay/src/server.mjs#L150)
+Related entry points · [Entry script](../web/frontend/index.html#L75) · [Web](../web/backend/server.mjs#L246) · [Relay](../relay/src/server.mjs#L150)
 
 ## [T6-02] The Cybercab stylesheet cascade
 
@@ -48,7 +48,7 @@ Related entry points · [Entry script](../web/frontend/index.html#L71) · [Web](
 
 ### Original line ranges and current modules
 
-The [stylesheet order](../web/frontend/index.html#L31-L52) determines which equally specific rules take precedence. `cybercab.css` retains the theme, sidebar and floating header. The remaining pieces load in cascade order, ending with [diagnostics](../web/frontend/cybercab/diagnostics.css), [Hub](../web/frontend/cybercab/hub.css) and the [work panel](../web/frontend/cybercab/work-panel.css) before the separate [hub.css](../web/frontend/hub.css).
+The [stylesheet order](../web/frontend/index.html#L31-L56) determines which equally specific rules take precedence. `cybercab.css` retains the theme, sidebar and floating header. The remaining pieces load in cascade order, ending with [diagnostics](../web/frontend/cybercab/diagnostics.css), [Hub](../web/frontend/cybercab/hub.css), the [work panel](../web/frontend/cybercab/work-panel.css), [speed indicators](../web/frontend/cybercab/inference-speed.css), [advice](../web/frontend/cybercab/speed-advice.css), [composer controls](../web/frontend/cybercab/speed-composer.css) and [room canvas](../web/frontend/cybercab/room-canvas.css) before the separate [hub.css](../web/frontend/hub.css).
 
 | Original lines | Current modules | Responsibility |
 | --- | --- | --- |
@@ -78,7 +78,7 @@ JS sets `is-awaiting-reply` on the wrapper and shell and `has-context` on the sh
 2. **Medium** Give prompt cards (2494–2779), group draft (2780–3005) and settings (3006–3476) one contiguous slot each. Keep the theme, sidebar, messages, details, menus and trailing rules at their table positions. View styles consume the theme tokens. Menu overrides (2139–2149) and narrow-screen overrides (2368–2382) keep their positions.
 3. **High** Preserve the interleaved rules in the composer and work strip (742–1724), followed later by the lane and responsive overrides (2274–2493). The browser loads `typography.css → Cybercab sections in original line order → hub.css`. Risk determines which section to extract first. The cascade determines the order of the stylesheet links. The HTML paths must resolve in both servers' asset registrations.
 
-Related entry points · [Quote layout](../web/frontend/group-chat.css#L198-L200) · [Composer state](../web/frontend/app/composer.js#L373-L380) · [Canvas nodes](../web/frontend/canvas-overview/nodes.js#L18) · [Stylesheet order](../web/frontend/index.html#L31-L52) · [Stylesheet manifest](../web/backend/frontend-assets.mjs#L24-L31)
+Related entry points · [Quote layout](../web/frontend/group-chat.css#L198-L200) · [Composer state](../web/frontend/app/composer.js#L373-L380) · [Canvas nodes](../web/frontend/canvas-overview/nodes.js#L18) · [Stylesheet order](../web/frontend/index.html#L31-L56) · [Stylesheet manifest](../web/backend/frontend-assets.mjs#L28-L38)
 
 ## [T6-03] Compose lifetimes on the Android chat screen
 
@@ -129,11 +129,11 @@ Related entry points · [Navigation](../android/app/src/main/java/org/lin0/relay
 
 | Original lines | Current modules | Responsibility |
 | --- | --- | --- |
-| 1–218 | [ChatView](../ios/Summon/Views/ChatView.swift) · [ChatView+Activity](../ios/Summon/Views/ChatView+Activity.swift) · [ChatView+PromptDock](../ios/Summon/Views/ChatView+PromptDock.swift) · [ChatView+Timeline](../ios/Summon/Views/ChatView+Timeline.swift) | Screen environment and state, activity, pending-item and handoff projections |
+| 1–218 | [ChatView](../ios/Summon/Views/ChatView.swift) · [ChatConversationData](../ios/Summon/Views/ChatConversationData.swift) · [ChatView+Activity](../ios/Summon/Views/ChatView+Activity.swift) · [ChatView+PromptDock](../ios/Summon/Views/ChatView+PromptDock.swift) · [ChatView+Timeline](../ios/Summon/Views/ChatView+Timeline.swift) | Screen environment and state, activity, pending-item and handoff projections |
 | 219–360 | [ChatView+Timeline](../ios/Summon/Views/ChatView+Timeline.swift) | Row grouping, stable IDs, scrolling and jump targets |
 | 361–441 | [ChatView](../ios/Summon/Views/ChatView.swift) | Page shell, toolbar, importer, sheets and room lifecycle |
-| 442–791 | [ChatView+WorkDrawer](../ios/Summon/Views/ChatView+WorkDrawer.swift) | Task ordering, steps and plan drawer |
-| 792–1088 | [ChatView+Activity](../ios/Summon/Views/ChatView+Activity.swift) · [ChatView+WorkDrawer](../ios/Summon/Views/ChatView+WorkDrawer.swift) | Task summaries, paging and execution drawer |
+| 442–791 | [ChatWorkProjection](../ios/Summon/Views/ChatWorkProjection.swift) · [ChatView+WorkDrawer](../ios/Summon/Views/ChatView+WorkDrawer.swift) | Task ordering, steps and plan drawer |
+| 792–1088 | [ChatView+Activity](../ios/Summon/Views/ChatView+Activity.swift) · [ChatWorkProjection](../ios/Summon/Views/ChatWorkProjection.swift) · [ChatView+WorkDrawer](../ios/Summon/Views/ChatView+WorkDrawer.swift) | Task summaries, paging and execution drawer |
 | 1089–1139 | [ChatView+PromptDock](../ios/Summon/Views/ChatView+PromptDock.swift) | Pending prompt dock |
 | 1140–1539 | [ChatView](../ios/Summon/Views/ChatView.swift) · [ChatComposerLayout](../ios/Summon/Views/ChatComposerLayout.swift) · [ChatMedia](../ios/Summon/Views/ChatMedia.swift) | Composer, both anchors, draft controls, send and file/photo staging |
 | 1540–1851 | [SummonMotion](../ios/Summon/Components/SummonMotion.swift) · [ChatMessageRow](../ios/Summon/Views/ChatMessageRow.swift) | Button style, collapsible handoffs, message rows and context menu |
@@ -156,4 +156,4 @@ File and photo staging rechecks connection settings after `await` and uses the c
 3. **Medium–high** Give `ChatTaskPanel.swift` the selected task binding and existing actions. `ChatComposer.swift` takes draft and focus bindings plus file-picker and send callbacks. Child view inputs define the boundary, leaving `private` state on its owner. Store keeps draft persistence and `reply_to` and `task_id` encoding (1327–1335 and `SummonStore.swift` 1062–1077, 1195–1196).
 4. **High** Use `ChatView → timeline, task panel, composer`. Keep `ScrollViewReader` with its observers. The same page owns `.safeAreaInset`, `.task(id: roomID)`, `onDisappear`, the importer and sheets (361–441). Xcode already includes the synchronized `Summon` source group in the target (`project.pbxproj` 24–32, 77–79).
 
-Related entry points · [Navigation](../ios/Summon/Views/ConversationListView.swift#L145) · [Drafts and anchors](../ios/Summon/Store/SummonStore.swift#L662-L680) · [Send message](../ios/Summon/Store/SummonStore+Outbox.swift#L24) · [Anchor encoding](../ios/Summon/Store/SummonStore+Outbox.swift#L110-L111) · [Synchronized source group](../ios/Summon.xcodeproj/project.pbxproj#L24-L32) · [Target membership](../ios/Summon.xcodeproj/project.pbxproj#L77-L79)
+Related entry points · [Navigation](../ios/Summon/Views/ConversationListView.swift#L104-L109) · [Drafts and anchors](../ios/Summon/Store/SummonStore.swift#L661-L680) · [Send message](../ios/Summon/Store/SummonStore+Outbox.swift#L24) · [Anchor encoding](../ios/Summon/Store/SummonStore+Outbox.swift#L110-L111) · [Synchronized source group](../ios/Summon.xcodeproj/project.pbxproj#L24-L32) · [Target membership](../ios/Summon.xcodeproj/project.pbxproj#L77-L79)

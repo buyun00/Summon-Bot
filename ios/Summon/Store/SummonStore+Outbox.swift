@@ -79,14 +79,14 @@ extension SummonStore {
 
     func deliver(_ id: String, queryFirst: Bool) async {
         guard protocolReady, let client, let item = pendingMessages.first(where: { $0.id == id }),
-              !["sent", "rejected"].contains(item.status), beginDelivery(item) else { return }
+              !["sent", "rejected"].contains(item.status), deliveryQueue.beginDelivery(item) else { return }
         let connection = connectionGeneration, node = nodeGeneration
         defer {
             if connection == connectionGeneration, node == nodeGeneration {
-                endDelivery(item, id: id)
+                deliveryQueue.endDelivery(item, id: id, protocolNotice: protocolNotice, persistComposer: persistComposer)
             }
         }
-        guard prepareDelivery(id) else { return }
+        guard deliveryQueue.prepareDelivery(id, persistComposer: persistComposer) else { return }
         var submittingMessage = false
         do {
             let path = Self.roomPath(item.roomID) + "/messages"
@@ -100,7 +100,7 @@ extension SummonStore {
                 var attachments: [SummonJSONValue] = []
                 for attachment in item.attachments {
                     guard connection == connectionGeneration, node == nodeGeneration, protocolReady else { return }
-                    let file = try await preparedAttachment(attachment, client: client)
+                    let file = try await attachmentStaging.preparedAttachment(attachment, client: client)
                     attachments.append(SummonReference(kind: "file", id: file.id).json)
                 }
                 guard connection == connectionGeneration, node == nodeGeneration, protocolReady else { return }
@@ -121,7 +121,8 @@ extension SummonStore {
             scheduleRefresh()
         } catch {
             guard connection == connectionGeneration, node == nodeGeneration else { return }
-            rejectDelivery(id, error: error, submittingMessage: submittingMessage)
+            deliveryQueue.rejectDelivery(id, error: error, submittingMessage: submittingMessage,
+                                         persistComposer: persistComposer, report: { errorMessage = $0 }, interrupt: handle)
         }
     }
 

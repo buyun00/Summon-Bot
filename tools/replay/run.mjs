@@ -9,7 +9,7 @@ import { runDockerCases } from './launch-result.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const args = process.argv.slice(2);
-const help = 'npm run summon:replay -- --list | --check | --plan (--scenarios R01,R08|all | --targets ID,... [--neighbors ID,...] | --changed | --base REF | --from-release REF) [--variant NAME] [--platform NAME] | (--case ID | --suite release|proactive|background) --mode scripted | --case ID --mode live-bot --bot SUBJECT --purposes PURPOSES --connection ID --max-calls N --max-tokens N --timeout SECONDS';
+const help = 'npm run summon:replay -- --list | --check | --plan (--scenarios R01,R08|all | --targets ID,... [--neighbors ID,...] | --changed | --base REF | --from-release REF) [--variant NAME] [--platform NAME] | (--case ID | --suite release|proactive|background|all) --mode scripted | --case ID --mode live-bot --bot SUBJECT --purposes PURPOSES --connection ID --max-calls N --max-tokens N --timeout SECONDS';
 function docker(args, extraEnv = {}) {
   const run = spawnSync('docker', args, { cwd: root, stdio: 'inherit', env: { ...process.env, ...extraEnv } });
   if (run.error) throw new Error('Docker on a disposable Linux runner is required: ' + run.error.message);

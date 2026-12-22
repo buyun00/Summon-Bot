@@ -4,7 +4,7 @@
 
 Windows 主机由独立安装的 Tauri 桌面端运行 `%LOCALAPPDATA%/Summon Bot/summon-runtime`，业务数据默认保存在系统用户目录（可通过 `.env` 或环境变量 `SUMMON_DATA_ROOT` 覆写），本机回环地址为 `http://127.0.0.1:8787`（供桌面客户端直接加载）。远程配对的中转 Hub 地址由 `SUMMON_HUB_URL` 注入或在客户端登录页填写。
 
-> **数据目录与中转配置**：新机器直接安装 GitHub Releases 发布的 Tauri 桌面端时无需任何手动路径配置，默认保存在 Windows `%APPDATA%\Relay\data` 或 macOS `~/Library/Application Support/Relay/data`；如需指向自定义目录或预设中转 Hub，可配置 `SUMMON_DATA_ROOT` / `SUMMON_HUB_URL`（参考 [`.env.example`](../.env.example)）。[数据目录选择](../scripts/installation/desktop.mjs#L54-L60) · [默认中枢地址](../web/backend/relay-connector.mjs#L8)
+> **数据目录与中转配置**：新机器直接安装 GitHub Releases 发布的 Tauri 桌面端时无需任何手动路径配置，默认保存在 Windows `%APPDATA%\Relay\data` 或 macOS `~/Library/Application Support/Relay/data`；如需指向自定义目录或预设中转 Hub，可配置 `SUMMON_DATA_ROOT` / `SUMMON_HUB_URL`（参考 [`.env.example`](../.env.example)）。[数据目录选择](../scripts/installation/desktop.mjs#L54-L60) · [默认中枢地址](../web/backend/relay-connector.mjs#L11)
 
 ## 1. 启停、状态与日志
 

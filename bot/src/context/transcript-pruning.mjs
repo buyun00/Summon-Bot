@@ -1,0 +1,284 @@
+import { segmentTranscriptUnits, ACTION_RECEIPT_TOOLS } from './transcript-units.mjs';
+import { foldOversizedToolAndCallResults, readWatermarkEntries, persistFoldWatermark } from './transcript-watermark.mjs';
+import { textMessage, contextTokens } from './projection.mjs';
+import { extractToolTargetAndVersion, deduplicateGroupedFacts } from './transcript-folding.mjs';
+
+function compactEmergencyTurn({ job, tail, callByModelId, finish, base }) {
+  // Stage 4: Tightest emergency compaction — shrink even the last retained group's payloads while preserving atomic pairing & continuation state.
+  const tightUnits = segmentTranscriptUnits(
+    foldOversizedToolAndCallResults(base, 0, callByModelId, { threshold: 240, maxPreview: 180, forceAll: true }).messages,
+  );
+  const tightActionIndices = [];
+  for (let u = 0; u < tightUnits.length; u++) {
+    if (tightUnits[u].kind === 'tool_group' || tightUnits[u].kind === 'assistant_text') tightActionIndices.push(u);
+  }
+  const keepLastUnit = new Set(tightActionIndices.slice(-1));
+  const coveredTightCallIds = collectRetainedCallResultIds(base);
+  const emergencyMessages = [];
+  const droppedUnits = [];
+  const retainedCallIds = [];
+  for (let u = 0; u < tightUnits.length; u++) {
+    const unit = tightUnits[u];
+    if (unit.kind === 'other' && unit.messages.length === 1 && extractPriorLedgerEntries(unit.messages[0])) {
+      droppedUnits.push(unit);
+      continue;
+    }
+    if (unit.kind === 'essential' && unit.messages.length === 1 && isRedundantCallReceiptStub(unit.messages[0], coveredTightCallIds)) {
+      droppedUnits.push(unit);
+      continue;
+    }
+    if (unit.kind === 'essential' || unit.unfinished || keepLastUnit.has(u)) {
+      emergencyMessages.push(...unit.messages);
+      if (unit.callIds?.length) retainedCallIds.push(...unit.callIds);
+    } else {
+      droppedUnits.push(unit);
+    }
+  }
+  const continuationState = buildContinuationState(job, droppedUnits, retainedCallIds);
+  const compactedPrefix = [
+    textMessage(continuationState),
+    ...emergencyMessages,
+  ];
+  const privateTurn = [
+    ...compactedPrefix,
+    ...tail,
+  ];
+  return finish(
+    { transcript: emergencyMessages, compactedPrefix, privateTurn, collapsedAll: true, nextStage: 5 },
+    4, 'emergency_continuation_compact', retainedCallIds, continuationState,
+  );
+}
+
+function pruneNarrativeTurn({ tail, callByModelId, stage, finish, base, preservedEntries }) {
+  const foldedBase = foldOversizedToolAndCallResults(base, 2, callByModelId, { threshold: 800, maxPreview: 360, preservedEntries }).messages;
+  const units = segmentTranscriptUnits(foldedBase);
+  const actionIndices = [];
+  let lastActionReceiptIdx = -1;
+  for (let u = 0; u < units.length; u++) {
+    if (units[u].kind === 'tool_group' || units[u].kind === 'assistant_text') {
+      actionIndices.push(u);
+      if (units[u].toolNames?.some(name => ACTION_RECEIPT_TOOLS.has(name))) {
+        lastActionReceiptIdx = u;
+      }
+    }
+  }
+
+  if (stage <= 3) {
+    const keepActionUnits = new Set(actionIndices.slice(-2));
+    if (lastActionReceiptIdx >= 0) keepActionUnits.add(lastActionReceiptIdx);
+    const coveredCallIds = collectRetainedCallResultIds(foldedBase);
+    const retainedMessages = [];
+    const priorLedgerEntries = [];
+    const summarizedLedger = [];
+    const retainedCallIds = [];
+    for (let u = 0; u < units.length; u++) {
+      const unit = units[u];
+      const priorLedger = unit.kind === 'other' && unit.messages.length === 1
+        ? extractPriorLedgerEntries(unit.messages[0])
+        : null;
+      if (priorLedger) {
+        priorLedgerEntries.push(...priorLedger);
+        continue;
+      }
+      if (unit.kind === 'essential' && unit.messages.length === 1 && isRedundantCallReceiptStub(unit.messages[0], coveredCallIds)) {
+        continue;
+      }
+      const keep = unit.kind === 'essential' || unit.unfinished || keepActionUnits.has(u);
+      if (keep) {
+        retainedMessages.push(...unit.messages);
+        if (unit.callIds?.length) retainedCallIds.push(...unit.callIds);
+      } else {
+        const entry = buildPrunedLedgerEntry(unit, callByModelId);
+        if (entry) summarizedLedger.push(entry);
+      }
+    }
+    const mergedLedger = [...priorLedgerEntries, ...summarizedLedger];
+    const ledgerNotice = mergedLedger.length
+      ? [textMessage({ type: 'pruned_turn_ledger', summarized_turns: mergedLedger.slice(-24) })]
+      : [];
+    const compactedPrefix = [...ledgerNotice, ...retainedMessages];
+    const privateTurn = [...compactedPrefix, ...tail];
+    if (summarizedLedger.length > 0 || retainedMessages.length < foldedBase.length) {
+      return finish(
+        { transcript: retainedMessages, compactedPrefix, privateTurn, collapsedAll: false, nextStage: 4 },
+        3, 'summarize_older_keep_recent_actions', retainedCallIds,
+      );
+    }
+  }
+}
+
+function buildPrunedLedgerEntry(unit, callByModelId = null) {
+  if (unit.kind === 'tool_group') {
+    const resultsByCallId = new Map(unit.messages.filter(m => m.role === 'toolResult').map(m => [m.toolCallId, m]));
+    const calls = (unit.messages[0]?.content || [])
+      .filter(part => part?.type === 'toolCall')
+      .map(part => {
+        const resMsg = resultsByCallId.get(part.id) || null;
+        const callRec = callByModelId?.get?.(part.id) || null;
+        const raw = resMsg?.content?.[0]?.text || '';
+        const { target, version } = extractToolTargetAndVersion(resMsg, callRec);
+        return {
+          tool: part.name,
+          ...(callRec?.id ? { call_id: callRec.id } : {}),
+          status: resMsg ? (resMsg.isError ? 'error' : 'ok') : (callRec?.state || 'pending'),
+          ...(target ? { target } : {}),
+          ...(version != null ? { version } : {}),
+          ...(raw ? { preview: raw.slice(0, 140) } : {}),
+        };
+      });
+    return { kind: 'tool_group', calls };
+  }
+  if (unit.kind === 'assistant_text') {
+    const txt = (unit.messages[0]?.content || [])
+      .filter(part => part?.type === 'text' && typeof part.text === 'string')
+      .map(part => part.text)
+      .join(' ')
+      .trim();
+    if (!txt) return null;
+    return { kind: 'assistant_note', preview: txt.slice(0, 180) };
+  }
+  return null;
+}
+
+function buildContinuationState(job, compactedUnits, retainedCallIds) {
+  const allCalls = job?.inbox?.calls?.(job.runId) || [];
+  const sentMessages = [];
+  const dispatchedWork = [];
+  const recentDone = [];
+  const openCalls = [];
+  for (const call of allCalls) {
+    const entry = {
+      call_id: call.id,
+      tool: call.tool,
+      state: call.state,
+      ...(call.result?.target ? { target: call.result.target } : {}),
+      ...(call.result?.execution_ref ? { execution_ref: call.result.execution_ref } : {}),
+      ...(call.result?.message?.id ? { message_id: call.result.message.id, sequence: call.result.message.sequence } : {}),
+      ...(call.args?.ref ? { ref: call.args.ref } : {}),
+      ...(call.args?.path ? { path: call.args.path } : {}),
+    };
+    if (call.tool === 'send' && call.result?.message?.id) sentMessages.push(entry);
+    else if (['open_session', 'send_input', 'stop_session', 'update_task'].includes(call.tool)) dispatchedWork.push(entry);
+    if (['prepared', 'submitting', 'submitted'].includes(call.state)) openCalls.push(entry);
+    else recentDone.push(entry);
+  }
+  const hasOpenWaits = Boolean(job?.inbox?.hasOpenWaits?.(job.runId));
+  return {
+    type: 'context_continuation_state',
+    run_id: job?.runId || null,
+    retained_recent_call_ids: [...retainedCallIds].slice(-12),
+    sent_messages: sentMessages.slice(-8),
+    dispatched_work: dispatchedWork.slice(-8),
+    recent_completed_actions: recentDone.slice(-12),
+    pending_operations: openCalls.slice(-8),
+    has_open_waits: hasOpenWaits,
+    summarized_unit_count: compactedUnits.length,
+    guidance: '早先工作步骤已压缩至续做状态；请先依据 sent_messages、dispatched_work、recent_completed_actions 和最近保留的工具调用继续下一步，不要重复重读未变化对象或重复发同义消息。完整结果可用 read({ref:{kind:"call",id}}) 回查。',
+  };
+}
+
+function extractPriorLedgerEntries(msg) {
+  const raw = msg?.content?.[0]?.text;
+  if (typeof raw !== 'string' || !raw.startsWith('{"type":"pruned_turn_ledger"')) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed?.summarized_turns) ? parsed.summarized_turns : null;
+  } catch {
+    return null;
+  }
+}
+
+function collectRetainedCallResultIds(messages) {
+  const ids = new Set();
+  for (const msg of messages || []) {
+    if (!msg?.runtime_fact) continue;
+    const raw = msg.content?.[0]?.text;
+    if (typeof raw !== 'string' || !raw.startsWith('{"type":"call_result"')) continue;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed?.call_id) ids.add(parsed.call_id);
+    } catch {}
+  }
+  return ids;
+}
+
+function isRedundantCallReceiptStub(msg, coveredCallIds) {
+  if (!coveredCallIds?.size || !msg || msg.role !== 'user' || !Array.isArray(msg.origin_event_ids) || !msg.origin_event_ids.length) return false;
+  const raw = msg.content?.[0]?.text;
+  if (typeof raw !== 'string' || !raw.startsWith('{"type":"current_event"')) return false;
+  try {
+    const parsed = JSON.parse(raw);
+    const ev = parsed?.event;
+    return Boolean(ev?.type === 'call.receipt' && ev?.see_fact === 'call_result' && ev?.call_id && coveredCallIds.has(ev.call_id));
+  } catch {
+    return false;
+  }
+}
+
+export function pruneOversizedTranscript(job, transcript, tail, stageOrKeep = 0, callByModelId = null) {
+  // Progressive action-preserving pruning stages (0 -> 1 -> 2 -> 3 -> 4):
+  // 0: Deduplicate superseded grouped runtime_fact snapshots only.
+  // 1: Fold oversized older toolResult & call_result facts while keeping the last 4 atomic tool groups intact (and stripping bloated details).
+  // 2: Fold oversized older toolResult & call_result facts while keeping the last 2 atomic tool groups intact.
+  // 3: Summarize older narrative/tool units into a structured ledger while STILL preserving essential facts, unfinished ops,
+  //    the latest 2 complete assistant/tool groups, and the most recent send/dispatch receipt group.
+  // 4: Emergency tight compaction of retained recent groups + structured continuation_state record so recent actions stay paired & visible.
+  const stage = typeof stageOrKeep === 'number' ? stageOrKeep : 0;
+  const tokensBefore = contextTokens([...transcript, ...tail]);
+
+  const finish = (result, stageUsed, reason, retainedCallIds = [], continuationState = null) => {
+    const tokensAfter = contextTokens(result.privateTurn);
+    return {
+      ...result,
+      pruneMeta: {
+        stage: stageUsed,
+        reason,
+        tokens_before: tokensBefore,
+        tokens_after: tokensAfter,
+        retained_call_ids: retainedCallIds.slice(-12),
+        continuation_saved: Boolean(continuationState),
+      },
+      ...(continuationState ? { continuationState } : {}),
+    };
+  };
+
+  if (stage <= 0) {
+    const deduped = deduplicateGroupedFacts(transcript, tail);
+    if (deduped.removed > 0) {
+      return finish(
+        { transcript: deduped.messages, compactedPrefix: deduped.messages, privateTurn: [...deduped.messages, ...tail], collapsedAll: false, nextStage: 1 },
+        0, 'deduplicate_grouped_facts',
+      );
+    }
+  }
+
+  const base = deduplicateGroupedFacts(transcript, tail).messages;
+  const preservedEntries = readWatermarkEntries(job?.inbox?.run?.(job.runId)?.fold_watermark);
+
+  if (stage <= 1) {
+    const folded = foldOversizedToolAndCallResults(base, 4, callByModelId, { threshold: 1200, maxPreview: 520, preservedEntries });
+    if (folded.foldedAny || base.length < transcript.length) {
+      persistFoldWatermark(job, 1, folded.foldedKeys, { threshold: 1200, maxPreview: 520 }, folded.activeKeys);
+      return finish(
+        { transcript: folded.messages, compactedPrefix: folded.messages, privateTurn: [...folded.messages, ...tail], collapsedAll: false, nextStage: 2 },
+        1, 'fold_older_tools_keep_4',
+      );
+    }
+  }
+
+  if (stage <= 2) {
+    const folded2 = foldOversizedToolAndCallResults(base, 2, callByModelId, { threshold: 800, maxPreview: 360, preservedEntries });
+    if (folded2.foldedAny) {
+      persistFoldWatermark(job, 2, folded2.foldedKeys, { threshold: 800, maxPreview: 360 }, folded2.activeKeys);
+      return finish(
+        { transcript: folded2.messages, compactedPrefix: folded2.messages, privateTurn: [...folded2.messages, ...tail], collapsedAll: false, nextStage: 3 },
+        2, 'fold_older_tools_keep_2',
+      );
+    }
+  }
+
+  const narrative = pruneNarrativeTurn({ tail, callByModelId, stage, finish, base, preservedEntries });
+
+  if (narrative) return narrative;
+  return compactEmergencyTurn({ job, tail, callByModelId, finish, base });
+}

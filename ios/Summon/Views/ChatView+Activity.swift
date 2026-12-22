@@ -1,14 +1,14 @@
 import SwiftUI
 
-extension ChatView {
-    struct ActiveBotItem: Identifiable, Equatable {
-        let id: String
-        let bot: SummonBot?
-        let name: String
-        let status: String
-        let ref: SummonReference?
-    }
+struct ActiveBotItem: Identifiable, Equatable {
+    let id: String
+    let bot: SummonBot?
+    let name: String
+    let status: String
+    let ref: SummonReference?
+}
 
+extension ChatView {
     var workingBotIDs: Set<String>? {
         room?.isArchived == true ? [] : store.workingBotIDsForRoom(roomID)
     }
@@ -17,69 +17,14 @@ extension ChatView {
         store.botMotion(for: botID, in: roomID)
     }
 
-    private static func formatLiveText(_ raw: String?) -> String {
-        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { return "正在处理中" }
-        if trimmed.hasPrefix("正在") || trimmed.hasPrefix("等待") || trimmed.hasPrefix("准备") || trimmed.hasPrefix("已") {
-            return trimmed
-        }
-        let firstScalar = trimmed.unicodeScalars.first
-        let sep = (firstScalar.map { CharacterSet.alphanumerics.contains($0) && $0.isASCII } ?? false) ? " " : ""
-        return "正在\(sep)\(trimmed)"
-    }
-
-    var activeBotItems: [ActiveBotItem] {
-        var seen = Set<String>()
-        var result: [ActiveBotItem] = []
-        for activity in store.activitiesForRoom(roomID) {
-            let botID = activity.bot_id
-            let bot = store.bot(id: botID)
-            if bot?.isPaused == true { continue }
-            guard seen.insert(botID).inserted else { continue }
-            let name = bot?.name ?? store.name(for: botID)
-            result.append(ActiveBotItem(
-                id: botID,
-                bot: bot,
-                name: name,
-                status: activity.text.isEmpty ? "正在处理中" : activity.text,
-                ref: activity.execution_ref
-            ))
-        }
-        for exec in store.activeExecutionsForRoom(roomID) {
-            let botID = exec["execution_actor"]["id"].string ?? exec["bot_id"].string ?? ""
-            let bot = botID.isEmpty ? nil : store.bot(id: botID)
-            if bot?.isPaused == true { continue }
-            let key = botID.isEmpty ? (exec["execution_ref"]["id"].string ?? exec.prettyPrinted) : botID
-            guard seen.insert(key).inserted else { continue }
-            let name = bot?.name ?? (botID.isEmpty ? "执行会话" : store.name(for: botID))
-            let rawStatus = exec["status"].stringValue
-            let status: String
-            if ["needs_input", "awaiting_input"].contains(rawStatus) {
-                let waiting = exec["waiting_summary"].string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                status = waiting.isEmpty ? "等待你的输入" : "等待输入：\(waiting)"
-            } else {
-                let live = exec["live_progress"].string ?? exec["work_summary"].string
-                status = Self.formatLiveText(live)
-            }
-            result.append(ActiveBotItem(id: key, bot: bot, name: name, status: status, ref: SummonReference(exec["execution_ref"])))
-        }
-        if result.isEmpty, let optimistic = store.optimisticWorkForRoom(roomID) {
-            let bot = store.bot(id: optimistic.botID)
-            let name = bot?.name ?? store.name(for: optimistic.botID)
-            let status = room?.auto_title_pending == true ? "等待 Bot 命名群聊" : "等待 Bot 响应"
-            result.append(ActiveBotItem(id: optimistic.botID, bot: bot, name: name, status: status, ref: nil))
-        }
-        return result
-    }
-
     private var nextTickerItem: ActiveBotItem? {
-        guard roomTasks.isEmpty, roomWorkState == nil, workingBotIDs != nil else { return nil }
-        let items = activeBotItems
+        guard chatData.roomTasks.isEmpty, roomWorkState == nil, workingBotIDs != nil else { return nil }
+        let items = chatData.activeBotItems
         return items.isEmpty ? nil : items[activityTickerIndex % items.count]
     }
 
     var completingTickerItem: ActiveBotItem? {
-        guard !reduceMotion, roomTasks.isEmpty, roomWorkState == nil, let workingBotIDs, let item = lastWorkingTickerItem,
+        guard !reduceMotion, chatData.roomTasks.isEmpty, roomWorkState == nil, let workingBotIDs, let item = lastWorkingTickerItem,
               !workingBotIDs.contains(item.id), let bot = item.bot,
               PaperLibrary.completionDuration(for: bot.resolvedAvatar.shape) != nil else { return nil }
         return item
@@ -95,7 +40,7 @@ extension ChatView {
         if let summary = roomWorkState?.summary, summary.isVisible {
             workStatusBand(summary)
         } else if let current = completingTickerItem ?? nextTickerItem {
-            let items = activeBotItems
+            let items = chatData.activeBotItems
             let safeIndex = items.isEmpty ? 0 : (activityTickerIndex % items.count)
             HStack(spacing: 8) {
                 Button {

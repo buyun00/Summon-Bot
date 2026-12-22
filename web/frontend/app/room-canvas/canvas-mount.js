@@ -1,0 +1,233 @@
+import { buildCanvasSdkScript } from './sdk.js';
+import {
+  cacheKeyOf, activeMounts, collectThemeSnapshot, clearPendingCanvasSend, pendingCanvasSendByRoom,
+  viewModeByRoom,
+} from './canvas-state.js';
+import { roomById, activeNodeId, ui, isSummonHubRoom, isArchivedRoom, newClientId } from '../state.js';
+import { writeBootSentinel, isRoomCanvasActive } from './catalog.js';
+import { render } from '../commands.js';
+import { esc, $ } from '../dom.js';
+import { roomWorkspaceIdOf, fetchWorkspaceRaw } from './canvas-files.js';
+import { handleCanvasRpc } from './canvas-rpc.js';
+
+const READY_TIMEOUT_MS = 8000;
+let mountGeneration = 0;
+let windowBridgeInstalled = false;
+
+function injectCanvasCspAndSdk(rawHtml, mountId, theme) {
+  const cspMeta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; media-src blob:; font-src data: blob:; connect-src 'none'; form-action 'none';">`;
+  const sdkTag = buildCanvasSdkScript(mountId, theme);
+  const html = String(rawHtml || '');
+  if (/<head[\s>]/i.test(html)) {
+    return html.replace(/<head([^>]*)>/i, `<head$1>\n${cspMeta}\n${sdkTag}\n`);
+  }
+  return `<!doctype html><html><head><meta charset="utf-8">${cspMeta}${sdkTag}</head><body>${html}</body></html>`;
+}
+
+function transferMountPort(mount) {
+  if (!mount || mount.portTransferred || mount.failed || !mount.iframe?.contentWindow || !mount.port2) return;
+  const key = cacheKeyOf(mount.roomId, mount.nodeId);
+  if (activeMounts.get(key) !== mount) return;
+  mount.portTransferred = true;
+  try {
+    mount.iframe.contentWindow.postMessage(
+      { summonCanvasInit: mount.mountId, theme: collectThemeSnapshot() },
+      '*',
+      [mount.port2],
+    );
+    mount.port2 = null;
+  } catch (err) {
+    mount.failed = true;
+    const liveRoom = roomById(mount.roomId);
+    if (liveRoom) handleCanvasFailure(liveRoom, mount.nodeId, mount.file, err?.message || '通道初始化失败', mount.gen);
+  }
+}
+
+function installCanvasWindowMessageBridgeOnce() {
+  if (windowBridgeInstalled || typeof window === 'undefined') return;
+  windowBridgeInstalled = true;
+  window.addEventListener('message', event => {
+    const data = event?.data;
+    if (!data || typeof data !== 'object') return;
+    if (!data.summonCanvasFrameReady && !data.summonCanvasSdkBooted) return;
+    for (const mount of activeMounts.values()) {
+      if (!mount.iframe || mount.iframe.contentWindow !== event.source) continue;
+      if (data.summonCanvasFrameReady === true && typeof mount.pendingHtml === 'string') {
+        const html = mount.pendingHtml;
+        mount.pendingHtml = null;
+        try {
+          mount.iframe.contentWindow.postMessage({ summonCanvasHtml: html }, '*');
+        } catch (err) {
+          mount.failed = true;
+          const liveRoom = roomById(mount.roomId);
+          if (liveRoom) handleCanvasFailure(liveRoom, mount.nodeId, mount.file, err?.message || '画布写入失败', mount.gen);
+        }
+        return;
+      }
+      if (data.summonCanvasSdkBooted === mount.mountId) {
+        transferMountPort(mount);
+        return;
+      }
+    }
+  });
+}
+
+export function disposeRoomCanvas(roomId, nodeId = activeNodeId()) {
+  const key = cacheKeyOf(roomId, nodeId);
+  clearPendingCanvasSend(key, '画布已关闭');
+  const mount = activeMounts.get(key);
+  if (mount) {
+    clearTimeout(mount.timer);
+    try { mount.controller?.abort?.(); } catch {}
+    try { mount.port?.close?.(); } catch {}
+    try { mount.port2?.close?.(); } catch {}
+    try { mount.iframe?.remove?.(); } catch {}
+    activeMounts.delete(key);
+  }
+  writeBootSentinel(roomId, null, nodeId);
+}
+
+export function disposeAllCanvasesExcept(keepRoomId = null, keepNodeId = activeNodeId()) {
+  const keepKey = keepRoomId ? cacheKeyOf(keepRoomId, keepNodeId) : null;
+  for (const [key, mount] of [...activeMounts.entries()]) {
+    if (key !== keepKey) disposeRoomCanvas(mount.roomId, mount.nodeId);
+  }
+  for (const [key] of [...pendingCanvasSendByRoom.entries()]) {
+    if (key !== keepKey) clearPendingCanvasSend(key, '已切换会话');
+  }
+}
+
+function handleCanvasFailure(room, nodeId, file, reason, gen = null) {
+  const key = cacheKeyOf(room.id, nodeId);
+  const currentMount = activeMounts.get(key);
+  if (gen != null && currentMount && currentMount.gen !== gen) return;
+  disposeRoomCanvas(room.id, nodeId);
+  viewModeByRoom.set(key, {
+    mode: 'chat',
+    file,
+    crashNotice: `画布「${file}」运行异常（${reason}），已自动退回群聊；底层任务仍在继续。`,
+  });
+  if (ui.roomId === room.id && activeNodeId() === nodeId) render();
+}
+
+export async function mountRoomCanvas(stageEl, room, { file = 'index.html', nodeId = activeNodeId() } = {}) {
+  if (!stageEl || !room || isSummonHubRoom(room) || isArchivedRoom(room)) return;
+  installCanvasWindowMessageBridgeOnce();
+  const key = cacheKeyOf(room.id, nodeId);
+  const existing = activeMounts.get(key);
+  if (existing && existing.file === file && !existing.failed && (existing.loading || (existing.iframe && stageEl.contains(existing.iframe)))) {
+    return;
+  }
+  disposeRoomCanvas(room.id, nodeId);
+
+  const gen = ++mountGeneration;
+  const mountId = newClientId();
+  const controller = new AbortController();
+  const nodeGen = ui.nodeGeneration;
+  const mount = {
+    gen, nodeGen, iframe: null, port: null, port2: null, portTransferred: false, pendingHtml: null,
+    mountId, file, roomId: room.id, nodeId, loading: true, ready: false, failed: false, timer: null, controller,
+  };
+  activeMounts.set(key, mount);
+  stageEl.innerHTML = `<div class="room-canvas-loading"><span class="loading-ring"></span><span>正在安全装载画布 ${esc(file)}…</span></div>`;
+  writeBootSentinel(room.id, { file, state: 'mounting', at: Date.now() }, nodeId);
+
+  mount.timer = setTimeout(() => {
+    if (!mount.ready && activeMounts.get(key) === mount) {
+      mount.failed = true;
+      handleCanvasFailure(room, nodeId, file, '启动超时（8 秒未就绪）', gen);
+    }
+  }, READY_TIMEOUT_MS);
+
+  const roomWsId = roomWorkspaceIdOf(room);
+  let rawHtml;
+  try {
+    const res = await fetchWorkspaceRaw(roomWsId, `canvas/${file}`, nodeId, { signal: controller.signal });
+    rawHtml = new TextDecoder().decode(res.bytes);
+  } catch (error) {
+    if (controller.signal.aborted || activeMounts.get(key) !== mount || mount.gen !== gen) return;
+    mount.failed = true;
+    handleCanvasFailure(room, nodeId, file, error?.message || '文件无法读取', gen);
+    return;
+  }
+
+  // Room, node, or mode may have changed while fetching
+  if (
+    activeMounts.get(key) !== mount
+    || mount.gen !== gen
+    || ui.nodeGeneration !== nodeGen
+    || ui.roomId !== room.id
+    || activeNodeId() !== nodeId
+    || !isRoomCanvasActive(room.id, nodeId)
+  ) {
+    if (activeMounts.get(key) === mount) disposeRoomCanvas(room.id, nodeId);
+    return;
+  }
+
+  if (!String(rawHtml || '').trim()) {
+    mount.failed = true;
+    handleCanvasFailure(room, nodeId, file, '画布文件为空白内容', gen);
+    return;
+  }
+
+  attachCanvasFrame(stageEl, room, mount, key, rawHtml);
+}
+
+function attachCanvasFrame(stageEl, room, mount, key, rawHtml) {
+  const { file, mountId, nodeId, gen } = mount;
+  const channel = new MessageChannel();
+  const port = channel.port1;
+  const iframe = document.createElement('iframe');
+  iframe.className = 'room-canvas-frame';
+  iframe.title = `${room.name || '群聊'} · ${file}`;
+  iframe.setAttribute('sandbox', 'allow-scripts');
+  iframe.setAttribute('referrerpolicy', 'no-referrer');
+
+  const injectedHtml = injectCanvasCspAndSdk(rawHtml, mountId, collectThemeSnapshot());
+  mount.iframe = iframe;
+  mount.port = port;
+  mount.port2 = channel.port2;
+  mount.loading = false;
+
+  port.onmessage = async event => {
+    const msg = event?.data;
+    if (!msg || typeof msg !== 'object') return;
+    if (activeMounts.get(key) !== mount || ui.nodeGeneration !== mount.nodeGen || activeNodeId() !== nodeId) return;
+    if (msg.kind === 'ready' && msg.mountId === mountId) {
+      mount.ready = true;
+      clearTimeout(mount.timer);
+      writeBootSentinel(room.id, { file, state: 'ready', at: Date.now() }, nodeId);
+      const loadingEl = $('.room-canvas-loading', stageEl);
+      if (loadingEl) loadingEl.remove();
+      return;
+    }
+    if (msg.kind === 'runtime_error' && msg.mountId === mountId) {
+      mount.failed = true;
+      handleCanvasFailure(room, nodeId, file, msg.message || '脚本异常', gen);
+      return;
+    }
+    if (msg.kind === 'rpc' && msg.id) {
+      try {
+        const { result, transfer } = await handleCanvasRpc(room.id, nodeId, mount, msg.method, msg.params);
+        if (activeMounts.get(key) === mount && ui.nodeGeneration === mount.nodeGen) {
+          port.postMessage({ kind: 'rpc_result', id: msg.id, ok: true, result }, transfer || []);
+        }
+      } catch (err) {
+        if (activeMounts.get(key) === mount && ui.nodeGeneration === mount.nodeGen) {
+          port.postMessage({ kind: 'rpc_result', id: msg.id, ok: false, error: err?.message || '操作失败' });
+        }
+      }
+    }
+  };
+
+  if (window.__SUMMON_LITE_RELEASE__) {
+    // Lite shell enforces script-src 'nonce-...'; load via same-origin sandbox bootstrap route with independent CSP.
+    mount.pendingHtml = injectedHtml;
+    iframe.src = '/__canvas_frame';
+  } else {
+    iframe.srcdoc = injectedHtml;
+    iframe.addEventListener('load', () => transferMountPort(mount), { once: true });
+  }
+
+  stageEl.append(iframe);
+}

@@ -40,7 +40,7 @@
 3. **中高**　`chat-composer.js → 现有发送动作 → room-outbox.js → api`。输入框和待答栏取同一房间快照中的任务、工作状态及引用。队列、查回执、提交和拒收恢复归同一个 outbox。取消单个引用后的焦点沿用现有动作（2443、4704、5940–6025）。
 4. **高**　`room-sync.js → api + SummonCache` 承接握手、SSE、请求序号、快照与恢复。入口持有唯一的 `state/ui`、事件监听和渲染回调，按 `restoreCachedState → refresh` 启动（1251、6441–6453、6529–6535）。浏览器的 `defer` 脚本须按依赖先后装载，`clients.js` 位于入口后。新增脚本须在本机 Web 和 Hub 的静态表同时登记 URL、文件与 MIME，缺一处会在相应入口返回 404。
 
-相关入口 · [入口脚本](../web/frontend/index.html#L71) · [Web](../web/backend/server.mjs#L246) · [Relay](../relay/src/server.mjs#L150)
+相关入口 · [入口脚本](../web/frontend/index.html#L75) · [Web](../web/backend/server.mjs#L246) · [Relay](../relay/src/server.mjs#L150)
 
 ## [T6-02] Cybercab 样式的层叠顺序
 
@@ -48,7 +48,7 @@
 
 ### 原始行号与当前模块
 
-[样式表加载顺序](../web/frontend/index.html#L31-L52)决定同优先级规则的覆盖关系。`cybercab.css` 保留主题、侧栏和浮动顶栏。后续样式按原有层叠顺序加载，末段依次是[诊断弹窗](../web/frontend/cybercab/diagnostics.css)、[Hub](../web/frontend/cybercab/hub.css) 和[工作面板](../web/frontend/cybercab/work-panel.css)，之后才加载独立的 [hub.css](../web/frontend/hub.css)。
+[样式表加载顺序](../web/frontend/index.html#L31-L56)决定同优先级规则的覆盖关系。`cybercab.css` 保留主题、侧栏和浮动顶栏。后续样式按原有层叠顺序加载，末段依次是[诊断弹窗](../web/frontend/cybercab/diagnostics.css)、[Hub](../web/frontend/cybercab/hub.css)、[工作面板](../web/frontend/cybercab/work-panel.css)、[速度标志](../web/frontend/cybercab/inference-speed.css)、[加速建议](../web/frontend/cybercab/speed-advice.css)、[输入框控件](../web/frontend/cybercab/speed-composer.css)和[群画布](../web/frontend/cybercab/room-canvas.css)，之后才加载独立的 [hub.css](../web/frontend/hub.css)。
 
 | 基线行号 | 当前模块 | 职责 |
 | --- | --- | --- |
@@ -78,7 +78,7 @@ JS 同时给外壳与内层写 `is-awaiting-reply`，并给内层写 `has-contex
 2. **中**　提示卡（2494–2779）、群草稿（2780–3005）、设置（3006–3476）各占一个连续位置。按表给主题、侧栏、消息、详情、菜单及尾段各留原位。方向为各视图样式 → 主题变量。菜单覆盖（2139–2149）和窄屏覆盖（2368–2382）继续在各自的位置生效。
 3. **高**　输入框与工作栏（742–1724）按原顺序保留交错的规则，列宽与响应式覆盖（2274–2493）留在后方。浏览器按 `typography.css → Cybercab 各段（原行号升序）→ hub.css` 装载。拆出某段的先后由风险决定，`<link>` 的先后由层叠决定。两个服务的样式登记均须与 HTML 的实际路径相符。
 
-相关入口 · [引用布局](../web/frontend/group-chat.css#L198-L200) · [输入区状态](../web/frontend/app/composer.js#L373-L380) · [画布节点](../web/frontend/canvas-overview/nodes.js#L18) · [样式顺序](../web/frontend/index.html#L31-L52) · [样式清单](../web/backend/frontend-assets.mjs#L24-L31)
+相关入口 · [引用布局](../web/frontend/group-chat.css#L198-L200) · [输入区状态](../web/frontend/app/composer.js#L373-L380) · [画布节点](../web/frontend/canvas-overview/nodes.js#L18) · [样式顺序](../web/frontend/index.html#L31-L56) · [样式清单](../web/backend/frontend-assets.mjs#L28-L38)
 
 ## [T6-03] Android 聊天页的 Compose 生命周期
 
@@ -129,11 +129,11 @@ JS 同时给外壳与内层写 `is-awaiting-reply`，并给内层写 `has-contex
 
 | 基线行号 | 当前模块 | 职责 |
 | --- | --- | --- |
-| 1–218 | [ChatView](../ios/Summon/Views/ChatView.swift) · [ChatView+Activity](../ios/Summon/Views/ChatView+Activity.swift) · [ChatView+PromptDock](../ios/Summon/Views/ChatView+PromptDock.swift) · [ChatView+Timeline](../ios/Summon/Views/ChatView+Timeline.swift) | 页面环境和状态，活动、待答与交接投影 |
+| 1–218 | [ChatView](../ios/Summon/Views/ChatView.swift) · [ChatConversationData](../ios/Summon/Views/ChatConversationData.swift) · [ChatView+Activity](../ios/Summon/Views/ChatView+Activity.swift) · [ChatView+PromptDock](../ios/Summon/Views/ChatView+PromptDock.swift) · [ChatView+Timeline](../ios/Summon/Views/ChatView+Timeline.swift) | 页面环境和状态，活动、待答与交接投影 |
 | 219–360 | [ChatView+Timeline](../ios/Summon/Views/ChatView+Timeline.swift) | 行分组、稳定 ID、滚动与定位 |
 | 361–441 | [ChatView](../ios/Summon/Views/ChatView.swift) | 页面外壳、工具栏、导入器、弹层和房间生命周期 |
-| 442–791 | [ChatView+WorkDrawer](../ios/Summon/Views/ChatView+WorkDrawer.swift) | 任务排序、步骤与计划抽屉 |
-| 792–1088 | [ChatView+Activity](../ios/Summon/Views/ChatView+Activity.swift) · [ChatView+WorkDrawer](../ios/Summon/Views/ChatView+WorkDrawer.swift) | 任务摘要、分页与执行抽屉 |
+| 442–791 | [ChatWorkProjection](../ios/Summon/Views/ChatWorkProjection.swift) · [ChatView+WorkDrawer](../ios/Summon/Views/ChatView+WorkDrawer.swift) | 任务排序、步骤与计划抽屉 |
+| 792–1088 | [ChatView+Activity](../ios/Summon/Views/ChatView+Activity.swift) · [ChatWorkProjection](../ios/Summon/Views/ChatWorkProjection.swift) · [ChatView+WorkDrawer](../ios/Summon/Views/ChatView+WorkDrawer.swift) | 任务摘要、分页与执行抽屉 |
 | 1089–1139 | [ChatView+PromptDock](../ios/Summon/Views/ChatView+PromptDock.swift) | 待答栏 |
 | 1140–1539 | [ChatView](../ios/Summon/Views/ChatView.swift) · [ChatComposerLayout](../ios/Summon/Views/ChatComposerLayout.swift) · [ChatMedia](../ios/Summon/Views/ChatMedia.swift) | 输入框、双引用、草稿控件、发送和文件/照片暂存 |
 | 1540–1851 | [SummonMotion](../ios/Summon/Components/SummonMotion.swift) · [ChatMessageRow](../ios/Summon/Views/ChatMessageRow.swift) | 按钮样式、可折叠交接、消息行和上下文菜单 |
@@ -156,4 +156,4 @@ JS 同时给外壳与内层写 `is-awaiting-reply`，并给内层写 `has-contex
 3. **中高**　`ChatTaskPanel.swift` 接收同一所选任务的 `Binding` 和既有动作。`ChatComposer.swift` 接收草稿和焦点绑定、选择文件及发送闭包。用子视图所需输入划定边界，页面仍拥有其 `private` 状态。草稿持久化和 `reply_to`、`task_id` 的编码归 Store（1327–1335，`SummonStore.swift` 1062–1077、1195–1196）。
 4. **高**　`ChatView → 时间线、任务面板、输入框`。`ScrollViewReader` 与原观测器共存，`.safeAreaInset`、`.task(id: roomID)`、`onDisappear`、文件导入器和弹层继续挂在同一页面（361–441）。`Summon` 已由 Xcode 同步源目录纳入 target（`project.pbxproj` 24–32、77–79）。
 
-相关入口 · [页面导航](../ios/Summon/Views/ConversationListView.swift#L145) · [草稿与引用](../ios/Summon/Store/SummonStore.swift#L662-L680) · [发送消息](../ios/Summon/Store/SummonStore+Outbox.swift#L24) · [引用编码](../ios/Summon/Store/SummonStore+Outbox.swift#L110-L111) · [同步源目录](../ios/Summon.xcodeproj/project.pbxproj#L24-L32) · [目标成员](../ios/Summon.xcodeproj/project.pbxproj#L77-L79)
+相关入口 · [页面导航](../ios/Summon/Views/ConversationListView.swift#L104-L109) · [草稿与引用](../ios/Summon/Store/SummonStore.swift#L661-L680) · [发送消息](../ios/Summon/Store/SummonStore+Outbox.swift#L24) · [引用编码](../ios/Summon/Store/SummonStore+Outbox.swift#L110-L111) · [同步源目录](../ios/Summon.xcodeproj/project.pbxproj#L24-L32) · [目标成员](../ios/Summon.xcodeproj/project.pbxproj#L77-L79)

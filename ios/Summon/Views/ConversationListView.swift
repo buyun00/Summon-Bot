@@ -46,117 +46,10 @@ struct ConversationListView: View {
     @State private var openingPush = false
     @FocusState private var searchFocused: Bool
 
-    private var visibleEntries: [HomeEntry] {
-        let hidden = Set(org.hiddenKeys)
-        return allEntries.filter { !hidden.contains($0.key) }
-    }
+    private var rows: ConversationRows { ConversationRows(store: store) }
 
-    private var hiddenEntries: [HomeEntry] {
-        let hidden = Set(org.hiddenKeys)
-        return allEntries.filter { hidden.contains($0.key) }
-    }
-
-    private var assistantRooms: [SummonRoom] {
-        (store.shelvedRooms + store.archivedRooms)
-            .filter(\.isGroup)
-            .sorted { a, b in
-                let da = a.lastMessage?.createdAt ?? a.updatedAt ?? a.shelved_at ?? a.archived_at ?? a.createdAt ?? ""
-                let db = b.lastMessage?.createdAt ?? b.updatedAt ?? b.shelved_at ?? b.archived_at ?? b.createdAt ?? ""
-                if da != db { return da > db }
-                return a.name.localizedStandardCompare(b.name) == .orderedAscending
-            }
-    }
-
-    private var trimmedQuery: String {
-        query.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var filteredEntries: [HomeEntry] {
-        guard !trimmedQuery.isEmpty else { return visibleEntries }
-        let existingIDs = Set(visibleEntries.map(\.roomID))
-        let extraAssistant = assistantRooms.filter { !existingIDs.contains($0.id) }.map { room -> HomeEntry in
-            let last = room.lastMessage
-            let summary = last.map { "\(store.name(for: $0))：\($0.previewText)" } ?? (room.isArchived ? "已停用" : "已收纳")
-            let date = last?.createdAt ?? room.updatedAt ?? room.shelved_at ?? room.archived_at ?? room.createdAt ?? ""
-            let cleanFull = SummonMarkdown.stripMarkdown(last?.content ?? "", singleLine: false)
-            return HomeEntry(
-                key: "room:\(room.id)",
-                nodeID: "",
-                nodeName: "",
-                room: room,
-                title: room.name,
-                preview: summary,
-                fullPreview: cleanFull.isEmpty ? summary : cleanFull,
-                timestamp: SummonFormat.time(last?.createdAt),
-                sortDate: date,
-                isHub: false,
-                isSystem: room.isMaintenance,
-                isFocus: room.isFocus,
-                isShelved: room.isShelved,
-                isArchived: room.isArchived,
-                isWorking: false
-            )
-        }
-        return (visibleEntries + extraAssistant).filter {
-            $0.title.localizedCaseInsensitiveContains(trimmedQuery) ||
-            $0.preview.localizedCaseInsensitiveContains(trimmedQuery)
-        }
-    }
-
-    private var hubEntry: HomeEntry? {
-        guard trimmedQuery.isEmpty else { return nil }
-        if let activeNode = store.activeNodeID,
-           let matched = visibleEntries.first(where: { $0.isHub && ($0.nodeID.isEmpty || $0.nodeID == activeNode) }) {
-            return matched
-        }
-        return visibleEntries.first(where: \.isHub)
-    }
-
-    private var focusEntries: [HomeEntry] {
-        guard trimmedQuery.isEmpty else { return [] }
-        let hubNode = hubEntry?.nodeID ?? ""
-        return visibleEntries
-            .filter { $0.isFocus && (hubNode.isEmpty || $0.nodeID.isEmpty || $0.nodeID == hubNode) }
-            .sorted { a, b in
-                if a.isWorking != b.isWorking { return a.isWorking }
-                let pa = a.room.pending_prompt != nil
-                let pb = b.room.pending_prompt != nil
-                if pa != pb { return pa }
-                let ea = a.room.attention?.energy ?? 0
-                let eb = b.room.attention?.energy ?? 0
-                if ea != eb { return ea > eb }
-                return a.sortDate > b.sortDate
-            }
-    }
-
-    private var nonHubProjectVisible: [HomeEntry] {
-        visibleEntries.filter { !$0.isHub && !$0.isFocus }
-    }
-
-    private var pinnedEntries: [HomeEntry] {
-        guard trimmedQuery.isEmpty else { return [] }
-        let byKey = Dictionary(uniqueKeysWithValues: nonHubProjectVisible.map { ($0.key, $0) })
-        let serverPinnedKeys = Set(nonHubProjectVisible.filter { !$0.isSystem && $0.room.isPinnedByPolicy }.map(\.key))
-        let byLocalOrder = org.pinnedKeys.compactMap { byKey[$0] }.filter { $0.isSystem || serverPinnedKeys.contains($0.key) }
-        let localSet = Set(byLocalOrder.map(\.key))
-        let serverExtra = nonHubProjectVisible.filter { !$0.isSystem && $0.room.isPinnedByPolicy && !localSet.contains($0.key) }
-        return byLocalOrder + serverExtra
-    }
-
-    private var unpinnedEntries: [HomeEntry] {
-        guard trimmedQuery.isEmpty else { return filteredEntries }
-        let pinned = Set(pinnedEntries.map(\.key))
-        return nonHubProjectVisible.filter { !pinned.contains($0.key) }
-    }
-
-    private var defaultFolderEntries: [HomeEntry] {
-        let assigned = Set(org.folders.flatMap(\.keys))
-        return unpinnedEntries.filter { !assigned.contains($0.key) && !$0.isSystem }
-    }
-
-    private var systemFolderEntries: [HomeEntry] {
-        let assigned = Set(org.folders.flatMap(\.keys))
-        return unpinnedEntries.filter { !assigned.contains($0.key) && $0.isSystem }
+    private var directory: ConversationDirectory {
+        ConversationDirectory(store: store, query: query, org: org)
     }
 
     var body: some View {
@@ -174,7 +67,11 @@ struct ConversationListView: View {
                     .transition(.opacity)
                     .zIndex(10)
 
-                profileMenu
+                ConversationProfileMenu(
+                    showProfileMenu: $showProfileMenu, hiddenCount: directory.hiddenEntries.count,
+                    openQuota: { openProfileSheet(.quota($0)) }, openPanel: { openProfileSheet(.panel) },
+                    openSettings: { openProfileSheet(.settings) }, openHidden: { openProfileRoute(.hidden) }
+                )
                     .background(SummonTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                     .overlay {
                         RoundedRectangle(cornerRadius: 20, style: .continuous)
@@ -217,7 +114,7 @@ struct ConversationListView: View {
                             path = [.room(room.id)]
                         }
                     case .hidden:
-                        HiddenConversationsView(entries: hiddenEntries) { key in
+                        HiddenConversationsView(entries: directory.hiddenEntries) { key in
                             org.setHidden(key, hidden: false)
                         }
                     }
@@ -271,13 +168,13 @@ struct ConversationListView: View {
         List {
             nodeFilter
             if store.isLoading && store.bots.isEmpty || store.protocolNotice != nil || store.errorMessage != nil || (!store.isConnected && !store.bots.isEmpty) {
-                connectionStatus
+                rows.connectionStatus
                     .listRowInsets(EdgeInsets(top: 6, leading: 20, bottom: 8, trailing: 20))
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
             }
             hubRow
-            if !pinnedEntries.isEmpty {
+            if !directory.pinnedEntries.isEmpty {
                 pinnedGrid
                     .listRowInsets(EdgeInsets(top: 10, leading: 20, bottom: 16, trailing: 20))
                     .listRowSeparator(.hidden)
@@ -372,12 +269,12 @@ struct ConversationListView: View {
 
     @ViewBuilder
     private var hubRow: some View {
-        if let hubEntry {
-            let items = focusEntries
+        if let hubEntry = directory.hubEntry {
+            let items = directory.focusEntries
             let anyRunning = items.contains(where: \.isWorking)
             VStack(alignment: .leading, spacing: 4) {
                 Button { openEntry(hubEntry) } label: {
-                    hubEntryLabel(
+                    rows.hubEntryLabel(
                         hubEntry,
                         focusCount: items.count,
                         anyFocusRunning: anyRunning,
@@ -444,15 +341,15 @@ struct ConversationListView: View {
 
     @ViewBuilder
     private var folderRows: some View {
-        if !trimmedQuery.isEmpty {
-            ForEach(filteredEntries) { entry in
+        if !directory.trimmedQuery.isEmpty {
+            ForEach(directory.filteredEntries) { entry in
                 conversationRowCell(entry)
             }
         } else {
             defaultFolderRows
             ForEach(org.folders) { folder in
                 let folderKeys = Set(folder.keys)
-                let entries = unpinnedEntries.filter { folderKeys.contains($0.key) }
+                let entries = directory.unpinnedEntries.filter { folderKeys.contains($0.key) }
                 folderHeaderRow(id: folder.id, title: folder.name, customFolder: folder)
                 if !org.isCollapsed(folder.id) {
                     if entries.isEmpty {
@@ -470,10 +367,10 @@ struct ConversationListView: View {
                 }
             }
 
-            if !systemFolderEntries.isEmpty {
+            if !directory.systemFolderEntries.isEmpty {
                 folderHeaderRow(id: "__system__", title: "系统", customFolder: nil)
                 if !org.isCollapsed("__system__") {
-                    ForEach(systemFolderEntries) { entry in
+                    ForEach(directory.systemFolderEntries) { entry in
                         conversationRowCell(entry)
                     }
                 }
@@ -483,13 +380,13 @@ struct ConversationListView: View {
 
     @ViewBuilder
     private var defaultFolderRows: some View {
-        if !defaultFolderEntries.isEmpty || !assistantRooms.isEmpty {
+        if !directory.defaultFolderEntries.isEmpty || !directory.assistantRooms.isEmpty {
             folderHeaderRow(id: defaultFolderID, title: "群聊", customFolder: nil)
             if !org.isCollapsed(defaultFolderID) {
-                ForEach(defaultFolderEntries) { entry in
+                ForEach(directory.defaultFolderEntries) { entry in
                     conversationRowCell(entry)
                 }
-                if !assistantRooms.isEmpty {
+                if !directory.assistantRooms.isEmpty {
                     Button { activeSheet = .archived } label: {
                         HStack(spacing: 12) {
                             ZStack {
@@ -502,11 +399,11 @@ struct ConversationListView: View {
                                         .summonFont(.body, weight: .medium)
                                         .foregroundStyle(.primary)
                                     Spacer()
-                                    Text("\(assistantRooms.count)")
+                                    Text("\(directory.assistantRooms.count)")
                                         .summonFont(.caption2, weight: .medium)
                                         .foregroundStyle(.secondary)
                                 }
-                                Text(assistantRooms.prefix(3).map(\.name).joined(separator: "、"))
+                                Text(directory.assistantRooms.prefix(3).map(\.name).joined(separator: "、"))
                                     .summonFont(.footnote)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
@@ -526,7 +423,7 @@ struct ConversationListView: View {
 
     @ViewBuilder
     private var emptyListMessage: some View {
-        if allEntries.isEmpty && assistantRooms.isEmpty && !store.isLoading && store.protocolReady {
+        if directory.allEntries.isEmpty && directory.assistantRooms.isEmpty && !store.isLoading && store.protocolReady {
             ContentUnavailableView {
                 Label("你的工作空间", systemImage: "bubble.left.and.bubble.right")
             } description: {
@@ -538,8 +435,8 @@ struct ConversationListView: View {
             .padding(.top, 70)
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
-        } else if filteredEntries.isEmpty && !trimmedQuery.isEmpty {
-            ContentUnavailableView.search(text: trimmedQuery)
+        } else if directory.filteredEntries.isEmpty && !directory.trimmedQuery.isEmpty {
+            ContentUnavailableView.search(text: directory.trimmedQuery)
                 .padding(.top, 50)
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
@@ -654,7 +551,7 @@ struct ConversationListView: View {
     @ViewBuilder
     private var archivedRoomsSheet: some View {
         let q = assistantQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        let displayed = q.isEmpty ? assistantRooms : assistantRooms.filter { $0.name.localizedCaseInsensitiveContains(q) }
+        let displayed = q.isEmpty ? directory.assistantRooms : directory.assistantRooms.filter { $0.name.localizedCaseInsensitiveContains(q) }
         NavigationStack {
             List {
                 ForEach(displayed) { room in
@@ -755,10 +652,10 @@ struct ConversationListView: View {
 
     private var pinnedGrid: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: 3), spacing: 20) {
-            ForEach(pinnedEntries) { entry in
+            ForEach(directory.pinnedEntries) { entry in
                 Button { openEntry(entry) } label: {
                     VStack(spacing: 9) {
-                        entryAvatar(entry, size: 74)
+                        rows.entryAvatar(entry, size: 74)
                         Text(entry.title)
                             .summonFont(.footnote, weight: .medium)
                             .foregroundStyle(.primary)
@@ -842,7 +739,7 @@ struct ConversationListView: View {
     private func conversationRowCell(_ entry: HomeEntry) -> some View {
         let pinned = entry.isSystem ? org.isPinned(entry.key) : entry.room.isPinnedByPolicy
         return Button { openEntry(entry) } label: {
-            entryRowLabel(entry)
+            rows.entryRowLabel(entry)
         }
         .buttonStyle(.plain)
         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 14))
@@ -878,7 +775,7 @@ struct ConversationListView: View {
         let scheme = (SummonAppearance(rawValue: appearanceRaw) ?? .system).colorScheme
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
-                entryAvatar(entry, size: 28, bots: botsSnapshot, background: SummonTheme.surfaceElevated)
+                rows.entryAvatar(entry, size: 28, bots: botsSnapshot, background: SummonTheme.surfaceElevated)
                 Text(entry.title)
                     .summonFont(.headline)
                     .foregroundStyle(.primary)
@@ -1013,77 +910,6 @@ struct ConversationListView: View {
         } else {
             openRoom(entry.room.id)
         }
-    }
-
-    private var profileMenu: some View {
-        let allTanks = modelQuotaTanks(from: store.modelSummary)
-        let slots = modelQuotaSidebarSlots(from: store.modelSummary)
-        let shownIDs = Set(slots.map { $0.tank["id"].stringValue })
-        let hiddenTanks = allTanks.filter { !shownIDs.contains($0["id"].stringValue) }
-        let hiddenAlert = hiddenTanks.contains { $0["alert"].bool == true }
-        let columns = slots.count <= 1
-            ? [GridItem(.flexible())]
-            : [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
-        return VStack(spacing: 4) {
-            if let latest = updater.latest {
-                Button {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
-                        showProfileMenu = false
-                    }
-                    updater.openTestFlight()
-                } label: {
-                    Label("TestFlight 更新 v\(latest.version)", systemImage: "arrow.down.circle.fill")
-                        .summonFont(.body, weight: .medium)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(SummonPressStyle())
-                .foregroundStyle(SummonTheme.ok)
-                Divider().padding(.vertical, 4)
-            }
-            if !slots.isEmpty {
-                ZStack(alignment: .topTrailing) {
-                    LazyVGrid(columns: columns, spacing: 6) {
-                        ForEach(Array(slots.enumerated()), id: \.offset) { _, slot in
-                            let tankID = slot.tank["id"].stringValue.isEmpty ? "chat" : slot.tank["id"].stringValue
-                            ModelQuotaCard(item: slot.tank, roleLabel: slot.roleLabel) {
-                                openProfileSheet(.quota(tankID))
-                            }
-                        }
-                    }
-                    if !hiddenTanks.isEmpty {
-                        let badgeColor: Color = hiddenAlert ? SummonTheme.warn : .secondary
-                        Text("+\(hiddenTanks.count)")
-                            .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(badgeColor)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(SummonTheme.surface, in: Capsule())
-                            .overlay(Capsule().stroke(badgeColor.opacity(0.45), lineWidth: 0.8))
-                            .offset(x: -2, y: -7)
-                            .allowsHitTesting(false)
-                    }
-                }.padding(.vertical, 6)
-            }
-            Divider().padding(.vertical, 4)
-            profileMenuButton("面板", symbol: "square.stack.3d.up") { openProfileSheet(.panel) }
-            profileMenuButton("设置", symbol: "gearshape") { openProfileSheet(.settings) }
-            if !hiddenEntries.isEmpty {
-                Divider().padding(.vertical, 4)
-                profileMenuButton("已隐藏群聊（\(hiddenEntries.count)）", symbol: "eye.slash") { openProfileRoute(.hidden) }
-            }
-        }
-        .padding(12)
-        .frame(width: 236)
-    }
-
-    private func profileMenuButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: symbol)
-                .summonFont(.body).frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
-                .contentShape(Rectangle())
-        }.buttonStyle(SummonPressStyle()).foregroundStyle(.primary)
     }
 
     private func openRoute(_ route: ConversationRoute) {

@@ -20,7 +20,8 @@ final class SummonStore {
     private(set) var archivedRooms: [SummonRoom] = []
     var lastFocusDetached: SummonJSONValue? = nil
     var handledFocusDetachIDs: Set<String> = []
-    private(set) var pendingMessages: [SummonPendingMessage] = []
+    let deliveryQueue = SummonDeliveryQueue()
+    var pendingMessages: [SummonPendingMessage] { deliveryQueue.pendingMessages }
     private(set) var drafts: [String: String] = [:]
     private(set) var draftAttachments: [String: [SummonAttachment]] = [:]
     private(set) var draftMentions: [String: [String]] = [:]
@@ -35,7 +36,7 @@ final class SummonStore {
     private(set) var protocolReady = false
     private(set) var protocolNotice: String?
     private(set) var needsClientUpdate = false
-    private(set) var sendingRoomIDs: Set<String> = []
+    var sendingRoomIDs: Set<String> { deliveryQueue.sendingRoomIDs }
     private(set) var dismissingRoomIDs: Set<String> = []
     private(set) var submittingSecrets: Set<[String?]> = []
     private(set) var lastSyncAt: Date?
@@ -53,13 +54,11 @@ final class SummonStore {
     private(set) var roomWorkStates: [String: SummonRoomWorkState] = [:]
     private(set) var optimisticRoomWork: [String: SummonOptimisticWork] = [:]
     private(set) var roomSuspendedRuns: [String: [SummonJSONValue]] = [:]
-    private(set) var roomMessageStates: [String: [String: SummonJSONValue]] = [:]
+    var roomMessageStates: [String: [String: SummonJSONValue]] { timeline.roomMessageStates }
     var errorMessage: String?
 
-    private var messageHistory: [String: [SummonMessage]] = [:]
-    private var deliveries: [String: [SummonDelivery]] = [:]
-    private var messageSummaries: [String: [SummonMessageSummary]] = [:]
-    private(set) var cursors: [String: String] = [:]
+    private let timeline = SummonMessageHistory()
+    var cursors: [String: String] { timeline.cursors }
 
     @ObservationIgnored private(set) var client: SummonAPIClient?
     @ObservationIgnored var streamTask: Task<Void, Never>?
@@ -146,11 +145,7 @@ final class SummonStore {
         isLoading = false
         isRefreshing = false
         refreshAgain = false
-        for index in pendingMessages.indices where pendingMessages[index].status == "sending" {
-            pendingMessages[index].status = "failed"
-            pendingMessages[index].error = "保存状态待确认。"
-        }
-        sendingRoomIDs.removeAll()
+        deliveryQueue.interrupt()
         dismissingRoomIDs.removeAll()
         persistNow()
     }
@@ -217,7 +212,7 @@ final class SummonStore {
         nodeGeneration += 1
         activeRoomRefreshTask?.cancel(); activeRoomRefreshTask = nil
         roomReads.removeAll(); latestReadsWaiting.removeAll(); olderReads.removeAll(); scheduledRoomID = nil
-        sendingRoomIDs.removeAll()
+        deliveryQueue.resetSending()
         dismissingRoomIDs.removeAll()
         clearServerState()
         activeNodeID = id
@@ -478,27 +473,15 @@ final class SummonStore {
         if room.isArchived {
             rooms.removeAll { $0.id == room.id }
             shelvedRooms.removeAll { $0.id == room.id }
-            if let index = archivedRooms.firstIndex(where: { $0.id == room.id }) {
-                archivedRooms[index] = room
-            } else {
-                archivedRooms.append(room)
-            }
+            archivedRooms.upsertRoomRecord(room)
         } else if room.isShelved {
             rooms.removeAll { $0.id == room.id }
             archivedRooms.removeAll { $0.id == room.id }
-            if let index = shelvedRooms.firstIndex(where: { $0.id == room.id }) {
-                shelvedRooms[index] = room
-            } else {
-                shelvedRooms.append(room)
-            }
+            shelvedRooms.upsertRoomRecord(room)
         } else {
             shelvedRooms.removeAll { $0.id == room.id }
             archivedRooms.removeAll { $0.id == room.id }
-            if let index = rooms.firstIndex(where: { $0.id == room.id }) {
-                rooms[index] = room
-            } else {
-                rooms.append(room)
-            }
+            rooms.upsertRoomRecord(room)
         }
         schedulePersistence()
     }
@@ -514,38 +497,19 @@ final class SummonStore {
 
     func resetRoomHistory(to epoch: String?) {
         historyEpoch = epoch
-        messageHistory = [:]; deliveries = [:]; messageSummaries = [:]; cursors = [:]
-        roomActivities = [:]; roomSuspendedRuns = [:]; roomMessageStates = [:]; roomExecutions = [:]; roomTasks = [:]; roomWorkStates = [:]
+        timeline.reset()
+        roomActivities = [:]; roomSuspendedRuns = [:]; roomExecutions = [:]; roomTasks = [:]; roomWorkStates = [:]
         roomVersions = [:]; roomStopEpochs = [:]; taskSnapshots = [:]
     }
 
     func messagesForRoom(_ id: String, includePending: Bool = true) -> [SummonMessage] {
-        let remote = messageHistory[id] ?? []
+        let remote = timeline.confirmedMessages(in: id)
         let confirmed = Set(remote.filter(\.isOwn).compactMap(\.clientId))
         return remote + pendingMessages.filter { $0.roomID == id && (includePending || $0.status == "sent") && !confirmed.contains($0.clientID) }.map(\.message)
     }
 
     func mergeMessages(_ snapshot: SummonRoomSnapshot, for id: String, older: Bool) -> [SummonMessage] {
-        let cached = messageHistory[id] ?? []
-        let pageIDs = Set(snapshot.messages.map(\.id))
-        let retainCache = older || cached.contains { pageIDs.contains($0.id) }
-        var byID: [String: SummonMessage] = [:]
-        if retainCache { for message in cached { byID[message.id] = message } }
-        for message in snapshot.messages { byID[message.id] = message }
-        let sortedMessages = byID.values.sorted(by: Self.messageOrder)
-        messageHistory[id] = sortedMessages
-        let oldest = sortedMessages.first?.id
-        if older || oldest == snapshot.messages.first?.id { cursors[id] = snapshot.cursor }
-        deliveries.merge(snapshot.deliveries ?? [:]) { _, new in new }
-        messageSummaries.merge(snapshot.summaries ?? [:]) { _, new in new }
-        if let states = snapshot.messageStates {
-            var merged = retainCache ? (roomMessageStates[id] ?? [:]) : [:]
-            merged.merge(states) { _, new in new }
-            roomMessageStates[id] = merged
-        } else if !retainCache && !older {
-            roomMessageStates[id] = [:]
-        }
-        return sortedMessages
+        timeline.mergeMessages(snapshot, for: id, older: older)
     }
 
     func applyCurrentRoom(_ snapshot: SummonRoomSnapshot, for id: String, previousTasks: TaskSnapshot?,
@@ -583,10 +547,8 @@ final class SummonStore {
     }
 
     func acknowledgeMessages(in snapshot: SummonRoomSnapshot, for id: String) {
-        let confirmed = Set(snapshot.messages.filter(\.isOwn).compactMap(\.clientId))
-        let staged = pendingMessages.filter { $0.roomID == id && confirmed.contains($0.clientID) }.flatMap(\.attachments)
-        pendingMessages.removeAll { $0.roomID == id && confirmed.contains($0.clientID) }
-        if !staged.isEmpty, persistComposer() { staged.forEach(discardStagedAttachment) }
+        let staged = deliveryQueue.acknowledge(snapshot, roomID: id)
+        if !staged.isEmpty, persistComposer() { staged.forEach(attachmentStaging.discardStagedAttachment) }
         schedulePersistence()
         lastSyncAt = Date()
     }
@@ -663,12 +625,7 @@ final class SummonStore {
     func removeClearedTask(_ taskID: String, from roomID: String, wasWaiting: Bool) {
         roomTasks[roomID] = (roomTasks[roomID] ?? []).filter { $0.id != taskID }
         if draftTaskIDs[roomID] == taskID { draftTaskIDs.removeValue(forKey: roomID); draftTaskTitles.removeValue(forKey: roomID) }
-        if wasWaiting, var history = messageHistory[roomID] {
-            for idx in history.indices where !history[idx].isOwn && history[idx].prompt == nil && history[idx].awaitingReply == true {
-                history[idx].awaitingReply = false
-            }
-            messageHistory[roomID] = history
-        }
+        if wasWaiting { timeline.clearAwaitingReplies(in: roomID) }
         if let index = rooms.firstIndex(where: { $0.id == roomID }) {
             rooms[index].tasks = roomTasks[roomID]
             if wasWaiting, let kind = rooms[index].pending_prompt?.kind, kind == "reply" || kind == "task_waiting" {
@@ -717,7 +674,7 @@ final class SummonStore {
     }
 
     func enqueueMessage(_ message: SummonMessage, clientID id: String, clearingDraftIn roomID: String? = nil) {
-        pendingMessages.append(SummonPendingMessage(clientID: id, message: message, status: "queued"))
+        deliveryQueue.enqueue(SummonPendingMessage(clientID: id, message: message, status: "queued"))
         guard let roomID else { return }
         drafts[roomID] = nil
         draftAttachments[roomID] = nil
@@ -736,22 +693,14 @@ final class SummonStore {
             persistComposer()
             return false
         }
-        pendingMessages.append(item)
+        deliveryQueue.enqueue(item)
         persistComposer()
         return true
     }
 
     func confirmPromptResponse(messageID: String, roomID: String) {
-        if let idx = rooms.firstIndex(where: { $0.id == roomID }) {
-            let remaining = (rooms[idx].pending_prompts ?? []).filter { $0.message_id != messageID }
-            rooms[idx].pending_prompts = remaining.isEmpty ? nil : remaining
-            rooms[idx].pending_prompt = remaining.first
-        }
-        if let idx = shelvedRooms.firstIndex(where: { $0.id == roomID }) {
-            let remaining = (shelvedRooms[idx].pending_prompts ?? []).filter { $0.message_id != messageID }
-            shelvedRooms[idx].pending_prompts = remaining.isEmpty ? nil : remaining
-            shelvedRooms[idx].pending_prompt = remaining.first
-        }
+        rooms.retainPrompts(in: roomID) { $0.message_id != messageID }
+        shelvedRooms.retainPrompts(in: roomID) { $0.message_id != messageID }
     }
 
     func restoreRejectedMessage(_ item: SummonPendingMessage) throws {
@@ -764,61 +713,22 @@ final class SummonStore {
         let message = item.message
         drafts[id] = message.content; draftAttachments[id] = message.attachments
         draftMentions[id] = message.mentions; draftReferences[id] = message.references; draftReplies[id] = message.replyTo
-        pendingMessages.removeAll { $0.clientID == item.clientID }
+        deliveryQueue.removeRejected(item.clientID)
         persistComposer()
     }
 
-    func beginDelivery(_ item: SummonPendingMessage) -> Bool {
-        sendingRoomIDs.insert(item.roomID).inserted
-    }
-
-    func prepareDelivery(_ id: String) -> Bool {
-        updatePending(id) { $0.status = "sending"; $0.error = nil }
-        guard persistComposer() else {
-            updatePending(id) { $0.status = "failed"; $0.error = "本机发送记录无法保存。" }
-            return false
-        }
-        return true
-    }
-
-    func endDelivery(_ item: SummonPendingMessage, id: String) {
-        sendingRoomIDs.remove(item.roomID)
-        if pendingMessages.first(where: { $0.id == id })?.status == "sending" {
-            updatePending(id) { $0.status = "failed"; $0.error = protocolNotice ?? "保存状态待确认。" }
-            persistComposer()
-        }
-    }
-
     func acceptReceipt(_ receipt: SummonReceipt, for item: SummonPendingMessage, id: String) {
-        deliveries[receipt.message.id] = receipt.deliveries
-        updatePending(id) { $0.message = receipt.message; $0.status = "sent"; $0.error = nil }
+        timeline.recordDelivery(receipt)
+        deliveryQueue.confirm(receipt, id: id)
         if let index = rooms.firstIndex(where: { $0.id == item.roomID }) {
             rooms[index].lastMessage = receipt.message
         }
         if let targetBotID = preferredWorkingBotID(in: item.roomID, deliveries: receipt.deliveries, mentions: receipt.message.mentions) {
             optimisticRoomWork[item.roomID] = SummonOptimisticWork(botID: targetBotID, sentMessageID: receipt.message.id, startedAt: Date())
         }
-        if persistComposer() { item.attachments.forEach(discardStagedAttachment) }
+        if persistComposer() { item.attachments.forEach(attachmentStaging.discardStagedAttachment) }
         schedulePersistence()
         scheduleActiveRoomRefresh(item.roomID, delayMs: 120)
-    }
-
-    func rejectDelivery(_ id: String, error: Error, submittingMessage: Bool) {
-        if submittingMessage, case SummonAPIError.http(_, _, code: let code) = error, code == "plaintext_secret_blocked" {
-            pendingMessages.removeAll { $0.clientID == id }
-            errorMessage = error.localizedDescription
-            persistComposer()
-            return
-        }
-        var rejected = false
-        if submittingMessage, case SummonAPIError.http(let status, _, _) = error { rejected = [400, 413, 415, 422].contains(status) }
-        updatePending(id) { $0.status = rejected ? "rejected" : "failed"; $0.error = error.localizedDescription }
-        persistComposer()
-        if (error as? SummonAPIError)?.interruptsProtocol == true { handle(error) }
-    }
-
-    private func updatePending(_ id: String, _ mutate: (inout SummonPendingMessage) -> Void) {
-        if let index = pendingMessages.firstIndex(where: { $0.id == id }) { mutate(&pendingMessages[index]) }
     }
 
     func beginSecretSubmission(_ key: [String?]) -> Bool {
@@ -851,24 +761,13 @@ final class SummonStore {
     }
 
     func clearRepliedPrompts(roomID: String, replyTo: String?, taskID: String?) {
-        if let idx = rooms.firstIndex(where: { $0.id == roomID }) {
-            let remaining = (rooms[idx].pending_prompts ?? []).filter { p in
-                if let replyTo, p.message_id == replyTo { return false }
-                if let taskID, p.task_id == taskID { return false }
-                return p.kind != "reply"
-            }
-            rooms[idx].pending_prompts = remaining.isEmpty ? nil : remaining
-            rooms[idx].pending_prompt = remaining.first
+        func keep(_ p: SummonPendingPrompt) -> Bool {
+            if let replyTo, p.message_id == replyTo { return false }
+            if let taskID, p.task_id == taskID { return false }
+            return p.kind != "reply"
         }
-        if let idx = shelvedRooms.firstIndex(where: { $0.id == roomID }) {
-            let remaining = (shelvedRooms[idx].pending_prompts ?? []).filter { p in
-                if let replyTo, p.message_id == replyTo { return false }
-                if let taskID, p.task_id == taskID { return false }
-                return p.kind != "reply"
-            }
-            shelvedRooms[idx].pending_prompts = remaining.isEmpty ? nil : remaining
-            shelvedRooms[idx].pending_prompt = remaining.first
-        }
+        rooms.retainPrompts(in: roomID, matching: keep)
+        shelvedRooms.retainPrompts(in: roomID, matching: keep)
     }
 
     func updateProactiveSettings(_ patch: [String: SummonJSONValue]) async throws {
@@ -951,33 +850,17 @@ final class SummonStore {
         for task in avatarFetchTasks.values { task.cancel() }
         avatarFetchTasks.removeAll()
         userProfile = nil; userAvatarImages = [:]
-        bots = []; rooms = []; shelvedRooms = []; archivedRooms = []; lastFocusDetached = nil; handledFocusDetachIDs = []; messageHistory = [:]; deliveries = [:]; messageSummaries = [:]; cursors = [:]; roomExecutions = [:]
-        roomActivities = [:]; roomTasks = [:]; roomWorkStates = [:]; draftTaskIDs = [:]; draftTaskTitles = [:]; optimisticRoomWork = [:]; roomSuspendedRuns = [:]; roomMessageStates = [:]
-        pendingMessages = []; drafts = [:]; draftAttachments = [:]; draftMentions = [:]; draftReplies = [:]; draftReferences = [:]
+        bots = []; rooms = []; shelvedRooms = []; archivedRooms = []; lastFocusDetached = nil; handledFocusDetachIDs = []; timeline.reset(); roomExecutions = [:]
+        roomActivities = [:]; roomTasks = [:]; roomWorkStates = [:]; draftTaskIDs = [:]; draftTaskTitles = [:]; optimisticRoomWork = [:]; roomSuspendedRuns = [:]
+        deliveryQueue.resetPending(); drafts = [:]; draftAttachments = [:]; draftMentions = [:]; draftReplies = [:]; draftReferences = [:]
         selectedRoomID = nil; activeRoomID = nil; historyEpoch = nil; roomVersions = [:]; roomStopEpochs = [:]; taskSnapshots = [:]; lastSyncAt = nil; modelSummary = .null
         fieldSummary = SummonFieldSummary(); openIdeas = []; proactiveSettings = .null; fieldOverview = .null; summonDetail = .null
         roomMemoryRevisions = [:]; hostExperienceRevision = 0
     }
 
     func cachedSnapshot() -> LocalSnapshot {
-        let trimmedHistory = messageHistory.mapValues { Array($0.suffix(100)) }
-        let keptMessageIDs = Set(trimmedHistory.values.flatMap { $0.map(\.id) })
-        let trimmedSummaries = messageSummaries.filter { keptMessageIDs.contains($0.key) }
-        let cachedRooms = rooms.map { room in
-            var cached = room
-            cached.activities = nil
-            cached.work_state = nil
-            return cached
-        }
-        let cachedShelved = shelvedRooms.map { room in
-            var cached = room
-            cached.activities = nil
-            cached.work_state = nil
-            return cached
-        }
-        return LocalSnapshot(endpoint: settings.storageKey, nodeID: activeNodeID, historyEpoch: historyEpoch, bots: bots, rooms: cachedRooms,
-            shelvedRooms: cachedShelved.isEmpty ? nil : cachedShelved,
-            messageHistory: trimmedHistory, summaries: trimmedSummaries.isEmpty ? nil : trimmedSummaries, savedAt: lastSyncAt ?? Date())
+        timeline.makeSnapshot(endpoint: settings.storageKey, activeNodeID: activeNodeID, historyEpoch: historyEpoch,
+                              bots: bots, rooms: rooms, shelvedRooms: shelvedRooms, lastSyncAt: lastSyncAt)
     }
 
     func loadSnapshot(_ saved: LocalSnapshot) {
@@ -989,8 +872,7 @@ final class SummonStore {
             let shelvedIDs = Set(savedShelved.map(\.id))
             shelvedRooms = shelvedRooms.filter { !shelvedIDs.contains($0.id) } + savedShelved
         }
-        messageHistory.merge(saved.messageHistory) { _, latest in latest }
-        if let savedSummaries = saved.summaries { messageSummaries.merge(savedSummaries) { _, latest in latest } }
+        timeline.restore(saved)
         lastSyncAt = saved.savedAt
     }
 
@@ -1013,11 +895,7 @@ final class SummonStore {
     }
 
     private func loadComposer(_ composer: LocalComposer) {
-        let ids = Set(composer.pendingMessages.map(\.id))
-        pendingMessages = pendingMessages.filter { !ids.contains($0.id) } + composer.pendingMessages.map { entry in
-            guard entry.status == "sending" || entry.status == "queued" else { return entry }
-            var value = entry; value.status = "failed"; value.error = "上次发送的保存状态待确认。"; return value
-        }
+        deliveryQueue.restorePending(composer)
         draftTaskIDs = composer.taskIDs ?? [:]
         draftTaskTitles = composer.taskTitles ?? [:]
         drafts.merge(composer.drafts) { _, latest in latest }

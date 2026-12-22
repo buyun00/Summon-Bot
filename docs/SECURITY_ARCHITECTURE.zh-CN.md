@@ -106,7 +106,7 @@ Summon Bot 是运行在用户个人宿主机上的多 Agent 运行时，系统�
    - `ExecRunner` 所有出口（`stdout.log`、`stderr.log`、`events.jsonl`、`pushStep`、`emitProgress`、`onObserverSignal`、`onWorkEvent`/`room-work`、`finalResult`）统一携带 `live.secrets` 与 `live.placeholderMap`；且外部工作引擎（`summon-jsonl`）的 `steer` / `reply` / `next` 均禁止展开句柄为明文。
 4. **全平台唯一接线**：
    - `BotRuntime`（`BotEngine` / `ModelProvider` / `RoomDreamer`）与 `Gateway` / `ExecRunner` / `PushService` 共享同一 `RedactionKernel` 实例。
-   - `connections.mjs` (`modelError`)、`calls.mjs` (`sanitizeDetails`)、`room-dreamer.mjs` (`hasSecret`)、`memory/store.mjs` (`assertNoSecrets`)、`attention-field.mjs` (`scrubSignalText`)、`local-history-scanner.mjs` (`redactText`)、`webhooks.mjs`（入站 `payload` 脱敏、预览脱敏与 Bot 侧创建/轮换仅返回句柄）全部收口调用 `redaction.mjs`。
+   - `connections.mjs` (`modelError`)、`calls.mjs` (`sanitizeDetails`)、`room-dreamer.mjs` (`hasSecret`)、`memory/store.mjs` (`assertNoSecrets`)、`attention-values.mjs` (`scrubSignalText`)、`history-files.mjs` (`redactText`)、`webhooks.mjs`（入站 `payload` 脱敏、预览脱敏与 Bot 侧创建/轮换仅返回句柄）全部收口调用 `redaction.mjs`。
 5. **入口防误泄兜底**：
    - **`prompt(kind: "secret")` 强制敏感兜底**：服务端与前端对敏感字段名/标签强制锁定 `mode: "secret"`，防止 Bot 漏标导致用户填的密钥以明文回写群聊。
    - **`save_file`（`knowledge` / `room` / `bot`）明文阻断**：禁止将真值密钥或高置信明文私钥/Key 写入共享知识、群文件或 Bot 技能/脚本（`{{vault:...}}` 句柄正常放行）。
@@ -124,6 +124,6 @@ Summon Bot 是运行在用户个人宿主机上的多 Agent 运行时，系统�
 | 凭据服务 | `capabilities/services/secrets.mjs` | 重构：加密 `vault.enc` 单一事实源、零 `process.env` 污染、单字段 `reveal`、`http_policy` |
 | 执行引擎 | `capabilities/services/exec-runner.mjs`、`capabilities/platform/executions.mjs`、`capabilities/platform/contract.mjs` | 结构化 `env`（支持 `{{vault:...}}`）+ `api_grants` 贯通 `exec` 与工作引擎 + 流式脱敏全链路统一 |
 | 网关与运行时 | `capabilities/gateway/index.mjs`、`api.mjs`、`bot/src/runtime/bot.mjs`、`config.mjs`、`room-dreamer.mjs`、`bot/src/agent/connections.mjs` | 共享单一 `RedactionKernel`、挂载 `/api/internal/broker/:grantId/*` 与 `/api/vault/:id/reveal` |
-| 散落脱敏收口 | `calls.mjs`、`memory/store.mjs`、`attention-field.mjs`、`local-history-scanner.mjs`、`webhooks.mjs`、`room-work.mjs` | 删除 7 套复制正则，统一调用 `redaction.mjs` |
+| 散落脱敏收口 | `calls.mjs`、`memory/store.mjs`、`attention-values.mjs`、`history-files.mjs`、`webhooks.mjs`、`room-work.mjs` | 删除 7 套复制正则，统一调用 `redaction.mjs` |
 | 入口防误泄 | `capabilities/chatroom/service.mjs`、`tool-execution.mjs`、`host-settings.mjs`、`scripts/installation/system.mjs` | 秘密窗强兜底、`save_file`/聊天拦截、`delete_env_key` 仅限用户、废除 `runtime.env` 注入 |
 | 四端 UI 与文档 | `web/frontend/secret-input.js`、`ios/`、`android/`、`bundled-skills/secrets/`、`system-prompt.mjs` | 按需单字段 `reveal`、诚实加密徽章、`keep_existing` 编辑、`allowed_hosts` 配置、技能文档同步 |

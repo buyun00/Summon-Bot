@@ -1,0 +1,188 @@
+/* Private actionable advice card in chat stream */
+.speed-advice-entry {
+  justify-content: flex-start;
+}
+.speed-advice-card {
+  width: min(352px, 100%);
+  padding: 14px 15px 15px;
+  border-radius: 18px;
+  border: 1px solid var(--speed-card-border);
+  background: var(--speed-card-bg);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+html.dark .speed-advice-card {
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+.speed-advice-card.is-settled {
+  opacity: 0.8;
+}
+.speed-advice-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.speed-advice-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--speed-pill-ink);
+  font-size: calc(13.5px * var(--ui-font-scale, 1));
+  font-weight: 650;
+}
+.speed-advice-card-title svg {
+  color: var(--speed-bolt-ink);
+}
+.speed-advice-card-badge {
+  font-size: 12px;
+  color: var(--muted);
+}
+.speed-advice-card-body {
+  font-size: calc(14px * var(--ui-font-scale, 1));
+  line-height: 1.55;
+  color: var(--ink);
+  white-space: pre-wrap;
+}
+.speed-card-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 2px;
+}
+.speed-card-actions .speed-btn-secondary,
+.speed-card-actions .speed-btn-warm {
+  height: 40px;
+  border-radius: 12px;
+}
+.speed-card-settled {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+/* Sidebar monochrome bolt & collapsed counts */
+.speed-sidebar-bolt {
+  display: inline-flex;
+  align-items: center;
+  color: var(--speed-sidebar-bolt);
+  margin-left: 3px;
+  flex: none;
+  vertical-align: middle;
+}
+.speed-sidebar-bolt.is-paused {
+  opacity: 0.58;
+}
+.pinned-tile-title-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  max-width: 100%;
+}
+.pinned-tile-title-row .pinned-tile-title {
+  min-width: 0;
+}
+
+.speed-collapsed-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--speed-pill-bg);
+  border: 1px solid var(--speed-pill-border);
+  color: var(--speed-pill-ink);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.3;
+  flex: none;
+  margin-left: 4px;
+}
+.speed-collapsed-badge.is-compact {
+  padding: 0 5px;
+  margin-left: 3px;
+  font-size: 10.5px;
+}
+
+/* Work drawer task / execution badge */
+.speed-drawer-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--speed-pill-bg);
+  border: 1px solid var(--speed-pill-border);
+  color: var(--speed-pill-ink);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+  flex: none;
+}
+
+/* Mobile bottom sheet & narrow header behavior */
+@media (max-width: 768px) {
+  .chat-header-center {
+    left: 52px;
+    right: 12px;
+    width: auto;
+    max-width: none;
+    gap: 6px;
+  }
+  .chat-header-center > .chat-title-pill {
+    max-width: 100% !important;
+  }
+  .speed-header-pill {
+    height: 30px;
+    padding: 0 9px 0 8px;
+  }
+  .speed-advice-text {
+    display: none;
+  }
+  .speed-advice-dot {
+    display: inline-block;
+  }
+  .speed-sheet-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 120;
+    background: rgba(0, 0, 0, 0.42);
+    backdrop-filter: blur(2px);
+  }
+  .speed-sheet-handle {
+    display: block;
+    width: 40px;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--line);
+    margin: -4px auto 4px;
+  }
+  .speed-popover {
+    position: fixed;
+    top: auto;
+    right: 0;
+    left: 0;
+    bottom: 0;
+    z-index: 125;
+    width: 100%;
+    max-width: none;
+    max-height: 82dvh;
+    overflow-y: auto;
+    border-radius: 22px 22px 0 0;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+    padding: 14px 18px calc(18px + env(safe-area-inset-bottom, 0px));
+  }
+  .speed-off-cta,
+  .speed-btn-secondary,
+  .speed-btn-warm {
+    min-height: 44px;
+  }
+}

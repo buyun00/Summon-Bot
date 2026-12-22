@@ -61,9 +61,7 @@ indirect enum MarkdownBlock: Identifiable, Hashable, Sendable {
 }
 
 enum SummonMarkdown {
-    private static let escapablePunct: Set<Character> = Set("\\`*_{}[]()#+-.!|>~")
     private static let maxBlockDepth = 8
-    private static let trailingPunctChars: Set<Character> = Set(".,;:!?。，；：！？）】》")
 
     // MARK: - Block Parsing
 
@@ -85,16 +83,7 @@ enum SummonMarkdown {
             }
 
             if let fence = parseFenceOpen(line) {
-                var codeLines: [String] = []
-                i += 1
-                while i < lines.count && !isFenceClose(lines[i], char: fence.char, minLength: fence.length) {
-                    codeLines.append(lines[i])
-                    i += 1
-                }
-                if i < lines.count && isFenceClose(lines[i], char: fence.char, minLength: fence.length) {
-                    i += 1
-                }
-                blocks.append(.code(id: nextID, language: fence.language, code: codeLines.joined(separator: "\n")))
+                blocks.append(readFence(fence, lines: lines, index: &i, id: nextID))
                 nextID += 1
                 continue
             }
@@ -114,40 +103,13 @@ enum SummonMarkdown {
             }
 
             if parseBlockquoteLine(line) != nil {
-                var quoteLines: [String] = []
-                while i < lines.count, let inner = parseBlockquoteLine(lines[i]) {
-                    quoteLines.append(inner)
-                    i += 1
-                }
-                let innerJoined = quoteLines.joined(separator: "\n")
-                let innerBlocks = depth < maxBlockDepth
-                    ? parseBlocks(innerJoined, depth: depth + 1)
-                    : [.paragraph(id: 0, text: innerJoined)]
-                blocks.append(.blockquote(id: nextID, blocks: innerBlocks))
+                blocks.append(readQuote(lines, index: &i, depth: depth, id: nextID))
                 nextID += 1
                 continue
             }
 
             if i + 1 < lines.count, let tableHead = parseTableHeader(headerLine: line, separatorLine: lines[i + 1]) {
-                let colCount = tableHead.alignments.count
-                var rows: [[String]] = []
-                i += 2
-                while i < lines.count {
-                    let rowLine = lines[i]
-                    if isBlank(rowLine) || !rowLine.contains("|") { break }
-                    if parseFenceOpen(rowLine) != nil || parseHeading(rowLine) != nil || isThematicBreak(rowLine) || parseBlockquoteLine(rowLine) != nil {
-                        break
-                    }
-                    var cells = splitTableRow(rowLine)
-                    if cells.count < colCount {
-                        cells.append(contentsOf: Array(repeating: "", count: colCount - cells.count))
-                    } else if cells.count > colCount {
-                        let overflow = cells[(colCount - 1)...].joined(separator: " | ")
-                        cells = Array(cells.prefix(colCount - 1)) + [overflow]
-                    }
-                    rows.append(cells)
-                    i += 1
-                }
+                let rows = readTableRows(lines, index: &i, columns: tableHead.alignments.count)
                 blocks.append(.table(id: nextID, headers: tableHead.headers, alignments: tableHead.alignments, rows: rows))
                 nextID += 1
                 continue
@@ -174,461 +136,53 @@ enum SummonMarkdown {
         return blocks
     }
 
-    // MARK: - Plain Text / Preview Stripping
-
-    static func stripMarkdown(_ raw: String, singleLine: Bool = true) -> String {
-        guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "" }
-        let blocks = parseBlocks(raw)
-        let lines = blocksToPlainLines(blocks, singleLine: singleLine)
-        if singleLine {
-            return collapseWhitespace(lines.joined(separator: " "))
+    private static func readFence(_ fence: (char: Character, length: Int, language: String),
+                                  lines: [String], index i: inout Int, id: Int) -> MarkdownBlock {
+        var codeLines: [String] = []
+        i += 1
+        while i < lines.count && !isFenceClose(lines[i], char: fence.char, minLength: fence.length) {
+            codeLines.append(lines[i])
+            i += 1
         }
-        var joined = lines.joined(separator: "\n")
-        while joined.contains("\n\n\n") {
-            joined = joined.replacingOccurrences(of: "\n\n\n", with: "\n\n")
+        if i < lines.count && isFenceClose(lines[i], char: fence.char, minLength: fence.length) {
+            i += 1
         }
-        return joined.trimmingCharacters(in: .whitespacesAndNewlines)
+        return .code(id: id, language: fence.language, code: codeLines.joined(separator: "\n"))
     }
 
-    private static func blocksToPlainLines(_ blocks: [MarkdownBlock], singleLine: Bool) -> [String] {
-        var result: [String] = []
-        for block in blocks {
-            switch block {
-            case .paragraph(_, let text):
-                let parts = text
-                    .split(separator: "\n", omittingEmptySubsequences: false)
-                    .map { stripInline(String($0)).trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .filter { !$0.isEmpty }
-                if !parts.isEmpty {
-                    result.append(parts.joined(separator: singleLine ? " " : "\n"))
-                }
-            case .heading(_, _, let text):
-                let clean = stripInline(text).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !clean.isEmpty { result.append(clean) }
-            case .thematicBreak:
+    private static func readQuote(_ lines: [String], index i: inout Int, depth: Int, id: Int) -> MarkdownBlock {
+        var quoteLines: [String] = []
+        while i < lines.count, let inner = parseBlockquoteLine(lines[i]) {
+            quoteLines.append(inner)
+            i += 1
+        }
+        let innerJoined = quoteLines.joined(separator: "\n")
+        let innerBlocks = depth < maxBlockDepth
+            ? parseBlocks(innerJoined, depth: depth + 1)
+            : [.paragraph(id: 0, text: innerJoined)]
+        return .blockquote(id: id, blocks: innerBlocks)
+    }
+
+    private static func readTableRows(_ lines: [String], index i: inout Int, columns colCount: Int) -> [[String]] {
+        var rows: [[String]] = []
+        i += 2
+        while i < lines.count {
+            let rowLine = lines[i]
+            if isBlank(rowLine) || !rowLine.contains("|") { break }
+            if parseFenceOpen(rowLine) != nil || parseHeading(rowLine) != nil || isThematicBreak(rowLine) || parseBlockquoteLine(rowLine) != nil {
                 break
-            case .code(_, let language, let code):
-                let clean = code.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !clean.isEmpty {
-                    result.append(singleLine ? collapseWhitespace(clean) : clean)
-                } else if !language.isEmpty {
-                    result.append("[\(language)]")
-                }
-            case .blockquote(_, let innerBlocks):
-                let inner = blocksToPlainLines(innerBlocks, singleLine: singleLine)
-                if !inner.isEmpty {
-                    result.append(inner.joined(separator: singleLine ? " " : "\n"))
-                }
-            case .table(_, let headers, _, let rows):
-                let head = headers.map { stripInline($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: " · ")
-                if !head.isEmpty { result.append(head) }
-                for row in rows {
-                    let rowText = row.map { stripInline($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: " · ")
-                    if !rowText.isEmpty { result.append(rowText) }
-                }
-            case .list(_, let ordered, let start, let items):
-                var num = start
-                for item in items {
-                    let body: String
-                    if let nested = item.blocks {
-                        body = blocksToPlainLines(nested, singleLine: singleLine).joined(separator: singleLine ? " " : "\n")
-                    } else {
-                        body = collapseWhitespace(stripInline(item.inline ?? ""))
-                    }
-                    let prefix: String
-                    if let checked = item.taskChecked {
-                        prefix = checked ? "☑ " : "☐ "
-                    } else if ordered {
-                        prefix = "\(num). "
-                        num += 1
-                    } else {
-                        prefix = singleLine ? "" : "• "
-                    }
-                    if !body.isEmpty {
-                        result.append(prefix + body)
-                    }
-                }
             }
-        }
-        return result
-    }
-
-    static func stripInline(_ text: String) -> String {
-        let chars = Array(text)
-        let n = chars.count
-        var out = ""
-        var i = 0
-
-        while i < n {
-            let ch = chars[i]
-            if ch == "\\" && i + 1 < n && escapablePunct.contains(chars[i + 1]) {
-                out.append(chars[i + 1])
-                i += 2
-                continue
+            var cells = splitTableRow(rowLine)
+            if cells.count < colCount {
+                cells.append(contentsOf: Array(repeating: "", count: colCount - cells.count))
+            } else if cells.count > colCount {
+                let overflow = cells[(colCount - 1)...].joined(separator: " | ")
+                cells = Array(cells.prefix(colCount - 1)) + [overflow]
             }
-
-            if ch == "`" {
-                var run = 1
-                while i + run < n && chars[i + run] == "`" { run += 1 }
-                if let close = findClosingBackticks(chars, start: i + run, count: run) {
-                    var code = String(chars[(i + run)..<close])
-                    if code.count >= 2 && code.hasPrefix(" ") && code.hasSuffix(" ") && !code.trimmingCharacters(in: .whitespaces).isEmpty {
-                        code = String(code.dropFirst().dropLast())
-                    }
-                    out.append(code)
-                    i = close + run
-                    continue
-                }
-                i += run
-                continue
-            }
-
-            if ch == "!" && i + 1 < n && chars[i + 1] == "[" {
-                if let closeBracket = findMatchingBracket(chars, openIdx: i + 1),
-                   closeBracket + 1 < n && chars[closeBracket + 1] == "(",
-                   let dest = parseLinkDestination(chars, openParenIdx: closeBracket + 1) {
-                    let alt = String(chars[(i + 2)..<closeBracket]).trimmingCharacters(in: .whitespacesAndNewlines)
-                    out.append(alt.isEmpty ? "[图片]" : alt)
-                    i = dest.endIdx + 1
-                    continue
-                }
-            }
-
-            if ch == "[" {
-                if let closeBracket = findMatchingBracket(chars, openIdx: i),
-                   closeBracket + 1 < n && chars[closeBracket + 1] == "(",
-                   let dest = parseLinkDestination(chars, openParenIdx: closeBracket + 1) {
-                    let label = String(chars[(i + 1)..<closeBracket])
-                    out.append(stripInline(label.isEmpty ? dest.url : label))
-                    i = dest.endIdx + 1
-                    continue
-                }
-            }
-
-            if ch == "~" && i + 1 < n && chars[i + 1] == "~" && i + 2 < n && !isSpace(chars[i + 2]) {
-                if let close = findClosingDelimiter(chars, start: i + 2, delim: ["~", "~"], intrawordGuard: false, requireTightClose: true) {
-                    out.append(stripInline(String(chars[(i + 2)..<close])))
-                    i = close + 2
-                    continue
-                }
-            }
-
-            if ch == "*" || ch == "_" {
-                let prev: Character? = i > 0 ? chars[i - 1] : nil
-                let isUnderscore = ch == "_"
-                if !isUnderscore || !isWordChar(prev) {
-                    if i + 3 < n && chars[i + 1] == ch && chars[i + 2] == ch && !isSpace(chars[i + 3]) {
-                        if let close3 = findClosingDelimiter(chars, start: i + 3, delim: [ch, ch, ch], intrawordGuard: isUnderscore, requireTightClose: false) {
-                            out.append(stripInline(String(chars[(i + 3)..<close3])))
-                            i = close3 + 3
-                            continue
-                        }
-                    }
-                    if i + 2 < n && chars[i + 1] == ch && chars[i + 2] != ch && !isSpace(chars[i + 2]) {
-                        if let close2 = findClosingDelimiter(chars, start: i + 2, delim: [ch, ch], intrawordGuard: isUnderscore, requireTightClose: false) {
-                            out.append(stripInline(String(chars[(i + 2)..<close2])))
-                            i = close2 + 2
-                            continue
-                        }
-                    }
-                    if i + 1 < n && chars[i + 1] != ch && !isSpace(chars[i + 1]) {
-                        if let close1 = findClosingDelimiter(chars, start: i + 1, delim: [ch], intrawordGuard: isUnderscore, requireTightClose: true) {
-                            out.append(stripInline(String(chars[(i + 1)..<close1])))
-                            i = close1 + 1
-                            continue
-                        }
-                    }
-                    if !isUnderscore && i + 1 < n && chars[i + 1] == "*" {
-                        var run = 2
-                        while i + run < n && chars[i + run] == "*" { run += 1 }
-                        i += run
-                        continue
-                    }
-                }
-            }
-
-            out.append(ch)
+            rows.append(cells)
             i += 1
         }
-        return out
-    }
-
-    // MARK: - Inline AttributedString Rendering
-
-    static func attributedInline(
-        _ source: String,
-        isOwn: Bool,
-        codeBackground: Color,
-        linkColor: Color
-    ) -> AttributedString {
-        var result = AttributedString()
-        appendInline(
-            source,
-            into: &result,
-            intent: [],
-            inLink: false,
-            codeBackground: codeBackground,
-            linkColor: linkColor,
-            isOwn: isOwn
-        )
-        return result
-    }
-
-    private static func appendInline(
-        _ text: String,
-        into out: inout AttributedString,
-        intent: InlinePresentationIntent,
-        inLink: Bool,
-        codeBackground: Color,
-        linkColor: Color,
-        isOwn: Bool
-    ) {
-        let chars = Array(text)
-        let n = chars.count
-        var i = 0
-        var buffer = ""
-
-        func flushBuffer() {
-            guard !buffer.isEmpty else { return }
-            var piece = AttributedString(buffer)
-            if !intent.isEmpty {
-                piece.inlinePresentationIntent = intent
-            }
-            out.append(piece)
-            buffer.removeAll(keepingCapacity: true)
-        }
-
-        while i < n {
-            let ch = chars[i]
-
-            if ch == "\\" && i + 1 < n && escapablePunct.contains(chars[i + 1]) {
-                buffer.append(chars[i + 1])
-                i += 2
-                continue
-            }
-
-            if ch == "`" {
-                var run = 1
-                while i + run < n && chars[i + run] == "`" { run += 1 }
-                if let close = findClosingBackticks(chars, start: i + run, count: run) {
-                    flushBuffer()
-                    var code = String(chars[(i + run)..<close])
-                    if code.count >= 2 && code.hasPrefix(" ") && code.hasSuffix(" ") && !code.trimmingCharacters(in: .whitespaces).isEmpty {
-                        code = String(code.dropFirst().dropLast())
-                    }
-                    var piece = AttributedString(" \(code) ")
-                    var codeIntent = intent
-                    codeIntent.insert(.code)
-                    piece.inlinePresentationIntent = codeIntent
-                    piece.backgroundColor = codeBackground
-                    out.append(piece)
-                    i = close + run
-                    continue
-                }
-                buffer.append(String(repeating: "`", count: run))
-                i += run
-                continue
-            }
-
-            if !inLink && ch == "!" && i + 1 < n && chars[i + 1] == "[" {
-                if let closeBracket = findMatchingBracket(chars, openIdx: i + 1),
-                   closeBracket + 1 < n && chars[closeBracket + 1] == "(",
-                   let dest = parseLinkDestination(chars, openParenIdx: closeBracket + 1),
-                   let url = safeURL(dest.url) {
-                    flushBuffer()
-                    let alt = String(chars[(i + 2)..<closeBracket]).trimmingCharacters(in: .whitespacesAndNewlines)
-                    var piece = AttributedString(alt.isEmpty ? "查看图片" : alt)
-                    if !intent.isEmpty { piece.inlinePresentationIntent = intent }
-                    piece.link = url
-                    piece.foregroundColor = linkColor
-                    piece.underlineStyle = .single
-                    out.append(piece)
-                    i = dest.endIdx + 1
-                    continue
-                }
-            }
-
-            if !inLink && ch == "[" {
-                if let closeBracket = findMatchingBracket(chars, openIdx: i),
-                   closeBracket + 1 < n && chars[closeBracket + 1] == "(",
-                   let dest = parseLinkDestination(chars, openParenIdx: closeBracket + 1),
-                   let url = safeURL(dest.url) {
-                    flushBuffer()
-                    let label = String(chars[(i + 1)..<closeBracket])
-                    var linkPiece = AttributedString()
-                    appendInline(
-                        label.isEmpty ? dest.url : label,
-                        into: &linkPiece,
-                        intent: intent,
-                        inLink: true,
-                        codeBackground: codeBackground,
-                        linkColor: linkColor,
-                        isOwn: isOwn
-                    )
-                    linkPiece.link = url
-                    linkPiece.foregroundColor = linkColor
-                    linkPiece.underlineStyle = .single
-                    out.append(linkPiece)
-                    i = dest.endIdx + 1
-                    continue
-                }
-            }
-
-            if !inLink && ch == "<" {
-                if let closeAngle = chars[(i + 1)...].firstIndex(of: ">"), closeAngle - i <= 2050 {
-                    let candidate = String(chars[(i + 1)..<closeAngle])
-                    if let url = safeURL(candidate), candidate.lowercased().hasPrefix("http") {
-                        flushBuffer()
-                        var piece = AttributedString(candidate)
-                        if !intent.isEmpty { piece.inlinePresentationIntent = intent }
-                        piece.link = url
-                        piece.foregroundColor = linkColor
-                        piece.underlineStyle = .single
-                        out.append(piece)
-                        i = closeAngle + 1
-                        continue
-                    }
-                }
-            }
-
-            if !inLink && (ch == "h" || ch == "H") {
-                if let bare = matchBareURL(chars, start: i), let url = safeURL(bare.url) {
-                    flushBuffer()
-                    var piece = AttributedString(bare.url)
-                    if !intent.isEmpty { piece.inlinePresentationIntent = intent }
-                    piece.link = url
-                    piece.foregroundColor = linkColor
-                    piece.underlineStyle = .single
-                    out.append(piece)
-                    if !bare.trailing.isEmpty {
-                        buffer.append(bare.trailing)
-                    }
-                    i += bare.totalConsumed
-                    continue
-                }
-            }
-
-            if ch == "~" && i + 1 < n && chars[i + 1] == "~" && i + 2 < n && !isSpace(chars[i + 2]) {
-                if let close = findClosingDelimiter(chars, start: i + 2, delim: ["~", "~"], intrawordGuard: false, requireTightClose: true) {
-                    flushBuffer()
-                    var nextIntent = intent
-                    nextIntent.insert(.strikethrough)
-                    appendInline(
-                        String(chars[(i + 2)..<close]),
-                        into: &out,
-                        intent: nextIntent,
-                        inLink: inLink,
-                        codeBackground: codeBackground,
-                        linkColor: linkColor,
-                        isOwn: isOwn
-                    )
-                    i = close + 2
-                    continue
-                }
-            }
-
-            if ch == "*" || ch == "_" {
-                let prev: Character? = i > 0 ? chars[i - 1] : nil
-                let isUnderscore = ch == "_"
-                if !isUnderscore || !isWordChar(prev) {
-                    if i + 3 < n && chars[i + 1] == ch && chars[i + 2] == ch && !isSpace(chars[i + 3]) {
-                        if let close3 = findClosingDelimiter(chars, start: i + 3, delim: [ch, ch, ch], intrawordGuard: isUnderscore, requireTightClose: false) {
-                            flushBuffer()
-                            var nextIntent = intent
-                            nextIntent.insert(.stronglyEmphasized)
-                            nextIntent.insert(.emphasized)
-                            appendInline(
-                                String(chars[(i + 3)..<close3]),
-                                into: &out,
-                                intent: nextIntent,
-                                inLink: inLink,
-                                codeBackground: codeBackground,
-                                linkColor: linkColor,
-                                isOwn: isOwn
-                            )
-                            i = close3 + 3
-                            continue
-                        }
-                        let close2 = findClosingDelimiter(chars, start: i + 2, delim: [ch, ch], intrawordGuard: isUnderscore, requireTightClose: false)
-                        let close1 = findClosingDelimiter(chars, start: i + 1, delim: [ch], intrawordGuard: isUnderscore, requireTightClose: true)
-                        if let c2 = close2, close1 == nil || c2 > close1! {
-                            flushBuffer()
-                            var nextIntent = intent
-                            nextIntent.insert(.stronglyEmphasized)
-                            appendInline(
-                                String(chars[(i + 2)..<c2]),
-                                into: &out,
-                                intent: nextIntent,
-                                inLink: inLink,
-                                codeBackground: codeBackground,
-                                linkColor: linkColor,
-                                isOwn: isOwn
-                            )
-                            i = c2 + 2
-                            continue
-                        }
-                        if let c1 = close1 {
-                            flushBuffer()
-                            var nextIntent = intent
-                            nextIntent.insert(.emphasized)
-                            appendInline(
-                                String(chars[(i + 1)..<c1]),
-                                into: &out,
-                                intent: nextIntent,
-                                inLink: inLink,
-                                codeBackground: codeBackground,
-                                linkColor: linkColor,
-                                isOwn: isOwn
-                            )
-                            i = c1 + 1
-                            continue
-                        }
-                    }
-
-                    if i + 2 < n && chars[i + 1] == ch && chars[i + 2] != ch && !isSpace(chars[i + 2]) {
-                        if let close2 = findClosingDelimiter(chars, start: i + 2, delim: [ch, ch], intrawordGuard: isUnderscore, requireTightClose: false) {
-                            flushBuffer()
-                            var nextIntent = intent
-                            nextIntent.insert(.stronglyEmphasized)
-                            appendInline(
-                                String(chars[(i + 2)..<close2]),
-                                into: &out,
-                                intent: nextIntent,
-                                inLink: inLink,
-                                codeBackground: codeBackground,
-                                linkColor: linkColor,
-                                isOwn: isOwn
-                            )
-                            i = close2 + 2
-                            continue
-                        }
-                    }
-
-                    if i + 1 < n && chars[i + 1] != ch && !isSpace(chars[i + 1]) {
-                        if let close1 = findClosingDelimiter(chars, start: i + 1, delim: [ch], intrawordGuard: isUnderscore, requireTightClose: true) {
-                            flushBuffer()
-                            var nextIntent = intent
-                            nextIntent.insert(.emphasized)
-                            appendInline(
-                                String(chars[(i + 1)..<close1]),
-                                into: &out,
-                                intent: nextIntent,
-                                inLink: inLink,
-                                codeBackground: codeBackground,
-                                linkColor: linkColor,
-                                isOwn: isOwn
-                            )
-                            i = close1 + 1
-                            continue
-                        }
-                    }
-                }
-            }
-
-            buffer.append(ch)
-            i += 1
-        }
-        flushBuffer()
+        return rows
     }
 
     // MARK: - Block Helpers
@@ -842,48 +396,7 @@ enum SummonMarkdown {
                   itemMatch.indent >= baseIndent && itemMatch.indent <= baseIndent + 1 else {
                 break
             }
-            let contentIndent = itemMatch.contentIndent
-            var itemLines = [itemMatch.text]
-            i += 1
-
-            while i < lines.count {
-                let line = lines[i]
-                if isBlank(line) {
-                    var next = i + 1
-                    while next < lines.count && isBlank(lines[next]) { next += 1 }
-                    if next >= lines.count {
-                        i = next
-                        break
-                    }
-                    let nextLine = lines[next]
-                    let nextIndent = countLeadingSpaces(nextLine)
-                    if let sibling = matchListItem(nextLine),
-                       sibling.ordered == ordered,
-                       sibling.indent >= baseIndent && sibling.indent <= baseIndent + 1 {
-                        i = next
-                        break
-                    }
-                    if nextIndent >= baseIndent + 2 {
-                        itemLines.append("")
-                        i += 1
-                        continue
-                    }
-                    i = next
-                    break
-                }
-
-                let indent = countLeadingSpaces(line)
-                if indent >= baseIndent + 2 {
-                    let strip = min(indent, contentIndent)
-                    itemLines.append(String(line.dropFirst(strip)))
-                    i += 1
-                    continue
-                }
-
-                if isBlockStart(lines: lines, idx: i) { break }
-                itemLines.append(String(line.drop(while: { $0 == " " || $0 == "\t" })))
-                i += 1
-            }
+            var itemLines = readListItem(lines, index: &i, match: itemMatch, ordered: ordered, baseIndent: baseIndent)
 
             var taskChecked: Bool? = nil
             if !ordered, let firstLine = itemLines.first {
@@ -923,200 +436,50 @@ enum SummonMarkdown {
         return (.list(id: blockID, ordered: ordered, start: start, items: items), i)
     }
 
-    // MARK: - Inline Scanner Helpers
+    private static func readListItem(_ lines: [String], index i: inout Int, match itemMatch: ListItemMatch,
+                                     ordered: Bool, baseIndent: Int) -> [String] {
+        let contentIndent = itemMatch.contentIndent
+        var itemLines = [itemMatch.text]
+        i += 1
 
-    private static func isSpace(_ ch: Character) -> Bool {
-        ch.isWhitespace || ch.isNewline
-    }
-
-    private static func isWordChar(_ ch: Character?) -> Bool {
-        guard let ch else { return false }
-        return (ch.isASCII && (ch.isLetter || ch.isNumber)) || ch == "_"
-    }
-
-    private static func findClosingBackticks(_ chars: [Character], start: Int, count: Int) -> Int? {
-        var i = start
-        while i < chars.count {
-            if chars[i] == "`" {
-                var end = i
-                while end < chars.count && chars[end] == "`" { end += 1 }
-                if end - i == count { return i }
-                i = end
-            } else {
-                i += 1
-            }
-        }
-        return nil
-    }
-
-    private static func findMatchingBracket(_ chars: [Character], openIdx: Int) -> Int? {
-        var depth = 0
-        var i = openIdx
-        while i < chars.count {
-            let ch = chars[i]
-            if ch == "\\" && i + 1 < chars.count {
-                i += 2
-                continue
-            }
-            if ch == "`" {
-                var run = 1
-                while i + run < chars.count && chars[i + run] == "`" { run += 1 }
-                if let close = findClosingBackticks(chars, start: i + run, count: run) {
-                    i = close + run
-                    continue
-                }
-                i += run
-                continue
-            }
-            if ch == "[" { depth += 1 }
-            else if ch == "]" {
-                depth -= 1
-                if depth == 0 { return i }
-            }
-            i += 1
-        }
-        return nil
-    }
-
-    private static func parseLinkDestination(_ chars: [Character], openParenIdx: Int) -> (url: String, endIdx: Int)? {
-        let n = chars.count
-        var i = openParenIdx + 1
-        while i < n && (chars[i] == " " || chars[i] == "\t") { i += 1 }
-        guard i < n else { return nil }
-
-        if chars[i] == "<" {
-            guard let endAngle = chars[(i + 1)...].firstIndex(of: ">") else { return nil }
-            let url = String(chars[(i + 1)..<endAngle]).trimmingCharacters(in: .whitespaces)
-            var close = endAngle + 1
-            while close < n && chars[close] != ")" {
-                if chars[close] == "\n" { return nil }
-                close += 1
-            }
-            guard close < n && chars[close] == ")" else { return nil }
-            return (url, close)
-        }
-
-        var depth = 0
-        let urlStart = i
-        var urlEnd: Int? = nil
-        while i < n {
-            let ch = chars[i]
-            if ch == "\\" && i + 1 < n {
-                i += 2
-                continue
-            }
-            if ch == "\n" { return nil }
-            if ch == "(" { depth += 1 }
-            else if ch == ")" {
-                if depth == 0 {
-                    urlEnd = i
+        while i < lines.count {
+            let line = lines[i]
+            if isBlank(line) {
+                var next = i + 1
+                while next < lines.count && isBlank(lines[next]) { next += 1 }
+                if next >= lines.count {
+                    i = next
                     break
                 }
-                depth -= 1
-            } else if (ch == " " || ch == "\t") && depth == 0 {
-                urlEnd = i
-                while i < n && chars[i] != ")" {
-                    if chars[i] == "\\" && i + 1 < n { i += 2; continue }
-                    if chars[i] == "\n" { return nil }
-                    i += 1
+                let nextLine = lines[next]
+                let nextIndent = countLeadingSpaces(nextLine)
+                if let sibling = matchListItem(nextLine),
+                   sibling.ordered == ordered,
+                   sibling.indent >= baseIndent && sibling.indent <= baseIndent + 1 {
+                    i = next
+                    break
                 }
-                guard i < n && chars[i] == ")" else { return nil }
-                return (String(chars[urlStart..<urlEnd!]).trimmingCharacters(in: .whitespaces), i)
-            }
-            i += 1
-        }
-        guard let end = urlEnd, i < n && chars[i] == ")" else { return nil }
-        return (String(chars[urlStart..<end]).trimmingCharacters(in: .whitespaces), i)
-    }
-
-    private static func findClosingDelimiter(
-        _ chars: [Character],
-        start: Int,
-        delim: [Character],
-        intrawordGuard: Bool,
-        requireTightClose: Bool
-    ) -> Int? {
-        let len = delim.count
-        let firstChar = delim[0]
-        var i = start
-        while i <= chars.count - len {
-            let ch = chars[i]
-            if ch == "\\" && i + 1 < chars.count {
-                i += 2
-                continue
-            }
-            if ch == "`" {
-                var run = 1
-                while i + run < chars.count && chars[i + run] == "`" { run += 1 }
-                if let close = findClosingBackticks(chars, start: i + run, count: run) {
-                    i = close + run
+                if nextIndent >= baseIndent + 2 {
+                    itemLines.append("")
+                    i += 1
                     continue
                 }
-                i += run
+                i = next
+                break
+            }
+
+            let indent = countLeadingSpaces(line)
+            if indent >= baseIndent + 2 {
+                let strip = min(indent, contentIndent)
+                itemLines.append(String(line.dropFirst(strip)))
+                i += 1
                 continue
             }
-            var matched = true
-            for offset in 0..<len where chars[i + offset] != delim[offset] {
-                matched = false
-                break
-            }
-            if matched {
-                let prev: Character? = i > 0 ? chars[i - 1] : nil
-                let next: Character? = i + len < chars.count ? chars[i + len] : nil
-                let insideLonger = (len == 1 && (prev == firstChar || next == firstChar))
-                if !insideLonger {
-                    let hasContent = chars[start..<i].contains { !isSpace($0) }
-                    let tightOk = !requireTightClose || (prev.map { !isSpace($0) } ?? false)
-                    let wordOk = !intrawordGuard || !isWordChar(next)
-                    if hasContent && tightOk && wordOk { return i }
-                }
-            }
+
+            if isBlockStart(lines: lines, idx: i) { break }
+            itemLines.append(String(line.drop(while: { $0 == " " || $0 == "\t" })))
             i += 1
         }
-        return nil
-    }
-
-    private static func safeURL(_ raw: String) -> URL? {
-        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return nil }
-        let lower = value.lowercased()
-        guard lower.hasPrefix("https://") || lower.hasPrefix("http://") else { return nil }
-        return URL(string: value)
-    }
-
-    private static func matchBareURL(_ chars: [Character], start: Int) -> (url: String, trailing: String, totalConsumed: Int)? {
-        let n = chars.count
-        guard start + 8 <= n else { return nil }
-        let prefix = String(chars[start..<min(start + 8, n)]).lowercased()
-        guard prefix.hasPrefix("https://") || prefix.hasPrefix("http://") else { return nil }
-        var end = start
-        while end < n {
-            let c = chars[end]
-            if c.isWhitespace || c.isNewline || c == "<" || c == ">" || c == "\"" || c == "'" { break }
-            end += 1
-        }
-        var urlChars = Array(chars[start..<end])
-        var trailing = ""
-        while let last = urlChars.last, trailingPunctChars.contains(last) {
-            trailing.insert(last, at: trailing.startIndex)
-            urlChars.removeLast()
-        }
-        while urlChars.last == ")" {
-            let opens = urlChars.filter { $0 == "(" }.count
-            let closes = urlChars.filter { $0 == ")" }.count
-            if closes > opens {
-                trailing.insert(")", at: trailing.startIndex)
-                urlChars.removeLast()
-            } else {
-                break
-            }
-        }
-        let url = String(urlChars)
-        guard url.count > 8 else { return nil }
-        return (url, trailing, end - start)
-    }
-
-    private static func collapseWhitespace(_ value: String) -> String {
-        value.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " ")
+        return itemLines
     }
 }

@@ -1,93 +1,6 @@
 import SwiftUI
 
 extension ChatView {
-    private struct HubLiveQuestion: Identifiable {
-        let id: String
-        let room: SummonRoom
-        let pending: SummonPendingPrompt
-    }
-
-    private func isLegacySupersededHubCard(_ msg: SummonMessage) -> Bool {
-        guard let card = msg.card else { return false }
-        if card["superseded"].bool == true { return true }
-        let kind = card["kind"].string ?? ""
-        if kind == "idea" { return true }
-        return false
-    }
-
-    private var hubLiveQuestions: [HubLiveQuestion] {
-        guard isHub else { return [] }
-        var out: [HubLiveQuestion] = []
-        for r in (store.rooms + store.shelvedRooms) where !r.isArchived && !r.isHub {
-            let list = r.pending_prompts ?? (r.pending_prompt.map { [$0] } ?? [])
-            for p in list {
-                out.append(HubLiveQuestion(id: "q:\(r.id):\(p.message_id)", room: r, pending: p))
-            }
-        }
-        return out
-    }
-
-    private var hubLiveIdeas: [SummonJSONValue] {
-        guard isHub else { return [] }
-        return store.openIdeas
-    }
-
-    private var showHubLiveQuestions: Bool {
-        isHub && (hubFilter == "all" || hubFilter == "question") && !hubLiveQuestions.isEmpty
-    }
-
-    private var showHubLiveIdeas: Bool {
-        isHub && (hubFilter == "all" || hubFilter == "idea") && !hubLiveIdeas.isEmpty
-    }
-
-    var messages: [SummonMessage] { store.messagesForRoom(roomID) }
-    var visibleMessages: [SummonMessage] {
-        let foldedBySignpost: Set<String> = isHub
-            ? Set(messages.flatMap { msg in
-                msg.card?["kind"].string == "focus_handoff"
-                    ? (msg.card?["folded_message_ids"].array?.compactMap(\.string) ?? [])
-                    : []
-            })
-            : []
-        return messages.filter { msg in
-            if msg.isInternalOnly { return false }
-            if !(msg.foldedIntoRoomId ?? "").isEmpty || foldedBySignpost.contains(msg.id) { return false }
-            if isHub && isLegacySupersededHubCard(msg) { return false }
-            if isHub && hubFilter != "all" {
-                if hubFilter == "question" || hubFilter == "idea" { return false }
-                return msg.card?["kind"].string == hubFilter
-            }
-            return true
-        }
-    }
-
-    private var handoffsByTask: [String: [SummonTaskHandoff]] {
-        var map: [String: [SummonTaskHandoff]] = [:]
-        for task in roomTasks {
-            if let list = task.handoffs, !list.isEmpty {
-                map[task.id] = list
-            }
-        }
-        for item in messages where item.isInternalOnly {
-            guard let tid = item.taskId, !tid.isEmpty, let det = item.trimmedDetails else { continue }
-            var list = map[tid] ?? []
-            if !list.contains(where: { $0.id == item.id }) {
-                list.append(SummonTaskHandoff(id: item.id, sender_id: item.senderId, sender_name: nil, details: det, mentions: item.mentions, created_at: item.createdAt))
-                map[tid] = list
-            }
-        }
-        return map
-    }
-    private var lastBotMsgIdByTask: [String: String] {
-        var map: [String: String] = [:]
-        for item in visibleMessages where !item.isOwn {
-            if let tid = item.taskId, !tid.isEmpty {
-                map[tid] = item.id
-            }
-        }
-        return map
-    }
-
     private func timelineRow(_ message: SummonMessage, previous: SummonMessage?, isFirst: Bool,
                              handoffMap: [String: [SummonTaskHandoff]], lastBotByTask: [String: String],
                              isLatestAvatarForSender: Bool = false) -> some View {
@@ -150,9 +63,9 @@ extension ChatView {
     }
 
     private var timelineRows: some View {
-        let displayed = visibleMessages
-        let handoffMap = handoffsByTask
-        let lastBotByTask = lastBotMsgIdByTask
+        let displayed = chatData.visibleMessages
+        let handoffMap = chatData.handoffsByTask
+        let lastBotByTask = chatData.lastBotMsgIdByTask
         var lastAvatarBySender: [String: String] = [:]
         for (idx, msg) in displayed.enumerated() where !msg.isOwn && msg.card == nil {
             let prev: SummonMessage? = idx > 0 ? displayed[idx - 1] : nil
@@ -243,7 +156,7 @@ extension ChatView {
             nearBottom = true
             proxy.scrollTo("conversation-bottom", anchor: .bottom)
         }
-        .onChange(of: visibleMessages.last?.stableListID) { _, _ in
+        .onChange(of: chatData.visibleMessages.last?.stableListID) { _, _ in
             guard nearBottom && !userScrolling else { return }
             proxy.scrollTo("conversation-bottom", anchor: .bottom)
         }
@@ -251,7 +164,7 @@ extension ChatView {
             topFade
         }
         .overlay(alignment: .bottom) {
-            if !nearBottom && !visibleMessages.isEmpty {
+            if !nearBottom && !chatData.visibleMessages.isEmpty {
                 Button { nearBottom = true; withAnimation { proxy.scrollTo("conversation-bottom", anchor: .bottom) } } label: {
                     Image(systemName: "chevron.down")
                         .font(.system(size: 14, weight: .semibold))
@@ -268,7 +181,7 @@ extension ChatView {
 
     @ViewBuilder
     private func timelineContent(_ proxy: ScrollViewProxy) -> some View {
-        if visibleMessages.isEmpty && !showHubLiveQuestions && !showHubLiveIdeas && !store.isLoading {
+        if chatData.visibleMessages.isEmpty && !chatData.showHubLiveQuestions && !chatData.showHubLiveIdeas && !store.isLoading {
             if isHub && hubFilter != "all" {
                 VStack(spacing: 12) {
                     Text("当前没有该类型记录").summonFont(.subheadline).foregroundStyle(.secondary)
@@ -287,11 +200,11 @@ extension ChatView {
         }
         if store.canLoadOlder(roomID) {
             Button("加载更早消息") {
-                let first = visibleMessages.first?.stableListID, gesture = scrollGesture
+                let first = chatData.visibleMessages.first?.stableListID, gesture = scrollGesture
                 nearBottom = false
                 Task { @MainActor in
                     await store.loadRoom(roomID, older: true)
-                    if let first, first != visibleMessages.first?.stableListID, gesture == scrollGesture, !nearBottom {
+                    if let first, first != chatData.visibleMessages.first?.stableListID, gesture == scrollGesture, !nearBottom {
                         proxy.scrollTo(first, anchor: .top)
                     }
                 }
@@ -300,8 +213,8 @@ extension ChatView {
                 .padding(.bottom, 12)
         }
         timelineRows
-        if showHubLiveQuestions {
-            ForEach(hubLiveQuestions) { item in
+        if chatData.showHubLiveQuestions {
+            ForEach(chatData.hubLiveQuestions) { item in
                 HubQuestionBubbleRow(
                     sourceRoom: item.room,
                     pending: item.pending,
@@ -311,8 +224,8 @@ extension ChatView {
                 .padding(.top, 14)
             }
         }
-        if showHubLiveIdeas {
-            ForEach(Array(hubLiveIdeas.enumerated()), id: \.offset) { _, idea in
+        if chatData.showHubLiveIdeas {
+            ForEach(Array(chatData.hubLiveIdeas.enumerated()), id: \.offset) { _, idea in
                 HubIdeaBubbleRow(
                     idea: idea,
                     onJumpRoom: onJumpRoom,

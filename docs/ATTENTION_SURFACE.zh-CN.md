@@ -68,7 +68,7 @@ flowchart TD
 
 ### 3.1 能量衰减与真实证据充能
 
-- **同一衰减函数**：直接沿用 [`effectiveEnergy(tension, nowMs)`](../capabilities/platform/attention-field.mjs#L131-L141) 按 `last_evidence_at` 与 `decay_half_life_hours` 做指数衰减：
+- **同一衰减函数**：直接沿用 [`effectiveEnergy(tension, nowMs)`](../capabilities/platform/attention-values.mjs#L133-L143) 按 `last_evidence_at` 与 `decay_half_life_hours` 做指数衰减：
 
 $$
 E(t) = E_0 \cdot 2^{-(t - t_{\text{evidence}})/H}
@@ -77,7 +77,7 @@ $$
 - **按形态区分半衰期（惯性）**：
   - `focus` 轻量任务：短半衰期（默认 $H = 24\text{ h}$），退场阈值 $E_{\min} = 0.25$（约连续 48 小时无任何新证据即自然冷却收纳；若活跃 Focus 超出 5 项，优先淘汰无保活锁且 $E(t)$ 最低者）。
   - 非置顶 `project` 正式群：长半衰期（默认 $H = 168\text{ h}$，即 7 天），退场阈值 $E_{\min} = 0.25$（约连续 14 天无新证据且无未完承诺时，静默热收纳进群助手）。
-- **防假保活（严格独立原始证据）**：沿用 [`EVIDENCE_KINDS`](../capabilities/platform/attention-field.mjs#L39-L46) 与 [`mergeEvidenceRefs`](../capabilities/platform/attention-field.mjs#L282-L289)——仅当出现新的 `user_message`、`user_action`、`external_event`、`tool_result` 或 `engine_receipt` 时才刷新 `last_evidence_at` 并充能；Bot 内部转述、心跳轮询或后台整理绝不制造假活跃。
+- **防假保活（严格独立原始证据）**：沿用 [`EVIDENCE_KINDS`](../capabilities/platform/attention-values.mjs#L37-L44) 与 [`mergeEvidenceRefs`](../capabilities/platform/attention-values.mjs#L94-L108)——仅当出现新的 `user_message`、`user_action`、`external_event`、`tool_result` 或 `engine_receipt` 时才刷新 `last_evidence_at` 并充能；Bot 内部转述、心跳轮询或后台整理绝不制造假活跃。
 - **未来时间窗口回浮（向前引力 `resurface_at`）**：当话题绑定明确未来节点（如周一讨论周末出游、下周航班/会议、月底截止日）时，AI 可通过 `detach_to_focus(resurface_at, resurface_reason)` 或 `manage_field(action:"set_room_horizon")` 在房间生命周期张力上锚定回浮时间。工作日照常冷却沉底不占侧栏；临近窗口时由后台 0-token 扫描触发 `horizon_resurface` 唤醒本房间 Summon 主控——先校验时效（已取消/过期则保持静默、房间绝不乱弹），仍有效时按需联网核实实时变量（天气、花况、开放状态、待办要点）并自然发一句简短提示，由这条新消息把房间有机顶回水面（附带未读锁与真实预览）。若用户曾手动「收下并收纳」或清空 `resurface_at`，该锚点失效绝不诈尸。
 
 ### 3.2 四条确定性保活硬锁（0-token，绝不误清退）
@@ -253,7 +253,7 @@ $$
 | **Phase 1：后端张力水面底座** | 房间新增 `room_lifecycle` / `shelved_at` / `shelf_policy` 与一次性迁移；解耦热收纳与硬封存；实现 `reconcileAttentionSurface` 0-token 衰减清退与四条保活硬锁；`buildState` 透出 `shelvedRooms` 与 `attention`。 | [room-lifecycle.mjs](../capabilities/chatroom/room-lifecycle.mjs) · [service.mjs](../capabilities/chatroom/service.mjs) · [attention-field.mjs](../capabilities/platform/attention-field.mjs) · [attention-scheduler.mjs](../capabilities/platform/attention-scheduler.mjs) · [activation-nerves.mjs](../capabilities/platform/activation-nerves.mjs) · [activity-routes.mjs](../capabilities/gateway/activity-routes.mjs) · [room-routes.mjs](../capabilities/gateway/room-routes.mjs) |
 | **Phase 2：主群平滑抽离 + Web/桌面方案 1 落地** | 实现 `detach_to_focus` 工具与主群 `focus_handoff` 极轻路标；实现方案 1 侧栏（Summon 主群卡下轻缩进下拉 ≤5 + 右键/`⋯` 菜单 + 群助手热收纳直聊重浮，群聊列表与聊天界面零新增冗余控件）；接入温和跟焦与详情侧栏升格/收下入口，在桌面客户端实测打磨定稿。 | [contract-rooms.mjs](../capabilities/platform/contract-rooms.mjs) · [roles.mjs](../capabilities/bot-management/roles.mjs) · [system-prompt.mjs](../bot/src/agent/system-prompt.mjs) · [sidebar.js](../web/frontend/app/sidebar.js) · [hub.css](../web/frontend/cybercab/hub.css) · [hub-feed.js](../web/frontend/app/hub-feed.js) · [room-details.js](../web/frontend/app/room-details.js) |
 | **Phase 3：升格建议与后台静默群策略** | 接通 Focus 跨天复燃 / 挂工作区 `promote_suggested` 信号与纯后台 Webhook 群的 `quiet_background` 配置项。 | [room-details.js](../web/frontend/app/room-details.js) · [room-routes.mjs](../capabilities/gateway/room-routes.mjs) · [attention-scheduler.mjs](../capabilities/platform/attention-scheduler.mjs) |
-| **Phase 4：iOS / Android 原生端同步** | 同步模型字段、`shelvedRooms` 热收纳直聊重浮、方案 1 主群轻缩进下拉、详情页升格/收下与 `focus_detached` 温和跟焦（聊天主画布同样零新增控件）。 | iOS：[SummonModels.swift](../ios/Summon/Models/SummonModels.swift) · [ConversationListView.swift](../ios/Summon/Views/ConversationListView.swift) · [ConversationEntriesView.swift](../ios/Summon/Views/ConversationEntriesView.swift) · [DetailsViews.swift](../ios/Summon/Views/DetailsViews.swift)<br>Android：[RoomModels.kt](../android/app/src/main/java/org/lin0/relay/RoomModels.kt) · [HomeConversations.kt](../android/app/src/main/java/org/lin0/relay/HomeConversations.kt) · [HomeRows.kt](../android/app/src/main/java/org/lin0/relay/HomeRows.kt) · [DetailsScreens.kt](../android/app/src/main/java/org/lin0/relay/DetailsScreens.kt) |
+| **Phase 4：iOS / Android 原生端同步** | 同步模型字段、`shelvedRooms` 热收纳直聊重浮、方案 1 主群轻缩进下拉、详情页升格/收下与 `focus_detached` 温和跟焦（聊天主画布同样零新增控件）。 | iOS：[SummonModels.swift](../ios/Summon/Models/SummonModels.swift) · [ConversationListView.swift](../ios/Summon/Views/ConversationListView.swift) · [ConversationEntriesView.swift](../ios/Summon/Views/ConversationEntriesView.swift) · [ConversationDirectory.swift](../ios/Summon/Views/ConversationDirectory.swift) · [DetailsViews.swift](../ios/Summon/Views/DetailsViews.swift)<br>Android：[RoomModels.kt](../android/app/src/main/java/org/lin0/relay/RoomModels.kt) · [HomeConversations.kt](../android/app/src/main/java/org/lin0/relay/HomeConversations.kt) · [HomeRows.kt](../android/app/src/main/java/org/lin0/relay/HomeRows.kt) · [DetailsScreens.kt](../android/app/src/main/java/org/lin0/relay/DetailsScreens.kt) · [DetailsLifecycle.kt](../android/app/src/main/java/org/lin0/relay/DetailsLifecycle.kt) |
 
 ---
 
