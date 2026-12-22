@@ -15,7 +15,9 @@ English | [简体中文](README.zh-CN.md)
 
 </div>
 
-Ask a developer in the room to turn a battle report into a web page. Keep discussing the next chapter with a designer, then add “Split it by season and send the first one as soon as it’s ready.” Summon coordinates the team, passes the change to the active session and brings results back to chat.
+- **[Four clients, one local agent runtime](docs/CLIENT_ARCHITECTURE.md).** Start a task on the web or Tauri desktop app and steer it from native iOS (SwiftUI) or Android (Compose). Your computer keeps the session running.
+- **[92.19% input token cache hit rate](docs/REAL_WORLD_CASES.md#measured-host-telemetry--prompt-cache-sample).** Measured on one host across 4,118 successful calls with complete cache data from model providers.
+- **[HTTP Secret Broker](docs/SECURITY_ARCHITECTURE.md#outbound-http-broker).** Compatible tools get a session token. The local broker adds the real API key when it forwards the request.
 
 ## Getting started
 
@@ -27,6 +29,8 @@ Ask a developer in the room to turn a battle report into a web page. Keep discus
 The selected computer hosts room records, workspaces and execution. Cloud models receive context needed for requests. See [operations](docs/OPERATIONS.md) for data directories, relay settings and credentials.
 
 ## How a job moves through a room
+
+Ask a developer in the room to turn a battle report into a web page. Keep discussing the next chapter with a designer, then add “Split it by season and send the first one as soon as it’s ready.” Summon coordinates the team, passes the change to the active session and brings results back to chat.
 
 **Establish ownership.** Summon can invite an existing specialist or create a lasting role. Members decide independently when to help and can challenge a decision directly.
 
