@@ -6,7 +6,15 @@ const slug = /^[a-z][a-z0-9-]*$/;
 export const procedureUrl = slug => new URL('./procedures/' + slug + '.mjs', import.meta.url);
 const read = name => parse(readFileSync(new URL(name + '.yaml', directory), 'utf8'));
 export const names = readdirSync(directory).filter(name => name.endsWith('.yaml') && name !== 'suites.yaml').map(name => name.slice(0, -5));
-export const suites = read('suites');
+export const suites = {
+  ...read('suites'),
+  get all() {
+    return names.filter(id => {
+      const { modes } = scenario(id);
+      return !modes || modes.includes('scripted');
+    });
+  },
+};
 const mapping = new URL('./coverage.json', import.meta.url);
 export const readCoverage = () => existsSync(mapping) ? JSON.parse(readFileSync(mapping, 'utf8').replace(/^\uFEFF/, '')) : {};
 
