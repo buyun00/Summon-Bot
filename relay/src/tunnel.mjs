@@ -107,6 +107,8 @@ class NodeTunnel {
       if (!entry || entry.done) return;
       const chunk = buf.subarray(5);
       entry.resBytes += chunk.length;
+      // For downloads only, count idle time since the last non-empty payload.
+      if (entry.isAttachmentDownload && chunk.length) entry.timer.refresh();
       if (!entry.res.destroyed && !entry.res.writableEnded) {
         entry.res.write(chunk);
       }
@@ -197,7 +199,7 @@ class NodeTunnel {
     }
   }
 
-  proxyHttp(req, res, apiPath, { maxBodyBytes, isLarge, releaseLargeSlot, timeoutMs = 120_000 }) {
+  proxyHttp(req, res, apiPath, { maxBodyBytes, isLarge, isAttachmentDownload, releaseLargeSlot, timeoutMs = 120_000 }) {
     if (this.closed || this.ws.readyState !== WebSocket.OPEN) {
       releaseLargeSlot?.();
       res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -222,6 +224,7 @@ class NodeTunnel {
       res,
       done: false,
       resBytes: 0,
+      isAttachmentDownload,
       releaseLargeSlot,
       timer: setTimeout(() => {
         this.enqueueHigh(JSON.stringify({ type: 'http.req.abort', streamId }));
@@ -629,7 +632,7 @@ export class TunnelManager {
       };
     }
 
-    tunnel.proxyHttp(req, res, apiPath, { maxBodyBytes, isLarge, releaseLargeSlot });
+    tunnel.proxyHttp(req, res, apiPath, { maxBodyBytes, isLarge, isAttachmentDownload, releaseLargeSlot });
   }
 
   closeAll() {

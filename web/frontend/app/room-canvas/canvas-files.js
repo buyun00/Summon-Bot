@@ -69,7 +69,33 @@ function inferMimeType(headerMime, nameOrPath = '', explicitMime = '') {
   return EXT_MIME_MAP[ext] || cleanHeader || 'application/octet-stream';
 }
 
-export async function fetchWorkspaceRaw(workspaceId, relPath, nodeId = activeNodeId(), { preview = false, signal = null } = {}) {
+async function readWorkspaceBytes(response, onProgress) {
+  if (!onProgress || !response.body) return response.arrayBuffer();
+  const reader = response.body.getReader();
+  const chunks = [];
+  let received = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value.byteLength) continue;
+      chunks.push(value);
+      received += value.byteLength;
+      onProgress(received);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(received);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes.buffer;
+}
+
+export async function fetchWorkspaceRaw(workspaceId, relPath, nodeId = activeNodeId(), { preview = false, signal = null, onProgress = null } = {}) {
   const apiRel = `/api/workspaces/${encodeURIComponent(workspaceId)}/file?path=${encodeURIComponent(relPath)}${preview ? '&preview=1' : ''}`;
   const url = window.SummonHub?.apiPath?.(apiRel, nodeId) || apiRel;
   const res = await fetch(url, {
@@ -83,7 +109,7 @@ export async function fetchWorkspaceRaw(workspaceId, relPath, nodeId = activeNod
   const mimeType = inferMimeType(res.headers.get('content-type'), relPath);
   const revRaw = res.headers.get('x-summon-revision');
   const revision = revRaw && Number.isFinite(Number(revRaw)) ? Number(revRaw) : null;
-  const bytes = await res.arrayBuffer();
+  const bytes = await readWorkspaceBytes(res, onProgress);
   return { bytes, mimeType, size: bytes.byteLength, revision };
 }
 

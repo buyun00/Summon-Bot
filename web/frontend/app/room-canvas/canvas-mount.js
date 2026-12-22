@@ -10,7 +10,7 @@ import { esc, $ } from '../dom.js';
 import { roomWorkspaceIdOf, fetchWorkspaceRaw } from './canvas-files.js';
 import { handleCanvasRpc } from './canvas-rpc.js';
 
-const FILE_TIMEOUT_MS = 60000;
+const FILE_IDLE_MS = 60000;
 const READY_TIMEOUT_MS = 8000;
 let mountGeneration = 0;
 let windowBridgeInstalled = false;
@@ -132,20 +132,32 @@ export async function mountRoomCanvas(stageEl, room, { file = 'index.html', node
     mountId, file, roomId: room.id, nodeId, loading: true, ready: false, failed: false, timer: null, controller,
   };
   activeMounts.set(key, mount);
-  stageEl.innerHTML = `<div class="room-canvas-loading"><span class="loading-ring"></span><span>正在安全装载画布 ${esc(file)}…</span></div>`;
+  stageEl.innerHTML = `<div class="room-canvas-loading"><span class="loading-ring"></span><span data-canvas-progress>正在读取画布 ${esc(file)}…</span></div>`;
   writeBootSentinel(room.id, { file, state: 'mounting', at: Date.now() }, nodeId);
 
-  mount.timer = setTimeout(() => {
-    if (activeMounts.get(key) === mount) {
-      handleCanvasFailure(room, nodeId, file, '读取画布文件超时', gen);
-    }
-  }, FILE_TIMEOUT_MS);
+  const progress = $('[data-canvas-progress]', stageEl);
+  const trackDownload = received => {
+    if (activeMounts.get(key) !== mount) return;
+    clearTimeout(mount.timer);
+    mount.timer = setTimeout(() => {
+      if (activeMounts.get(key) !== mount) return;
+      const reason = received
+        ? `下载停滞，已收到 ${received.toLocaleString()} 字节，连续 ${FILE_IDLE_MS / 1000} 秒没有新数据`
+        : `读取超时，${FILE_IDLE_MS / 1000} 秒内未收到文件数据`;
+      handleCanvasFailure(room, nodeId, file, reason, gen);
+    }, FILE_IDLE_MS);
+    if (progress && received) progress.textContent = `正在下载 ${file}，已收到 ${received.toLocaleString()} 字节`;
+  };
+  trackDownload(0);
 
   const roomWsId = roomWorkspaceIdOf(room);
   let rawHtml;
   try {
-    const res = await fetchWorkspaceRaw(roomWsId, `canvas/${file}`, nodeId, { signal: controller.signal });
+    const res = await fetchWorkspaceRaw(roomWsId, `canvas/${file}`, nodeId, {
+      signal: controller.signal, onProgress: trackDownload,
+    });
     clearTimeout(mount.timer);
+    if (progress) progress.textContent = `正在启动画布 ${file}…`;
     rawHtml = new TextDecoder().decode(res.bytes);
   } catch (error) {
     if (controller.signal.aborted || activeMounts.get(key) !== mount || mount.gen !== gen) return;
