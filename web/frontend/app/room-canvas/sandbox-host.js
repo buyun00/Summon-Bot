@@ -1,8 +1,9 @@
 import { api, render, toast } from '../commands.js';
+import { setComposerEditorValue } from '../composer.js';
 import { $, esc, icon } from '../dom.js';
 import { activeRoomPendingRequests, collectRoomPendingActions } from '../execution-prompts.js';
 import { nameOf } from '../identity.js';
-import { resizeComposer, setComposerEditorValue } from '../input-size.js';
+import { resizeComposer } from '../input-size.js';
 import { closeFloatingMenus } from '../menus.js';
 import { selectRoom } from '../navigation.js';
 import {
