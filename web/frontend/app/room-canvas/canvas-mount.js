@@ -4,16 +4,60 @@ import {
   viewModeByRoom,
 } from './canvas-state.js';
 import { roomById, activeNodeId, ui, isSummonHubRoom, isArchivedRoom, newClientId } from '../state.js';
-import { writeBootSentinel, writeSessionView, isRoomCanvasActive } from './catalog.js';
+import {
+  writeBootSentinel, writeSessionView, isRoomCanvasActive, getRoomCanvasCatalog,
+  cachedPages, canvasScope, sameCanvasVersion, probeRoomCanvas,
+} from './catalog.js';
 import { render } from '../commands.js';
-import { esc, $ } from '../dom.js';
+import { $ } from '../dom.js';
+import { face, botAvatar } from '../identity.js';
 import { roomWorkspaceIdOf, fetchWorkspaceRaw } from './canvas-files.js';
-import { handleCanvasRpc } from './canvas-rpc.js';
+import { handleCanvasRpc, resolveCanvasDesignLeadId } from './canvas-rpc.js';
 
 const FILE_IDLE_MS = 60000;
 const READY_TIMEOUT_MS = 8000;
 let mountGeneration = 0;
 let windowBridgeInstalled = false;
+
+function showCanvasLoader(stageEl, room, mountId) {
+  const id = resolveCanvasDesignLeadId(room) || room.members?.find(member => member !== 'user');
+  const appearance = window.SummonAvatars ? botAvatar(id) : {};
+  const head = face(appearance, 76, { key: `canvas-loading:${mountId}`, state: 'think' });
+  stageEl.innerHTML = `<div class="room-canvas-loading" role="status">
+    <span class="canvas-loading-bot" aria-hidden="true">${head}</span>
+    <span data-canvas-progress>正在读取画布…</span>
+  </div>`;
+  window.SummonAvatars?.hydrate?.(stageEl);
+  return $('[data-canvas-progress]', stageEl);
+}
+
+function waitForReconnect(signal, delay) {
+  return new Promise(resolve => {
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, delay);
+    signal.addEventListener('abort', done, { once: true });
+  });
+}
+
+async function downloadCanvas(workspace, mount, progress, onProgress) {
+  const { controller: { signal }, nodeId, file } = mount;
+  let delay = 1000;
+  while (!signal.aborted) {
+    try {
+      return await fetchWorkspaceRaw(workspace, `canvas/${file}`, nodeId, { signal, onProgress });
+    } catch (error) {
+      if (signal.aborted || ![502, 503, 504].includes(error?.status)) throw error;
+      if (progress) progress.textContent = '正在等待主机恢复…';
+      await waitForReconnect(signal, delay);
+      delay = Math.min(delay * 2, 5000);
+    }
+  }
+  throw signal.reason;
+}
 
 function injectCanvasCspAndSdk(rawHtml, mountId, theme) {
   const cspMeta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; media-src blob:; font-src data: blob:; connect-src 'none'; form-action 'none';">`;
@@ -107,17 +151,18 @@ function handleCanvasFailure(room, nodeId, file, reason, gen = null) {
   viewModeByRoom.set(key, {
     mode: 'chat',
     file,
-    crashNotice: `画布「${file}」运行异常（${reason}），已自动退回群聊；底层任务仍在继续。`,
+    crashNotice: `画布未能打开（${reason}），已退回群聊。底层任务仍在继续。`,
   });
   if (ui.roomId === room.id && activeNodeId() === nodeId) render();
 }
 
-export async function mountRoomCanvas(stageEl, room, { file = 'index.html', nodeId = activeNodeId() } = {}) {
+export async function mountRoomCanvas(stageEl, room, { file = 'index.html', nodeId = activeNodeId(), fresh = false } = {}) {
   if (!stageEl || !room || isSummonHubRoom(room) || isArchivedRoom(room)) return;
   installCanvasWindowMessageBridgeOnce();
   const key = cacheKeyOf(room.id, nodeId);
   const existing = activeMounts.get(key);
-  if (existing && existing.file === file && !existing.failed && existing.stageEl === stageEl
+  if (!fresh && existing && existing.file === file && existing.scope === canvasScope(room, nodeId)
+    && !existing.failed && existing.stageEl === stageEl
     && (existing.loading || (existing.iframe && stageEl.contains(existing.iframe)))) {
     return;
   }
@@ -127,15 +172,19 @@ export async function mountRoomCanvas(stageEl, room, { file = 'index.html', node
   const mountId = newClientId();
   const controller = new AbortController();
   const nodeGen = ui.nodeGeneration;
+  const scope = canvasScope(room, nodeId);
   const mount = {
     gen, nodeGen, stageEl, iframe: null, port: null, port2: null, portTransferred: false, pendingHtml: null,
     mountId, file, roomId: room.id, nodeId, loading: true, ready: false, failed: false, timer: null, controller,
   };
+  mount.scope = scope;
+  mount.invalidate = () => {
+    if (activeMounts.get(key) === mount) handleCanvasFailure(room, nodeId, file, '文件已移除或访问权限已变更', gen);
+  };
   activeMounts.set(key, mount);
-  stageEl.innerHTML = `<div class="room-canvas-loading"><span class="loading-ring"></span><span data-canvas-progress>正在读取画布 ${esc(file)}…</span></div>`;
+  const progress = showCanvasLoader(stageEl, room, mountId);
   writeBootSentinel(room.id, { file, state: 'mounting', at: Date.now() }, nodeId);
 
-  const progress = $('[data-canvas-progress]', stageEl);
   const trackDownload = received => {
     if (activeMounts.get(key) !== mount) return;
     clearTimeout(mount.timer);
@@ -146,21 +195,43 @@ export async function mountRoomCanvas(stageEl, room, { file = 'index.html', node
         : `读取超时，${FILE_IDLE_MS / 1000} 秒内未收到文件数据`;
       handleCanvasFailure(room, nodeId, file, reason, gen);
     }, FILE_IDLE_MS);
-    if (progress && received) progress.textContent = `正在下载 ${file}，已收到 ${received.toLocaleString()} 字节`;
+    if (progress && received) progress.textContent = `正在下载画布，已收到 ${received.toLocaleString()} 字节`;
   };
-  trackDownload(0);
 
   const roomWsId = roomWorkspaceIdOf(room);
   let rawHtml;
   try {
-    const res = await fetchWorkspaceRaw(roomWsId, `canvas/${file}`, nodeId, {
-      signal: controller.signal, onProgress: trackDownload,
-    });
-    clearTimeout(mount.timer);
-    if (progress) progress.textContent = `正在启动画布 ${file}…`;
-    rawHtml = new TextDecoder().decode(res.bytes);
+    const pages = await cachedPages(room, nodeId);
+    if (controller.signal.aborted || activeMounts.get(key) !== mount) return;
+    const catalog = getRoomCanvasCatalog(room.id, nodeId);
+    const item = catalog.files.find(entry => entry.name === file);
+    const cached = !fresh && pages.find(page => page.file === file);
+    if (cached && (!catalog.checkedAt || sameCanvasVersion(cached, item))) {
+      rawHtml = cached.html;
+      mount.fromCache = true;
+      mount.version = { mtime: cached.mtime, size: cached.size };
+      if (!catalog.loading) void probeRoomCanvas(room, { nodeId });
+    } else {
+      trackDownload(0);
+      const res = await downloadCanvas(roomWsId, mount, progress, trackDownload);
+      clearTimeout(mount.timer);
+      rawHtml = new TextDecoder().decode(res.bytes);
+      if (scope && res.revision != null) {
+        mount.version = { mtime: Math.round(res.revision / 1000), size: res.size };
+        // Store only the original source after a successful handshake. SDK, theme,
+        // message ports and runtime data must be fresh on every mount.
+        mount.saveSource = () => {
+          const known = getRoomCanvasCatalog(room.id, nodeId);
+          const keep = pages.filter(page => page.file !== file && (!known.checkedAt
+            || known.files.some(entry => entry.name === page.file && sameCanvasVersion(page, entry))));
+          void window.SummonCache?.writeCanvas?.(room.id, scope, [...keep, { file, html: rawHtml, ...mount.version }]);
+        };
+      }
+    }
+    if (progress) progress.textContent = '正在启动画布…';
   } catch (error) {
     if (controller.signal.aborted || activeMounts.get(key) !== mount || mount.gen !== gen) return;
+    if ([401, 403, 404].includes(error?.status)) void window.SummonCache?.removeCanvas?.(room.id);
     mount.failed = true;
     handleCanvasFailure(room, nodeId, file, error?.message || '文件无法读取', gen);
     return;
@@ -171,6 +242,7 @@ export async function mountRoomCanvas(stageEl, room, { file = 'index.html', node
     activeMounts.get(key) !== mount
     || mount.gen !== gen
     || ui.nodeGeneration !== nodeGen
+    || canvasScope(room, nodeId) !== scope
     || ui.roomId !== room.id
     || activeNodeId() !== nodeId
     || !isRoomCanvasActive(room.id, nodeId)
@@ -200,7 +272,7 @@ function attachCanvasFrame(stageEl, room, mount, key, rawHtml) {
   const port = channel.port1;
   const iframe = document.createElement('iframe');
   iframe.className = 'room-canvas-frame';
-  iframe.title = `${room.name || '群聊'} · ${file}`;
+  iframe.title = `${room.name || '群聊'} · 画布`;
   iframe.setAttribute('sandbox', 'allow-scripts');
   iframe.setAttribute('referrerpolicy', 'no-referrer');
 
@@ -213,13 +285,16 @@ function attachCanvasFrame(stageEl, room, mount, key, rawHtml) {
   port.onmessage = async event => {
     const msg = event?.data;
     if (!msg || typeof msg !== 'object') return;
-    if (activeMounts.get(key) !== mount || ui.nodeGeneration !== mount.nodeGen || activeNodeId() !== nodeId) return;
+    if (activeMounts.get(key) !== mount || ui.nodeGeneration !== mount.nodeGen || activeNodeId() !== nodeId
+      || canvasScope(roomById(room.id) || room, nodeId) !== mount.scope) return;
     if (msg.kind === 'ready' && msg.mountId === mountId) {
       mount.ready = true;
       clearTimeout(mount.timer);
       writeBootSentinel(room.id, { file, state: 'ready', at: Date.now() }, nodeId);
       const loadingEl = $('.room-canvas-loading', stageEl);
       if (loadingEl) loadingEl.remove();
+      mount.saveSource?.();
+      mount.saveSource = null;
       return;
     }
     if (msg.kind === 'runtime_error' && msg.mountId === mountId) {

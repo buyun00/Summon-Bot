@@ -314,6 +314,11 @@
   }
 
   function removeRoom(key) {
+    const [node, id] = JSON.parse(key);
+    return Promise.all([removeRoomRecord(key), removeRoomRecord(JSON.stringify([node, ['canvas', id]]))]);
+  }
+
+  function removeRoomRecord(key) {
     const capturedGeneration = generation, barrier = resetBarrier;
     const queueKey = `rooms:${key}`;
     pendingLatest.delete(queueKey);
@@ -364,8 +369,19 @@
   const snapshotRecord = value => ({ schema: 1, savedAt: Date.now(), snapshot: value?.snapshot, cursor: value?.cursor ?? null });
   const sessionValid = record => object(record) && record.schema === 1 && Number.isFinite(record.savedAt) && object(record.value);
   const nodeKey = id => JSON.stringify([window.SummonHub?.state?.activeNodeId ?? null, id]);
+  // Store canvas sources separately from message snapshots, in the same scoped
+  // database so logout, history resets and room removal cover both records.
+  const canvasKey = id => nodeKey(['canvas', id]);
+  const canvasValid = record => object(record) && record.schema === 1 && Number.isFinite(record.savedAt)
+    && typeof record.scope === 'string' && Array.isArray(record.pages)
+    && record.pages.every(page => object(page) && typeof page.file === 'string'
+      && typeof page.html === 'string' && page.html.length > 0
+      && Number.isFinite(page.mtime) && Number.isFinite(page.size));
   window.SummonCache = Object.freeze({
     ready, applySync, resetHistory, removeRoom: id => removeRoom(nodeKey(id)),
+    readCanvas: (id, scope) => read('rooms', canvasKey(id), record => canvasValid(record) && record.scope === scope),
+    writeCanvas: (id, scope, pages) => write('rooms', canvasKey(id), { schema: 1, savedAt: Date.now(), scope, pages }, canvasValid),
+    removeCanvas: id => removeRoomRecord(canvasKey(id)),
     get status() { return { ...storageStatus }; },
     readState: () => read('state', nodeKey('state'), record => recordValid(record, stateScope)),
     writeState: value => write('state', nodeKey('state'), snapshotRecord(value), record => recordValid(record, stateScope)),

@@ -544,12 +544,47 @@ html.dark .canvas-send-confirm-banner {
 .room-canvas-loading {
   position: absolute;
   inset: 0;
+  z-index: 1;
+  pointer-events: none;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 18px;
   color: var(--muted);
   font-size: calc(13px * var(--ui-font-scale, 1));
+  font-variant-numeric: tabular-nums;
+}
+.canvas-loading-bot {
+  position: relative;
+  display: grid;
+  place-items: center;
+}
+.canvas-loading-bot > .summon-bot-face {
+  animation: canvas-bot-hover 2.4s ease-in-out infinite;
+  transform-origin: 50% 80%;
+}
+.canvas-loading-bot::after {
+  content: '';
+  position: absolute;
+  bottom: -5px;
+  width: 38px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: .18;
+  animation: canvas-bot-shadow 2.4s ease-in-out infinite;
+}
+@keyframes canvas-bot-hover {
+  0%, 100% { transform: translateY(0) rotate(0); }
+  38% { transform: translateY(-7px) rotate(-5deg); }
+  65% { transform: translateY(-5px) rotate(4deg); }
+}
+@keyframes canvas-bot-shadow {
+  40% { transform: scaleX(.68); opacity: .09; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .canvas-loading-bot > .summon-bot-face, .canvas-loading-bot::after { animation: none; }
 }
 .composer-inline-quote.is-canvas-design .task-anchor-badge {
   background: rgba(85, 107, 47, 0.16);

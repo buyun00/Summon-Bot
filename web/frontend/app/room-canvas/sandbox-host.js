@@ -54,7 +54,7 @@ function patchCanvasNotice(refs, key, showCanvas, catalog, viewState) {
     }
     if (showCanvas && viewState.updateAvailable && viewState.updateAvailable.file === viewState.file) {
       parts.push(`<div class="canvas-update-banner" role="status">
-        <span>画布「${esc(viewState.file)}」已有新版更新</span>
+        <span>画布已有新版本</span>
         <div class="canvas-recovery-actions">
           <button type="button" class="primary-button small-button" data-action="canvas-reload">立即刷新</button>
           <button type="button" class="icon-button" data-action="canvas-dismiss-update" aria-label="忽略更新">${icon('close', 14)}</button>
@@ -147,7 +147,9 @@ export function patchRoomCanvasStage(refs, room) {
   }
 
   if (showCanvas) {
-    void mountRoomCanvas(refs.canvasStage, room, { file: viewState.file || 'index.html', nodeId });
+    const fresh = Boolean(viewState.fresh);
+    delete viewState.fresh;
+    void mountRoomCanvas(refs.canvasStage, room, { file: viewState.file || 'index.html', nodeId, fresh });
   }
 }
 
@@ -172,7 +174,7 @@ export function notifyRoomCanvasEvent(roomId, type, payload = null) {
     const timer = setTimeout(() => {
       probeTimers.delete(key);
       const liveRoom = roomById(roomId);
-      if (liveRoom && !isArchivedRoom(liveRoom)) {
+      if (liveRoom && activeNodeId() === nodeId && !isArchivedRoom(liveRoom) && !getRoomCanvasCatalog(roomId, nodeId).loading) {
         void probeRoomCanvas(liveRoom, { force: true, nodeId });
       }
     }, type === 'file' ? 250 : 700);
@@ -308,7 +310,8 @@ export const canvasActions = {
     const room = roomById(ui.roomId);
     if (!room) return;
     const key = cacheKeyOf(room.id);
-    clearPendingCanvasSend(key, '已切回群聊');
+    if (!activeMounts.get(key)?.ready) disposeRoomCanvas(room.id);
+    else clearPendingCanvasSend(key, '已切回群聊');
     const prev = getRoomCanvasViewState(room.id);
     const next = { ...prev, mode: 'chat' };
     viewModeByRoom.set(key, next);
@@ -351,7 +354,7 @@ export const canvasActions = {
     const prev = getRoomCanvasViewState(room.id);
     const file = prev.file || 'index.html';
     disposeRoomCanvas(room.id);
-    const next = { mode: 'canvas', file };
+    const next = { mode: 'canvas', file, fresh: true };
     viewModeByRoom.set(cacheKeyOf(room.id), next);
     writeSessionView(room.id, next);
     ui.menu = null;
@@ -466,7 +469,7 @@ export const canvasActions = {
     if (!room || isArchivedRoom(room)) return;
     const prev = getRoomCanvasViewState(room.id);
     disposeRoomCanvas(room.id);
-    const next = { mode: 'canvas', file: prev.file || 'index.html' };
+    const next = { mode: 'canvas', file: prev.file || 'index.html', fresh: true };
     viewModeByRoom.set(cacheKeyOf(room.id), next);
     writeSessionView(room.id, next);
     render();
@@ -548,7 +551,7 @@ export const canvasActions = {
       const liveRoom = roomById(roomId) || room;
       await probeRoomCanvas(liveRoom, { force: true, nodeId });
       disposeRoomCanvas(roomId, nodeId);
-      const next = { mode: 'canvas', file: 'index.html' };
+      const next = { mode: 'canvas', file: 'index.html', fresh: true };
       viewModeByRoom.set(cacheKeyOf(roomId, nodeId), next);
       writeSessionView(roomId, next, nodeId);
       toast('已套用内置工作台模板，可随时点「改页面」定制');
@@ -584,7 +587,7 @@ export const canvasActions = {
       const liveRoom = roomById(roomId) || room;
       await probeRoomCanvas(liveRoom, { force: true, nodeId });
       disposeRoomCanvas(roomId, nodeId);
-      const next = { mode: 'canvas', file: targetFile };
+      const next = { mode: 'canvas', file: targetFile, fresh: true };
       viewModeByRoom.set(cacheKeyOf(roomId, nodeId), next);
       writeSessionView(roomId, next, nodeId);
       toast(`已将 ${targetFile} 回滚至 ${latestBackup.name}`);
