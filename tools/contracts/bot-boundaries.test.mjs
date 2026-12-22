@@ -26,6 +26,70 @@ const actor = { kind: 'bot', id: 'b' };
 const model = { id: 'm', provider: 'c', contextWindow: 128000 };
 const parse = msg => JSON.parse(msg.content[0].text);
 
+test('auxiliary exec validates workspaces and settles output once when child events race', async () => {
+  const modules = {
+    'node:child_process': `
+      import { EventEmitter } from 'node:events';
+      import { PassThrough } from 'node:stream';
+      export function spawn(file, args, { cwd, env, windowsHide }) {
+        const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
+        queueMicrotask(() => {
+          if (args.at(-1) === 'fail') child.emit('error', Error('simulated'));
+          child.stdout.write('X'.repeat(24000) + '\\nY');
+          child.stderr.write([cwd, env.ROOM, windowsHide].join('/'));
+          child.emit('close', 0, null);
+        });
+        return child;
+      }`,
+    'node:fs': 'export const existsSync = () => true, mkdirSync = () => {}, writeFileSync = () => {};',
+    'node:fs/promises': 'export const realpath = async p => p;',
+    'exec-environment.mjs': `
+      export const hostCredentialPaths = async () => [];
+      export const buildSafeEnv = (...args) => ({ env: { ROOM: args.at(-1).sessionWorkspaces.roomWorkspace.id } });`,
+    'folders.mjs': 'export const protectedRuntimeDirs = () => [];',
+    'file-policy.mjs': 'export const pathWithin = (root, path) => path === root, createPathAccess = () => async p => p;',
+  };
+  const isolated = registerHooks({
+    resolve(specifier, context, next) {
+      if (context.parentURL?.endsWith('aux-tool-loop.mjs?fake-child')) {
+        const code = modules[specifier.split('/').at(-1)];
+        if (code) return { url: 'data:text/javascript,' + encodeURIComponent(code), shortCircuit: true };
+      }
+      return next(specifier, context);
+    },
+  });
+  let execute;
+  try { ({ runAuxModelWithTools: execute } = await import('../../bot/src/runtime/aux-tool-loop.mjs?fake-child')); }
+  finally { isolated.deregister(); }
+  let results;
+  const commands = [{ command: 'ok' }, { command: 'fail' }, { command: 'denied', workspace: 'outside' }];
+  const runtime = {
+    platform: {
+      dataRoot: 'fixture', canReadSpace: () => true,
+      roomWorkspaces: () => ({ roomWorkspace: { id: 'rw', path: 'room' }, attachedWorkspaces: [{ id: 'a' }] }),
+      workspace: ref => ref?.id === 'a' ? { path: 'attached' } : null,
+    },
+    engine: { clean: value => value, provider: {
+      stream(_, { messages }) {
+        results = messages.filter(m => m.role === 'toolResult').map(parse);
+        const content = results.length ? [] : commands.map((args, i) => ({
+          type: 'toolCall', name: 'exec', id: 'c' + i, arguments: args,
+        }));
+        return { result: async () => ({ content, stopReason: 'stop' }) };
+      },
+    } },
+  };
+  await execute({ runtime, model, actor, roomId: room.id, maxSteps: 2 });
+  const [success, failed, denied] = results;
+  assert.equal(success.stderr, 'attached/rw/true');
+  assert.equal(success.stdout_total_chars, 24002);
+  assert.equal(success.stdout_total_lines, 2);
+  assert.match(success.stdout_file, /-stdout\.txt$/);
+  assert.equal(success.exit_code, 0);
+  assert.deepEqual(failed, { cwd: 'attached', exit_code: null, error: 'simulated' });
+  assert.equal(denied.code, 'workspace_forbidden');
+});
+
 for (const capped of [true, false]) {
   test('auxiliary loop preserves tool identity and token accounting with budget cap ' + capped, async () => {
     const observed = [];
@@ -86,11 +150,23 @@ test('deep engine target changes preserve main sibling routing and never replace
 test('fast-read preserves mentions, reuses a warm track and rejects it on a revision change', () => {
   const intake = { platform: { store: { get: () => bot, list: () => [] } },
     runtime: {}, listActiveSessions: () => [], listAllRoomSessions: () => [] };
+  intake.platform.tasks = { listForRoom: () => [
+    { id: 'old', status: 'completed' },
+    { id: 'current', status: 'waiting', gate: { locked: true, gate_id: 'gate' },
+      steps: [{ id: 'kept', status: 'active' }, { id: 'done', status: 'done' }] },
+  ] };
+  intake.platform.room = { listOpenPrompts: () => [
+    { message_id: 'e', sender_id: 'b' }, { message_id: 'unseen', sender_id: 'peer' },
+    { message_id: 'question', sender_id: 'b', preview: 'next?' },
+  ] };
   const event = { id: 'e', sequence: 3, text: 'hello', mentions: ['b'], author: { kind: 'user' } };
   const options = { bot, liveBot: bot, room, roomId: room.id, batch: [{ event_id: 'e', event }],
     eventIds: ['e'], snapshot: { messages: [] }, model };
   const first = buildFastReadRequest(intake, options);
   assert.equal(parse(first.messages.at(-1)).pending_mentions.e[0].name, 'B');
+  const { room_tasks, open_prompts } = parse(first.messages.at(-1)).state;
+  assert.deepEqual(open_prompts.map(p => p.message_id), ['question']);
+  assert.deepEqual(room_tasks.map(t => [t.id, t.gate_id, t.steps.map(s => s.id)]), [['current', 'gate', ['kept']]]);
   const track = { ...first.trackPlan, lastUsedMs: Date.now(), turns: 1, history: [] };
   assert.equal(buildFastReadRequest(intake, { ...options, track }).trackPlan.reuse, true);
   assert.equal(buildFastReadRequest(intake, { ...options, track, room: { ...room, revision: 2 } }).trackPlan.reuse, false);

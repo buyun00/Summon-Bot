@@ -57,12 +57,7 @@ function normalizeAuxPrincipal(rawActor, runtime) {
   return { kind: 'user', id: 'user' };
 }
 
-async function resolveAuxExecCwd(platform, roomId, requestedWorkspace, effectiveActor) {
-  const dataRootReal = await realpath(platform.dataRoot).catch(() => resolve(platform.dataRoot));
-  const releaseRootReal = await realpath(platform.releaseRoot || process.cwd()).catch(() => resolve(platform.releaseRoot || process.cwd()));
-  const protectedDirs = protectedRuntimeDirs(dataRootReal, releaseRootReal);
-  const credentialPaths = await hostCredentialPaths(platform.dataRoot);
-
+function collectAuxWorkspaces(platform, roomId, effectiveActor) {
   const wsContext = {
     actor: effectiveActor,
     ...(roomId ? { project_room: { kind: 'room', id: roomId } } : {}),
@@ -101,7 +96,16 @@ async function resolveAuxExecCwd(platform, roomId, requestedWorkspace, effective
       };
     } catch {}
   }
+  return { wsContext, authorizedRoots, sessionWorkspaces };
+}
 
+async function resolveAuxExecCwd(platform, roomId, requestedWorkspace, effectiveActor) {
+  const dataRootReal = await realpath(platform.dataRoot).catch(() => resolve(platform.dataRoot));
+  const releaseRootReal = await realpath(platform.releaseRoot || process.cwd()).catch(() => resolve(platform.releaseRoot || process.cwd()));
+  const protectedDirs = protectedRuntimeDirs(dataRootReal, releaseRootReal);
+  const credentialPaths = await hostCredentialPaths(platform.dataRoot);
+
+  const { wsContext, authorizedRoots, sessionWorkspaces } = collectAuxWorkspaces(platform, roomId, effectiveActor);
   let candidate = null;
   if (typeof requestedWorkspace === 'string' && requestedWorkspace.trim()) {
     const trimmed = requestedWorkspace.trim();
@@ -166,6 +170,47 @@ async function resolveAuxExecCwd(platform, roomId, requestedWorkspace, effective
   return { cwd, sessionWorkspaces };
 }
 
+function spillAuxOutput(platform, filename, body) {
+  try {
+    const dir = join(platform.dataRoot, 'capabilities', 'tool-spills');
+    mkdirSync(dir, { recursive: true });
+    const target = join(dir, `aux-exec-${randomUUID().slice(0, 12)}-${filename}`);
+    writeFileSync(target, body, 'utf8');
+    return target;
+  } catch {
+    return null;
+  }
+}
+
+function attachAuxOutput(platform, out, stream, body) {
+  if (!body) return;
+  if (body.length > 24_000) {
+    const path = spillAuxOutput(platform, stream + '.txt', body);
+    if (path) {
+      out[stream + '_file'] = path;
+      out[stream + '_total_chars'] = body.length;
+      out[stream + '_total_lines'] = countLines(body);
+      return;
+    }
+  }
+  out[stream] = body;
+}
+
+function auxExecutionResult({ engine, platform, cwd, stdout, stderr, exitCode, exitSignal, timedOut, spawnError }) {
+  const cleanStdout = String(engine.clean(stdout)).trim();
+  const cleanStderr = String(engine.clean(stderr)).trim();
+  const out = {
+    cwd,
+    exit_code: Number.isInteger(exitCode) ? exitCode : null,
+    ...(exitSignal ? { exit_signal: exitSignal } : {}),
+    ...(timedOut ? { timed_out: true } : {}),
+    ...(spawnError ? { error: String(engine.clean(spawnError.message || spawnError)) } : {}),
+  };
+  attachAuxOutput(platform, out, 'stdout', cleanStdout);
+  attachAuxOutput(platform, out, 'stderr', cleanStderr);
+  return out;
+}
+
 async function runAuxExec(platform, engine, { roomId, command, workspace, timeoutSec, signal, effectiveActor }) {
   const cmd = String(command || '').trim();
   if (!cmd) throw Object.assign(new Error('command is required'), { code: 'invalid_arguments', status: 400 });
@@ -199,7 +244,11 @@ async function runAuxExec(platform, engine, { roomId, command, workspace, timeou
     { sessionWorkspaces },
   );
 
-  return await new Promise((resolvePromise) => {
+  return await launchAuxExec({ file, args, cwd, safeEnv, isWin, signal, engine, platform, timeoutMs });
+}
+
+function launchAuxExec({ file, args, cwd, safeEnv, isWin, signal, engine, platform, timeoutMs }) {
+  return new Promise((resolvePromise) => {
     const child = spawn(file, args, {
       cwd,
       env: safeEnv,
@@ -221,52 +270,9 @@ async function runAuxExec(platform, engine, { roomId, command, workspace, timeou
         timer = null;
       }
       signal?.removeEventListener?.('abort', onAbort);
-      const cleanStdout = String(engine.clean(stdout)).trim();
-      const cleanStderr = String(engine.clean(stderr)).trim();
-      const maxInline = 24_000;
-      const out = {
-        cwd,
-        exit_code: Number.isInteger(exitCode) ? exitCode : null,
-        ...(exitSignal ? { exit_signal: exitSignal } : {}),
-        ...(timedOut ? { timed_out: true } : {}),
-        ...(spawnError ? { error: String(engine.clean(spawnError.message || spawnError)) } : {}),
-      };
-      const spill = (filename, body) => {
-        try {
-          const dir = join(platform.dataRoot, 'capabilities', 'tool-spills');
-          mkdirSync(dir, { recursive: true });
-          const target = join(dir, `aux-exec-${randomUUID().slice(0, 12)}-${filename}`);
-          writeFileSync(target, body, 'utf8');
-          return target;
-        } catch {
-          return null;
-        }
-      };
-      if (cleanStdout.length > maxInline) {
-        const f = spill('stdout.txt', cleanStdout);
-        if (f) {
-          out.stdout_file = f;
-          out.stdout_total_chars = cleanStdout.length;
-          out.stdout_total_lines = countLines(cleanStdout);
-        } else {
-          out.stdout = cleanStdout;
-        }
-      } else if (cleanStdout) {
-        out.stdout = cleanStdout;
-      }
-      if (cleanStderr.length > maxInline) {
-        const f = spill('stderr.txt', cleanStderr);
-        if (f) {
-          out.stderr_file = f;
-          out.stderr_total_chars = cleanStderr.length;
-          out.stderr_total_lines = countLines(cleanStderr);
-        } else {
-          out.stderr = cleanStderr;
-        }
-      } else if (cleanStderr) {
-        out.stderr = cleanStderr;
-      }
-      resolvePromise(out);
+      resolvePromise(auxExecutionResult({
+        engine, platform, cwd, stdout, stderr, exitCode, exitSignal, timedOut, spawnError,
+      }));
     };
 
     const onAbort = () => {

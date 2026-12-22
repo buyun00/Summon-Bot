@@ -367,7 +367,10 @@ export function changedFiles(opt, caseTargets) {
   if (opt.files) files.push(...opt.files.split(',').map(s => s.trim()).filter(Boolean));
   return { source, files: [...new Set(files)].sort().map(path => {
     const norm = path.replaceAll('\\','/').replace(/^\.\//, '');
-    const ids = caseTargets.get(norm);
+    // The coverage catalog supplies the case-to-target mapping for every procedure.
+    const ids = norm === 'tools/replay/coverage.json'
+      ? new Set([...caseTargets.values()].flatMap(targets => [...targets]))
+      : caseTargets.get(norm);
     if (ids?.size) return { path, status: 'candidates', targets: [...ids].sort(), source: 'coverage' };
     if (/^bundled-engines\/[^/]+\/guide\.md$/.test(norm))
       return { path, status: 'candidates', targets: ['01.06'] };
