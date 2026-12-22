@@ -92,7 +92,7 @@ function write(changes, name, args, context, call, workspaceFile, postCommit = n
     });
     return {
       ...promotedRoom,
-      handoff_guidance: '已将当前轻量关注主题原地升级为正式群聊（完整保留全部历史对话、文件与群工作区，并已从主群下拉移入正式群聊列表，未创建重复群）。请直接在本群回复用户确认并继续推进。',
+      handoff_guidance: '已将当前轻量关注主题原地升级为正式项目群（完整保留全部历史对话、文件、工作区与在途会话，并已从主群下拉移入正式群聊列表，未创建重复群）。若尚未配置对口专员，可结合项目需要复用已有专员或补建专员协同推进；请直接在本群继续推进或按需简明同步用户。',
     };
   }
   if (name === 'configure_room') {

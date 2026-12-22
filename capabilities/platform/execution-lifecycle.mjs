@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { eggbotRole, groupLeadRole } from '../bot-management/roles.mjs';
 import { botRecords } from '../bot-management/service.mjs';
 import { idOf, keyOf, reject, sameIdentity, sameRef, user } from './contract.mjs';
 import { activeSessionRecords, isActiveSession, sessionRecords } from './execution-records.mjs';
@@ -10,11 +11,11 @@ export class ExecutionLifecycle {
 
   constructor({
     store, emit, manager, calls, executions, deliveries, tasks, cognitionResolver, cognitionStore, attentionSurface,
-    getRoom, getRuntime, getFiles, getExec, assertSessionAuthority,
+    getRoom, getRuntime, getNerves, getFiles, getExec, assertSessionAuthority,
   }) {
     Object.assign(this, {
       store, emit, manager, calls, executions, deliveries, tasks, cognitionResolver, cognitionStore, attentionSurface,
-      getRoom, getRuntime, getFiles, getExec, assertSessionAuthority,
+      getRoom, getRuntime, getNerves, getFiles, getExec, assertSessionAuthority,
     });
   }
 
@@ -136,22 +137,60 @@ export class ExecutionLifecycle {
       attached_workspaces,
       shelf_policy,
     });
+    let lifecycleTension = null;
     try {
       this.attentionSurface?.syncLifecycleHalfLife?.(saved.id, 'project');
-      this.attentionSurface?.recordRoomEvidence?.(saved.id, {
+      lifecycleTension = this.attentionSurface?.recordRoomEvidence?.(saved.id, {
         kind: 'user_action',
         evidenceId: `promote:${saved.id}:${saved.revision}`,
         energy: 0.9,
         halfLifeHours: 168,
-      });
+      }) || null;
     } catch {}
+    const triggerPromotedWake = () => {
+      try {
+        const isUserActor = actor === 'user' || actor?.kind === 'user';
+        if (!isUserActor) return;
+        const latestRoom = this.store.get('rooms', saved.id) || saved;
+        if (!latestRoom || latestRoom.archivedAt || (latestRoom.room_lifecycle || 'project') !== 'project') return;
+        const memberIds = latestRoom.members || [];
+        const hasSpecialist = memberIds.some(memberId => {
+          if (memberId === 'user') return false;
+          const bot = this.store.get('platform-bots', memberId);
+          const role = bot?.built_in_role?.id || 'default';
+          return role !== groupLeadRole && role !== eggbotRole;
+        });
+        if (hasSpecialist) return;
+        const targetBotId = latestRoom.lead_bot_id
+          || memberIds.find(memberId => memberId !== 'user' && this.store.get('platform-bots', memberId)?.built_in_role?.id === groupLeadRole)
+          || null;
+        const nerves = this.getNerves?.();
+        if (!targetBotId || !nerves?.triggerFieldActivate || !lifecycleTension) return;
+        nerves.triggerFieldActivate(targetBotId, lifecycleTension, {
+          sourceKey: `room_promoted:${latestRoom.id}`,
+          fingerprint: `promote:${latestRoom.revision}`,
+          triggerType: 'room_promoted',
+          bypassGuard: true,
+          extraEventFields: {
+            promoted_revision: latestRoom.revision,
+            promoted_at: latestRoom.promoted_at || new Date().toISOString(),
+          },
+        });
+      } catch {}
+    };
     if (deferEmit) {
       return {
         room: this.getRoom().projectRoom(saved),
-        emitEvents: () => this.getRoom().publishRoom(this.store.get('rooms', saved.id) || saved),
+        emitEvents: () => {
+          const out = this.getRoom().publishRoom(this.store.get('rooms', saved.id) || saved);
+          triggerPromotedWake();
+          return out;
+        },
       };
     }
-    return this.getRoom().publishRoom(saved);
+    const published = this.getRoom().publishRoom(saved);
+    triggerPromotedWake();
+    return published;
   }
 
   shelveRoom(roomId, revision, actor = user) {

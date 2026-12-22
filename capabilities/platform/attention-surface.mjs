@@ -426,8 +426,9 @@ export class AttentionSurface {
     if (lifecycle === 'focus' && !room.shelved_at && !room.archivedAt && !room.promote_dismissed_at) {
       const hasAttachedWorkspace = Array.isArray(room.attached_workspaces) && room.attached_workspaces.length > 0;
       const hasExtraMembers = (room.members || []).length > 2;
+      const hasExecuteProjectTask = roomTasks.some(t => t && ['active', 'waiting'].includes(t.status) && t.intent === 'execute');
       const distinctDays = Number(this.#distinctUserDaysStmt?.get(id)?.days || 0);
-      promoteSuggested = hasAttachedWorkspace || hasExtraMembers || distinctDays >= PROMOTE_MIN_DISTINCT_DAYS;
+      promoteSuggested = hasAttachedWorkspace || hasExtraMembers || hasExecuteProjectTask || distinctDays >= PROMOTE_MIN_DISTINCT_DAYS;
     }
 
     const horizon = this.getRoomHorizon(id);

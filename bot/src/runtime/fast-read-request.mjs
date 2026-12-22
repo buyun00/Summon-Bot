@@ -360,13 +360,15 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
   const hasSpecialistMember = members.some(m => m.kind === 'bot' && m.role !== groupLeadRole && m.role !== eggbotRole);
   const isSummonHub = room.id === summonHubRoomId;
   const isHubOrigin = room.origin_room?.id === summonHubRoomId;
-  const isNewEmptyGroup = room.mode === 'group'
-    && !isBuiltinSystemRoom(room.id)
+  const isFormalProjectGroup = room.mode === 'group'
+    && (room.room_lifecycle || 'project') !== 'focus'
+    && !isBuiltinSystemRoom(room.id);
+  const isNewEmptyGroup = isFormalProjectGroup
     && (!room.origin_room || isHubOrigin)
     && !hasSpecialistMember
     && rawHistoryEvents.length <= 4;
   const roomMemberIdSet = new Set(members.map(m => m.id));
-  const availableTeamBots = isNewEmptyGroup && (selfRole === eggbotRole || selfRole === groupLeadRole)
+  const availableTeamBots = isFormalProjectGroup && (selfRole === eggbotRole || selfRole === groupLeadRole)
     ? (intake.platform.store.list('platform-bots') || [])
         .filter(b => b && !b.archivedAt && b.enabled !== false && !roomMemberIdSet.has(b.id)
           && (b.built_in_role?.id || 'default') !== groupLeadRole && b.built_in_role?.id !== eggbotRole)

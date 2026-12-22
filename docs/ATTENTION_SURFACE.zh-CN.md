@@ -106,7 +106,7 @@ $$
 - **程序层（0-token，纯结构化事实）**：计算 `effectiveEnergy`、校验四条保活硬锁、执行超 5 项与冷却自动热收纳、记录跨天独立复访次数等结构化升级信号。
 - **AI 层（纯语义判断）**：
   1. **何时抽离（Hub → Focus）**：由主群 Summon 结合对话语义判断——仅将真正一次性问完即走的单轮快查留在主群；一旦用户围绕同一件事开始连续追问展开（无论生活日常如周末出游/行程规划/选品，还是工作探讨/后台多步小活），即果断抽离至 Focus，不写“满 N 轮”或“满 N 字”死规则；
-  2. **何时建议或执行升格（Focus → Project）**：当一个 Focus 出现跨天持续充能、挂接外部代码仓、或任务复杂度需要多专员长期协作时，由 Summon 在自然回复中顺口提示升格（绝不静默擅自把临时主题强行塞进正式群列表）；当用户明确要求把当前轻量主题拉成群 / 升级为正式群时，由当前 Focus 主控 Summon 直接调用 `promote_focus` 将其**原地升级**（可一步顺带改名、加专员、挂工作区），不残留重复轻量条目，也不另建空群。
+  2. **何时建议或执行升格（Focus → Project）**：对于纯讨论/跨天复燃的轻量主题，由 Summon 在自然回复中顺口提示升格（绝不把零碎闲聊塞进正式群列表）；当用户明确要求把当前轻量主题拉成群 / 升级为正式群，**或该话题在用户明确执行授权下实质转入长期多阶段项目开发 / 多路并行工程制作（如新建或挂接外部工程工作区、立项正式执行任务或需多专员协作）** 时，由当前 Focus 主控 Summon 直接调用 `promote_focus` 将其**原地升级**（可一步顺带改名、加专员、挂工作区），不残留重复轻量条目，也不另建空群；若用户主动通过客户端菜单点击升级且群内尚无专员，平台会自动向主控投递轻量 `room_promoted` 唤醒以评估动态配人（不中断在途会话）。正式项目群任意阶段均向主控提供完整的平台可复用专员目录（`available_team_bots`），不限消息条数也不截断。
 
 ---
 
@@ -217,7 +217,7 @@ $$
 | 接口 / 事件 | 用途 | 核心行为 |
 | --- | --- | --- |
 | `GET /api/state`（`buildState`） | 扩展房间快照 | `rooms` 返回水面可见房间（`!archived_at && !shelved_at`，含 `hub`、`focus`、`project`），新增 `shelvedRooms`（`!archived_at && shelved_at`），保留 `archivedRooms`（`archived_at`）；同步每群 `room_lifecycle`、`shelf_policy` 与 `attention`。 |
-| `POST /api/rooms/:id/promote` & 工具 `promote_focus` | Focus 原地升格 | 校验 `room_lifecycle === "focus"`，原子置为 `"project"`、清除 `shelved_at`、可选同步改名/拉人/挂工作区/设收纳策略、刷新 `revision` 与 `room` 事件；保留全部消息、热会话与工作区，不另建重复群。 |
+| `POST /api/rooms/:id/promote` & 工具 `promote_focus` | Focus 原地升格 | 校验 `room_lifecycle === "focus"`，原子置为 `"project"`、清除 `shelved_at`、可选同步改名/拉人/挂工作区/设收纳策略、刷新 `revision` 与 `room` 事件；保留全部消息、热会话与工作区，不另建重复群。用户手动升级且群内尚无专员时，同步触发轻量 `room_promoted` 唤醒主控评估动态配人。 |
 | `POST /api/rooms/:id/shelve` | 手动收下并收纳 | 置 `shelved_at = now`（置顶群或系统群拒绝），若存在 Focus 生命周期张力则标记 `resolved`；不中断 Webhook 与历史可读性。 |
 | `POST /api/rooms/:id/unshelve` | 显式拉回水面 | 清除 `shelved_at`，对生命周期张力按 `user_action` 证据重新充能。 |
 | `PATCH /api/rooms/:id/shelf-policy` | 切换清退策略 | 支持 `auto` / `pinned` / `quiet_background`（系统内置群不可改），四端实时同步。 |
@@ -234,13 +234,13 @@ $$
    - 水面上仍活跃的 Focus 超过 5 项时，对无保活锁的项按 `effectiveEnergy` 升序淘汰至 ≤ 5 项（若全部 5+ 项均被活跃执行或未答 `prompt` 锁住，优先尊重保活锁，结算后立即收敛）。
 3. **非置顶 Project 冷却收敛**：
    - `shelf_policy === "auto"`、无保活锁、且长半衰期 `effectiveEnergy < 0.25` → 自动置 `shelved_at = now` 静默收纳进群助手。
-4. **Focus 升格信号检测（仅软标记，不擅自改群类型）**：
-   - 若某活跃 Focus 命中以下任一结构化信号（且未被用户忽略）：① 绑定外部附属代码工作区；② 跨 ≥ 3 个独立自然日持续获得 `user_message` 充能；③ 成员数增至 > 2 → 置 `promote_suggested: true`，供 Summon 在自然回复中顺口建议或在详情面板轻提示。
+4. **Focus 升格信号检测（0-token 结构特征）**：
+   - 若某活跃 Focus 命中以下任一结构化信号（且未被用户忽略）：① 绑定外部附属代码工作区；② 存在 `intent === "execute"` 的活跃执行项目任务；③ 跨 ≥ 3 个独立自然日持续获得 `user_message` 充能；④ 成员数增至 > 2 → 置 `promote_suggested: true`，供 Summon 结合当前是否已转入正式工程制作决定直接原地升格或在详情面板/回复中轻提示。
 
 ### 6.4 提示词与角色行为边界
 
 - 更新 [`summonHubLeadDuty`](../capabilities/bot-management/roles.mjs#L10)：仅将真正单轮问完即走的快查、提醒与通知处理留在主群；一旦用户围绕同一件事开始连续追问（含日常出游/选品/规划等轻话题）或需要发起后台多步小活，即果断调 `detach_to_focus` 精准带上相关原消息平滑抽离。
-- 更新 [`buildSystemSections`](../bot/src/agent/system-prompt.mjs#L99-L148)：针对 `room_lifecycle === "focus"` 的轻量上下文，指示 Summon 聚焦推进当前单主题/小活，不主动走 `team_management` 建团仪式；当用户明确要求建群 / 升级时直接调用 `promote_focus` 原地升级当前空间而非 `create_room` 另起重复群。
+- 更新 [`buildSystemSections`](../bot/src/agent/system-prompt.mjs#L102-L170)：针对 `room_lifecycle === "focus"` 的轻量上下文，纯讨论与随手小活保持轻快、不走建团仪式；当用户明确要求建群 / 升级，或在明确执行授权下实质转入长期多阶段项目开发/多路并行制作时，直接调用 `promote_focus` 原地升级当前空间并按需配人，绝不改调 `create_room` 另起重复空群。正式项目群主控在任意阶段均可看到完整的 `available_team_bots` 目录并动态复用或补建专员。
 
 ---
 

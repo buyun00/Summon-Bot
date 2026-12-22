@@ -283,7 +283,7 @@ export const roomTools = [
       resurface_at: text,
       resurface_reason: text,
     }, ['title', 'carry_message_ids'])],
-  ['promote_focus', 'Focus room lead only: promote the current lightweight Focus room in-place into a formal Project Group (preserving full message history, room workspace, and files, and moving it out of Summon’s Focus dropdown into the main Groups list with zero duplicate rooms). Use this whenever the user asks to turn this ongoing Focus topic into a formal group; optionally update title, add specialist members (add_members), attach external host project directories (attached_workspaces), or set shelf_policy ("auto" | "pinned") in one atomic step (omit room for current Focus room).',
+  ['promote_focus', 'Focus room lead only: promote the current lightweight Focus room in-place into a formal Project Group (preserving full message history, room workspace, and files, and moving it out of Summon’s Focus dropdown into the main Groups list with zero duplicate rooms). Use this whenever the user asks to turn this ongoing Focus topic into a formal group, OR when a Focus topic transitions under explicit user execution authorization into a substantive multi-stage project build (e.g., creating/attaching an external project workspace, launching a formal execute task with multi-stream production, or requiring specialist teammates). Optionally update title, add specialist members (add_members), attach external host project directories (attached_workspaces), or set shelf_policy ("auto" | "pinned") in one atomic step (omit room for current Focus room).',
     mObj({
       room: text,
       revision: integer,

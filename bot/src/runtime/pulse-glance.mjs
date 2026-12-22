@@ -241,6 +241,26 @@ export class PulseGlanceRuntime {
       return;
     }
 
+    // Fast path for user-triggered Focus -> Project promotion: wake the room lead directly to assess team staffing without disrupting running sessions.
+    if (event.trigger_type === 'room_promoted' && tension.room_id) {
+      const promotedRoom = this.platform.store.get('rooms', tension.room_id);
+      if (!promotedRoom || promotedRoom.archivedAt || (promotedRoom.room_lifecycle || 'project') !== 'project') {
+        finishRoute('processed', { pulse_glance_decision: 'sleep', pulse_glance_reason: 'room_not_promoted_project' });
+        return;
+      }
+      const live = inbox.store.getRecord(R.route, route.id);
+      if (live && live.state === 'pending') {
+        inbox.store.putRecord(R.route, {
+          ...live,
+          pulse_glance_decision: 'wake_main',
+          pulse_glance_mode: 'room',
+          pulse_glance_brief: '【用户已将本空间原地升级为正式项目群】当前会话已由轻量 Focus 升级为正式项目群（原有上下文、工作区与在途会话全部保留）。请结合当前群目标、工作区、在途工作与上下文中的可复用专员目录（available_team_bots）快速评估：(1) 是否需要按专业域复用已有专员（configure_room add_members）或补建长期专员（create_bot）进群并行协作与独立把关；若决定配人，立即办妥并用纯 details 交接各自职责与当前在途会话边界，避免重复开会话撞车；(2) 若当前已有在途任务在推进，配完人后无需向用户发多余套话或追问，直接继续推进；若评估暂无需新增专员，静默结束本轮即可。',
+          pulse_glance_at: now(),
+        });
+      }
+      return;
+    }
+
     const picked = this.resolveCheapModel(bot);
     if (!picked) {
       finishRoute('processed', { pulse_glance_decision: 'sleep' });

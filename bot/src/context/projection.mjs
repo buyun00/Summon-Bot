@@ -325,18 +325,6 @@ export function projectRoomInputs({ events, roomId, userName, store, boundary, v
     && !hasSpecialistMember
     && publicMessageCount <= 4;
   const hasRoomKickoff = events.some(event => Boolean(event.room_kickoff || event.roomKickoff));
-  const roomMemberIdSet = new Set(roomMembers.map(m => m.id));
-  const availableTeamBots = isNewEmptyGroup
-    ? (store.list('platform-bots') || [])
-        .filter(b => b && !b.archivedAt && b.enabled !== false && !roomMemberIdSet.has(b.id)
-          && (b.built_in_role?.id || 'default') !== groupLeadRole && b.built_in_role?.id !== eggbotRole)
-        .slice(0, 16)
-        .map(b => ({
-          id: b.id,
-          name: b.name || b.id,
-          duty: b.public_duty || defaultPublicDuty(b) || '',
-        }))
-    : [];
   const pointer = {
     ...textMessage({
       type: 'current_room_inputs',
@@ -348,7 +336,6 @@ export function projectRoomInputs({ events, roomId, userName, store, boundary, v
         room_kickoff: true,
         kickoff_guidance: '本轮消息是来源群建群时交办给本新群的开场任务；请直接在本新群上下文中承接并启动实际工作，不要误以为已处理或退回来源群。',
       } : {}),
-      ...(availableTeamBots.length ? { available_team_bots: availableTeamBots } : {}),
       message_ids: messageIds,
       ...(roomMembers.length ? { members: roomMembers } : {}),
       ...(Object.keys(resolvedMentions).length ? { mentions: resolvedMentions } : {}),

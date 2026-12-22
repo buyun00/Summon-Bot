@@ -1,5 +1,5 @@
 import { collectBotContextBundle, listBotPrivateMemoryCatalog } from '../../../capabilities/bot-management/folders.mjs';
-import { builtInInstructions } from '../../../capabilities/bot-management/roles.mjs';
+import { builtInInstructions, defaultPublicDuty, eggbotRole, groupLeadRole, isBuiltinSystemRoom } from '../../../capabilities/bot-management/roles.mjs';
 import { listMemberTemporaryFocus } from '../../../capabilities/bot-management/service.mjs';
 import { isSurfaceLifecycleTension } from '../../../capabilities/platform/attention-surface.mjs';
 import { buildRoomStateSummary } from '../../../capabilities/platform/room-state-summary.mjs';
@@ -237,6 +237,7 @@ export function runtimeFactSignature(text) {
     case 'cognition_context':
     case 'member_temporary_focus':
     case 'room_state_summary':
+    case 'available_team_bots':
       return {
         group: `${parsed.type}:${parsed.room_id ?? ''}`,
         key: text,
@@ -824,6 +825,51 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
             }),
             view_revision: authorizedView,
           });
+        }
+      } catch {}
+    }
+    // Reusable platform specialist directory for formal Project groups (always available at any stage, no message-count cap or truncation)
+    if (
+      roomId && platform.store && roomRec
+      && roomRec.mode === 'group'
+      && (roomRec.room_lifecycle || 'project') !== 'focus'
+      && !isBuiltinSystemRoom(roomId)
+      && (binding?.built_in_role?.id === groupLeadRole || isEggBot)
+    ) {
+      try {
+        const roomMemberIdSet = new Set(roomRec.members || []);
+        const teamCatalog = (platform.store.list('platform-bots') || [])
+          .filter(b => b && !b.archivedAt && b.enabled !== false && !roomMemberIdSet.has(b.id)
+            && (b.built_in_role?.id || 'default') !== groupLeadRole && b.built_in_role?.id !== eggbotRole)
+          .map(b => ({
+            id: b.id,
+            name: b.name || b.id,
+            duty: b.public_duty || defaultPublicDuty(b) || '',
+          }));
+        const teamCatalogSig = JSON.stringify([roomRec.promoted_at || '', ...teamCatalog.map(b => [b.id, b.name, b.duty])]);
+        if (teamCatalogSig !== (job.lastTeamCatalogSig ?? null)) {
+          job.lastTeamCatalogSig = teamCatalogSig;
+          if (teamCatalog.length) {
+            facts.push({
+              ...textMessage({
+                type: 'available_team_bots',
+                room_id: roomId,
+                note: '平台当前可随时跨群复用的常驻专员完整目录（未在当前群内；正式项目群任意阶段——含开场、从 Focus 升格后或中途扩展新专业域时——均可直接 configure_room(add_members) 复用或 create_bot 补建长期专员）。',
+                items: teamCatalog,
+              }),
+              view_revision: authorizedView,
+            });
+          } else if (hadNonEmptyFactInRun(sameRun, 'available_team_bots', 'items')) {
+            facts.push({
+              ...textMessage({
+                type: 'available_team_bots',
+                room_id: roomId,
+                items: [],
+                note: '平台当前暂无群外可复用常驻专员，确有长期新职能缺口时可按需 create_bot 补建。',
+              }),
+              view_revision: authorizedView,
+            });
+          }
         }
       } catch {}
     }

@@ -170,7 +170,7 @@ export function createRoomServices(host) {
   const getRuntime = () => host.runtime;
   const lifecycle = new ExecutionLifecycle({
     store, emit, manager, calls, executions, deliveries, tasks, cognitionResolver, cognitionStore, attentionSurface,
-    getRoom, getRuntime, getFiles: () => host.files, getExec: () => host.exec,
+    getRoom, getRuntime, getNerves: () => host.nerves, getFiles: () => host.files, getExec: () => host.exec,
     assertSessionAuthority: session => host.assertSessionAuthority(session),
   });
   const notifications = new RoomNotifications({

@@ -187,6 +187,8 @@ export function buildRoomStateSummary(platform, roomId, { actor = null, maxMatte
     : null;
   const stateVersion = JSON.stringify([
     room.revision ?? 0,
+    room.room_lifecycle || 'project',
+    room.promoted_at || '',
     stopEpoch,
     horizon?.resurface_at || '',
     inferenceSpeed ? inferenceSpeed.items.map(it => `${it.id}:r${it.revision}:${it.speed}:${it.eligibility}:${it.last_status || ''}`) : '',
@@ -204,6 +206,7 @@ export function buildRoomStateSummary(platform, roomId, { actor = null, maxMatte
     room_id: roomId,
     room_name: room.name || roomId,
     room_lifecycle: room.room_lifecycle || 'project',
+    ...(room.promoted_at ? { promoted_at: room.promoted_at } : {}),
     ...(horizon ? { horizon } : {}),
     lead_bot_id: room.lead_bot_id || null,
     stop_epoch: stopEpoch,
