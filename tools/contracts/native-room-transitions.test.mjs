@@ -26,6 +26,9 @@ function ordered(source, ...tokens) {
 test('iOS markup bounds nested lists and quotes and limits link schemes', () => {
   assert.equal(markdown.match(/depth < maxBlockDepth/g)?.length, 2);
   assert.ok(markdown.includes('maxBlockDepth = 8'));
+  const scanner = markdown.includes('enum MarkdownInlineScanner') ? 'MarkdownInlineScanner.' : '';
+  ordered(markdown, 'func splitTableRow(', 'if let close = ' + scanner + 'findClosingBackticks(chars, start: i + run, count: run)',
+    'current.append(String(chars[i..<(close + run)]))', 'i = close + run', 'cells.append(current)');
   ordered(markdown, 'func safeURL(', 'guard !value.isEmpty', 'lower.hasPrefix("https://") || lower.hasPrefix("http://")', 'return URL(string: value)');
   ordered(markdown, 'func matchBareURL(', 'trailingPunctChars.contains(last)', 'return (url, trailing, end - start)');
   ordered(markdown.replaceAll('MarkdownInlineScanner.', ''), 'let url = safeURL(dest.url)', 'piece.link = url', 'let url = safeURL(dest.url)', 'inLink: true', 'linkPiece.link = url');
