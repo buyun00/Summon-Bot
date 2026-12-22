@@ -48,7 +48,7 @@ $SUMMON_ROOM_WORKSPACE/canvas/
   └── .history/              # 覆盖前自动留档的历史快照（如 index.20261222-1540.html，供一键回滚）
 ```
 
-- **本端首页偏好与视图状态**：存在本机 `localStorage`（Web/Tauri，按 `node + roomId` 隔离）或 `UserDefaults` / `DataStore`（iOS/Android），默认有画布且用户设为首页时直接进画布；**绝不修改 `room_presentation`**（并同步解除 [ChatView.swift](../ios/Summon/Views/ChatView.swift#L92-L93) 与 [ChatScreen.kt](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L105-L106) 中 `isCompanion` 隐藏任务区的旧耦合）。
+- **本端首页偏好与视图状态**：存在本机 `localStorage`（Web/Tauri，按 `node + roomId` 隔离）或 `UserDefaults` / `DataStore`（iOS/Android），默认有画布且用户设为首页时直接进画布；**绝不修改 `room_presentation`**（并同步解除 [ChatView.swift](../ios/Summon/Views/ChatView.swift#L93-L94) 与 [ChatScreen.kt](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L105-L106) 中 `isCompanion` 隐藏任务区的旧耦合）。
 - **AI 与工作引擎零学习成本**：Summon 与 `codex` / `agy` / `pi` 直接用现有的 `read` / `save_file` 或常规文件编辑读写 `canvas/` 与 `canvas/data/*.json`，无需新增任何数据库表或平台工具。
 
 ---
@@ -81,7 +81,7 @@ $SUMMON_ROOM_WORKSPACE/canvas/
 
 ### 5.1 永不让渡的外壳控制权
 
-- **先挂外壳再挂内容**：[chat.js](../web/frontend/app/chat.js) 将顶栏、待决定坞、进展停止条与底部输入栏从消息流更新中拆出，画布仅替换 `.messages` 所在中间区域。
+- **先挂外壳再挂内容（左画布 + 右侧可拖宽/可收起对话栏）**：[chat.js](../web/frontend/app/chat.js) 将顶栏、画布舞台与右侧完整群聊栏（消息流 + 待决定坞 + 进展停止条 + 输入框）解耦。切入「画布」时默认采用“左画布 + 右群聊”分屏（窄窗口自动柔和收起左群列表，与右侧群详情面板互斥），支持拖动中线调宽；一键收起右栏即切为 100% 沉浸画布并在右下角保留轻量「展开对话 / 改页面」悬浮胶囊（带未读与待决定角标），消除画布态发消息不可见的割裂。
 - **输入框「改页面」模式**：点击外壳「改页面」按钮后，输入栏切换为「调整当前画布」状态（带退出按钮），提交时通过现有发消息接口附带 `directed: true, quiet: true, mentions: [summonBotId]` 与当前画布路径/选中上下文，直接交由本群 Summon 主对话处理（简单改由主对话直写 `index.html`，重活派给工作引擎）。
 - **定向投递（10 行改造现有消息链）**：
   - 给 `send` / `POST /api/rooms/:id/messages` 增加可选字段 `directed: boolean` 与 `quiet: boolean`；
@@ -135,7 +135,7 @@ iOS（SwiftUI）与 Android（Compose）不执行网页包，也不写通用表�
 | --- | --- | --- |
 | 消息与定向投递（后端，约 100 行） | [contract-rooms.mjs](../capabilities/platform/contract-rooms.mjs)、[message-data.mjs](../capabilities/chatroom/message-data.mjs)、[message-send.mjs](../capabilities/chatroom/message-send.mjs)、[tool-messages.mjs](../capabilities/platform/tool-messages.mjs)、[wakeup-rules.mjs](../capabilities/platform/wakeup-rules.mjs) | `send` 增加 `presentation`、`supersedes`、`correction_note`、`directed`、`quiet`；`room_base` 5 行定向过滤 |
 | Bot 引导（提示词） | [system-prompt.mjs](../bot/src/agent/system-prompt.mjs) | 补充高可读写作约定，以及 `$SUMMON_ROOM_WORKSPACE/canvas/` 目录与 `window.SummonCanvas` 5 个方法说明 |
-| PC 外壳、阅读与沙箱（Web / Tauri / Lite） | [chat.js](../web/frontend/app/chat.js)、[messages.js](../web/frontend/app/messages.js)、[composer.js](../web/frontend/app/composer.js)、[frontend-assets.mjs](../web/backend/frontend-assets.mjs)；新增 `web/frontend/app/room-canvas/`（`sandbox-host.js`、`sdk.js`、`workbench-template.html`）与对应样式 | 文章流排版与订正跳转；外壳与 `画布 ↔ 群聊` 切换（同群保活）；「改页面」输入态；`srcdoc` 沙箱与 `window.SummonCanvas`；崩溃哨兵与 `.history/` 一键回滚；内置 1 份开箱可套用的工作台模板 |
+| PC 外壳、阅读与沙箱（Web / Tauri / Lite） | [chat.js](../web/frontend/app/chat.js)、[messages.js](../web/frontend/app/messages.js)、[composer.js](../web/frontend/app/composer.js)、[frontend-assets.mjs](../web/backend/frontend-assets.mjs)。画布模块包括[sandbox-host.js](../web/frontend/app/room-canvas/sandbox-host.js)、[catalog.js](../web/frontend/app/room-canvas/catalog.js)、[canvas-state.js](../web/frontend/app/room-canvas/canvas-state.js)、[canvas-files.js](../web/frontend/app/room-canvas/canvas-files.js)、[canvas-mount.js](../web/frontend/app/room-canvas/canvas-mount.js)、[canvas-rpc.js](../web/frontend/app/room-canvas/canvas-rpc.js)、[sdk.js](../web/frontend/app/room-canvas/sdk.js)、[workbench-template.js](../web/frontend/app/room-canvas/workbench-template.js)及对应样式 | 文章流排版与订正跳转；外壳与 `画布 ↔ 群聊` 切换（同群保活）；「改页面」输入态；`srcdoc` 沙箱与 `window.SummonCanvas`；崩溃哨兵与 `.history/` 一键回滚；内置 1 份开箱可套用的工作台模板 |
 | 手机原生（iOS / Android） | [ChatView.swift](../ios/Summon/Views/ChatView.swift)、[ChatMessageContent.swift](../ios/Summon/Views/ChatMessageContent.swift)、[ChatScreen.kt](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt)、[ChatMessage.kt](../android/app/src/main/java/org/lin0/relay/ChatMessage.kt) | 同步文章流排版与订正标记；解除 `isCompanion` 屏蔽任务区；支持加载 `canvas/mobile.json` 渲染 6 类原生区块 |
 
 ### 交付顺序（遵循 [AGENTS.md](../AGENTS.md)）

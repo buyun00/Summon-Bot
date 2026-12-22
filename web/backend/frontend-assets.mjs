@@ -17,7 +17,7 @@ const scripts = [
   'app/execution-drawer', 'app/execution-prompts', 'app/forms', 'app/hub-feed', 'app/identity',
   'app/inference-speed', 'app/input-size', 'app/markdown', 'app/media', 'app/menus', 'app/message-parts', 'app/messages', 'app/modals',
   'app/navigation', 'app/outbox', 'app/presence', 'app/profile', 'app/prompt-card', 'app/prompts',
-  'app/reconcile', 'app/references', 'app/render', 'app/room-canvas/sdk', 'app/room-canvas/workbench-template', 'app/room-canvas/sandbox-host',
+  'app/reconcile', 'app/references', 'app/render', 'app/room-canvas/sdk', 'app/room-canvas/workbench-template', 'app/room-canvas/split-pane', 'app/room-canvas/sandbox-host',
   'app/room-data', 'app/room-details', 'app/room-editor',
   'app/scroll', 'app/send-message', 'app/session', 'app/settings', 'app/sidebar', 'app/state', 'app/sync',
   'app/timeline', 'app/viewport', 'app/wakeups', 'app/work-band', 'app/work-state',

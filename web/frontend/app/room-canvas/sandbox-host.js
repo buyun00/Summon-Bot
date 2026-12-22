@@ -10,7 +10,19 @@ import {
 } from '../state.js';
 import { currentRoomTasks, currentRoomWorkState } from '../work-state.js';
 import { buildCanvasSdkScript } from './sdk.js';
+import {
+  installCanvasSplitResizer, isCanvasChatCollapsed, readSplitChatWidth,
+  renderCanvasChatFab, setCanvasChatCollapsed, syncAutoCollapseLeftSidebar,
+} from './split-pane.js';
 import { DEFAULT_WORKBENCH_HTML } from './workbench-template.js';
+
+export { installCanvasSplitResizer, isCanvasChatCollapsed, syncAutoCollapseLeftSidebar } from './split-pane.js';
+
+export function isRoomChatVisible(roomId, nodeId = activeNodeId()) {
+  if (!isRoomCanvasActive(roomId, nodeId)) return true;
+  if (ui.detailOpen) return false;
+  return !isCanvasChatCollapsed(roomId, nodeId);
+}
 
 const HOME_PREF_PREFIX = 'summon:canvas-home:v1:';
 const BOOT_SENTINEL_PREFIX = 'summon:canvas-boot:v1:';
@@ -763,11 +775,20 @@ export function patchRoomCanvasStage(refs, room) {
   const nodeId = activeNodeId();
   if (isSummonHubRoom(room) || isArchivedRoom(room)) {
     disposeRoomCanvas(room.id, nodeId);
-    refs.messages.hidden = false;
+    syncAutoCollapseLeftSidebar(false);
+    refs.layout?.classList.remove('has-canvas-split');
+    refs.conversation?.classList.remove('is-canvas-split', 'is-canvas-chat-collapsed');
     refs.canvasStage.hidden = true;
+    if (refs.canvasResizer) refs.canvasResizer.hidden = true;
+    if (refs.chatPaneHead) refs.chatPaneHead.hidden = true;
+    refs.messages.hidden = false;
     if (refs.canvasNotice && refs._canvasNoticeSig !== '') {
       refs._canvasNoticeSig = '';
       refs.canvasNotice.innerHTML = '';
+    }
+    if (refs.canvasChatFab && refs._canvasChatFabSig !== '') {
+      refs._canvasChatFabSig = '';
+      refs.canvasChatFab.innerHTML = '';
     }
     return;
   }
@@ -783,8 +804,21 @@ export function patchRoomCanvasStage(refs, room) {
     viewState.file = activeFile;
   }
   const showCanvas = viewState.mode === 'canvas';
-  refs.messages.hidden = showCanvas;
+  const chatCollapsed = showCanvas && isCanvasChatCollapsed(room.id, nodeId);
+  const detailCoversChat = showCanvas && Boolean(ui.detailOpen);
+  const showRightChatPane = showCanvas && !chatCollapsed && !detailCoversChat;
+
+  syncAutoCollapseLeftSidebar(showRightChatPane);
+  refs.layout?.classList.toggle('has-canvas-split', showCanvas);
+  refs.conversation?.classList.toggle('is-canvas-split', showCanvas);
+  refs.conversation?.classList.toggle('is-canvas-chat-collapsed', showCanvas && (chatCollapsed || detailCoversChat));
   refs.canvasStage.hidden = !showCanvas;
+  if (refs.canvasResizer) refs.canvasResizer.hidden = !showRightChatPane;
+  if (refs.chatPaneHead) refs.chatPaneHead.hidden = !showRightChatPane;
+  refs.messages.hidden = false;
+  if (showCanvas && refs.split && !refs.split.style.getPropertyValue('--canvas-chat-width')) {
+    refs.split.style.setProperty('--canvas-chat-width', `${readSplitChatWidth()}px`);
+  }
 
   if (refs.canvasNotice) {
     const pendingSend = showCanvas ? pendingCanvasSendByRoom.get(key) : null;
@@ -831,6 +865,14 @@ export function patchRoomCanvasStage(refs, room) {
     if (refs._canvasNoticeSig !== noticeHtml) {
       refs._canvasNoticeSig = noticeHtml;
       refs.canvasNotice.innerHTML = noticeHtml;
+    }
+  }
+
+  if (refs.canvasChatFab) {
+    const fabHtml = showCanvas && chatCollapsed && !detailCoversChat ? renderCanvasChatFab(room) : '';
+    if (refs._canvasChatFabSig !== fabHtml) {
+      refs._canvasChatFabSig = fabHtml;
+      refs.canvasChatFab.innerHTML = fabHtml;
     }
   }
 
@@ -887,6 +929,7 @@ export function renderRoomCanvasHeaderControls(room) {
   const targetFile = resolveDefaultCanvasFile(catalog, viewState.file);
   const fileHist = historyForFile(catalog, targetFile);
   const menuOpen = ui.menu === 'canvas-menu';
+  const chatCollapsed = isCanvasChatCollapsed(room.id, nodeId);
   const homePref = readHomePref(room.id, nodeId);
   const isCanvasHome = homePref?.mode === 'canvas' && (homePref.file || 'index.html') === targetFile;
 
@@ -897,6 +940,7 @@ export function renderRoomCanvasHeaderControls(room) {
             <span>${esc(f.name.replace(/\.html?$/i, ''))}</span>${activeCanvas && viewState.file === f.name ? icon('check', 14) : ''}
           </button>`
         ).join('') + '<div class="context-menu-sep"></div>' : ''}
+        ${activeCanvas ? `<button type="button" role="menuitem" data-action="canvas-chat-toggle">${icon('panel', 15)}<span>${chatCollapsed ? '展开右侧对话栏' : '收起对话栏（全屏看画布）'}</span></button>` : ''}
         <button type="button" role="menuitem" data-action="canvas-design-start">${icon('edit', 15)}<span>${hasCanvas ? '让 AI 改页面' : '让 AI 定制画布'}</span></button>
         <button type="button" role="menuitem" data-action="canvas-apply-workbench">${icon('layers', 15)}<span>套用工作台模板</span></button>
         ${hasCanvas ? `<button type="button" role="menuitem" data-action="canvas-set-home">${icon('pin', 15)}<span>${isCanvasHome ? '恢复群聊为默认首页' : '设此画布为本端首页'}</span></button>` : ''}
@@ -1064,6 +1108,35 @@ export const canvasActions = {
       pending.reject(err);
     }
   },
+  'canvas-chat-collapse'() {
+    const room = roomById(ui.roomId);
+    if (!room) return;
+    setCanvasChatCollapsed(room.id, true);
+    ui.menu = null;
+    render();
+  },
+  'canvas-chat-expand'() {
+    const room = roomById(ui.roomId);
+    if (!room) return;
+    setCanvasChatCollapsed(room.id, false);
+    if (ui.detailOpen) ui.detailOpen = false;
+    ui.menu = null;
+    render();
+    requestAnimationFrame(() => {
+      const msgEl = $('.messages');
+      if (msgEl) msgEl.scrollTop = msgEl.scrollHeight;
+      $('#message-input')?.focus();
+    });
+  },
+  'canvas-chat-toggle'() {
+    const room = roomById(ui.roomId);
+    if (!room) return;
+    const next = !isCanvasChatCollapsed(room.id);
+    setCanvasChatCollapsed(room.id, next);
+    if (!next && ui.detailOpen) ui.detailOpen = false;
+    ui.menu = null;
+    render();
+  },
   'canvas-prefill-send'() {
     const room = roomById(ui.roomId);
     if (!room) return;
@@ -1071,6 +1144,10 @@ export const canvasActions = {
     const pending = pendingCanvasSendByRoom.get(key);
     if (!pending) return;
     pendingCanvasSendByRoom.delete(key);
+    if (isRoomCanvasActive(room.id)) {
+      setCanvasChatCollapsed(room.id, false);
+      if (ui.detailOpen) ui.detailOpen = false;
+    }
     const ck = composerKey(room.id);
     const savedDraft = captureNormalDraft(ck);
     delete ui.canvasDesignModeByRoom[ck];
@@ -1146,6 +1223,10 @@ export const canvasActions = {
       return;
     }
     const ck = composerKey(room.id);
+    if (isRoomCanvasActive(room.id)) {
+      setCanvasChatCollapsed(room.id, false);
+      if (ui.detailOpen) ui.detailOpen = false;
+    }
     const catalog = getRoomCanvasCatalog(room.id);
     const prev = getRoomCanvasViewState(room.id);
     const targetFile = resolveDefaultCanvasFile(catalog, prev.file);

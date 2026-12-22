@@ -12,7 +12,8 @@ import { parseSingleElement, reconcileKeyedChildren } from './reconcile.js';
 import { renderDetailPanel } from './room-details.js';
 import {
   disposeAllCanvasesExcept, getRoomCanvasCatalog, getRoomCanvasViewState,
-  patchRoomCanvasStage, renderRoomCanvasHeaderControls,
+  installCanvasSplitResizer, isCanvasChatCollapsed, patchRoomCanvasStage,
+  renderRoomCanvasHeaderControls,
 } from './room-canvas/sandbox-host.js';
 import { captureChatScroll, installChatScrollTracking, restoreChatScroll } from './scroll.js';
 import {
@@ -142,20 +143,40 @@ function mountChatLayout(main, { room, viewKey, archived, isReady, isCompanion, 
       <section class="conversation">
         <div class="floating-header"></div>
         <div class="room-canvas-notice-host"></div>
-        <div class="messages ${isGroup ? 'group-messages' : ''} ${isHub ? 'is-hub-messages' : ''}" role="log" aria-label="聊天记录"></div>
-        <div class="room-canvas-stage" hidden></div>
-        <div class="prompts-host" style="display:contents"></div>
-        ${composerHtml}
+        <div class="conversation-split">
+          <div class="room-canvas-stage" hidden></div>
+          <div class="canvas-split-resizer" role="separator" aria-orientation="vertical" aria-label="拖动调整画布与对话栏宽度" title="拖动调整宽度，双击还原默认" hidden></div>
+          <div class="chat-pane">
+            <div class="chat-pane-head" hidden>
+              <span class="chat-pane-title">${icon('chat', 14)}<span>群聊与指令</span></span>
+              <div class="chat-pane-head-actions">
+                <button type="button" class="icon-button chat-pane-design-btn" data-action="canvas-design-start" title="让 AI 改页面" aria-label="让 AI 改页面">${icon('edit', 14)}</button>
+                <button type="button" class="icon-button chat-pane-collapse-btn" data-action="canvas-chat-collapse" title="收起对话栏（全屏看画布）" aria-label="收起对话栏">${icon('chevronRight', 15)}</button>
+              </div>
+            </div>
+            <div class="messages ${isGroup ? 'group-messages' : ''} ${isHub ? 'is-hub-messages' : ''}" role="log" aria-label="聊天记录"></div>
+            <div class="prompts-host" style="display:contents"></div>
+            ${composerHtml}
+          </div>
+        </div>
+        <div class="canvas-chat-fab-host"></div>
       </section>
     </div>`;
   main.dataset.viewKey = viewKey;
   main._usageSig = null;
   const layout = main.firstElementChild;
   layout._refs = {
+    layout,
+    conversation: $('.conversation', layout),
+    split: $('.conversation-split', layout),
     header: $('.floating-header', layout),
     canvasNotice: $('.room-canvas-notice-host', layout),
-    messages: $('.messages', layout),
     canvasStage: $('.room-canvas-stage', layout),
+    canvasResizer: $('.canvas-split-resizer', layout),
+    chatPane: $('.chat-pane', layout),
+    chatPaneHead: $('.chat-pane-head', layout),
+    canvasChatFab: $('.canvas-chat-fab-host', layout),
+    messages: $('.messages', layout),
     promptsHost: $('.prompts-host', layout),
     banners: $('.composer-banners', layout),
     shellWrap: $('.composer-shell-wrap', layout),
@@ -168,6 +189,7 @@ function mountChatLayout(main, { room, viewKey, archived, isReady, isCompanion, 
     tools: $('.composer-tools', layout),
     sendBtn: $('.composer-send', layout),
   };
+  installCanvasSplitResizer(layout._refs);
   if (layout._refs.input) {
     closeComposerMentionPopover();
     setComposerEditorValue(layout._refs.input, ui.drafts[composerKey(room.id)] || '', room);
@@ -214,7 +236,7 @@ function patchChatHeader(refs, { room, title, archived, members, bot, liveWork, 
   const canvasCatalog = isHub || archived ? null : getRoomCanvasCatalog(room.id);
   const canvasView = isHub || archived ? null : getRoomCanvasViewState(room.id);
   const canvasSig = canvasCatalog
-    ? `${canvasCatalog.files.map(f => f.name).join(',')}|${canvasCatalog.history.length}|${canvasView?.mode || 'chat'}|${canvasView?.file || ''}|${ui.menu === 'canvas-menu' ? 1 : 0}`
+    ? `${canvasCatalog.files.map(f => f.name).join(',')}|${canvasCatalog.history.length}|${canvasView?.mode || 'chat'}|${canvasView?.file || ''}|${isCanvasChatCollapsed(room.id) ? 1 : 0}|${ui.menu === 'canvas-menu' ? 1 : 0}`
     : '';
   const headerSig = `${room.id}|${title}|${archived}|${room.room_lifecycle || ''}|${members.length}|${liveWork ? `${liveWork.headerText}|${liveWork.startedAt}|${liveWork.hasWaitingInput}|${liveWork.isQuiet}` : ''}|${isHub ? `${activeHubFilter}|${ui.menu === 'hub-filter'}` : ''}|${!!ui.detailOpen}|${bot ? botActivity(bot).text : ''}|${headerAvatarState}|${speedSig}|${canvasSig}`;
   if (refs._headerSig !== headerSig) {

@@ -182,10 +182,10 @@ html.dark .canvas-mode-btn.is-active {
   margin: 4px 6px;
 }
 
-/* Sandboxed canvas middle stage & recovery banner */
+/* Sandboxed canvas split workspace & collapsible right chat pane */
 .room-canvas-notice-host {
   position: relative;
-  z-index: 3;
+  z-index: 6;
   flex: 0 0 auto;
 }
 .room-canvas-notice-host:not(:empty) {
@@ -194,12 +194,263 @@ html.dark .canvas-mode-btn.is-active {
 .room-canvas-notice-host:empty {
   display: none;
 }
-.room-canvas-notice-host:not(:empty) ~ .messages {
+.room-canvas-notice-host:not(:empty) ~ .conversation-split .messages {
   padding-top: 8px;
 }
-.room-canvas-notice-host:not(:empty) ~ .room-canvas-stage {
+.conversation.is-canvas-split .room-canvas-notice-host:not(:empty) ~ .conversation-split {
   padding-top: 0;
 }
+
+.conversation-split {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: row;
+  position: relative;
+}
+.conversation.is-canvas-split .conversation-split {
+  padding-top: var(--chat-header-height, 68px);
+}
+.conversation.is-canvas-split .floating-header::before {
+  background: var(--bg);
+  inset: 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.chat-pane {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+.chat-pane-head[hidden] {
+  display: none !important;
+}
+
+/* Split mode: Left Canvas + Resizer + Right Chat Pane */
+.conversation.is-canvas-split .room-canvas-stage {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-top: 0;
+}
+.conversation.is-canvas-split .chat-pane {
+  flex: 0 0 var(--canvas-chat-width, 390px);
+  width: var(--canvas-chat-width, 390px);
+  max-width: 55%;
+  min-width: 280px;
+  border-left: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface, var(--bg)) 52%, var(--bg));
+}
+html.dark .conversation.is-canvas-split .chat-pane {
+  background: color-mix(in srgb, rgba(22, 25, 33, 0.92) 70%, var(--bg));
+}
+.conversation.is-canvas-split.is-canvas-chat-collapsed .chat-pane,
+.conversation.is-canvas-split.is-canvas-chat-collapsed .canvas-split-resizer {
+  display: none !important;
+}
+
+.chat-pane-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 40px;
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: calc(12px * var(--ui-font-scale, 1));
+}
+.chat-pane-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.chat-pane-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.chat-pane-head-actions .icon-button {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}
+
+/* Compact, crisp side-column typography inside split chat pane */
+.conversation.is-canvas-split .chat-pane .messages {
+  padding: 12px 14px 12px;
+}
+.conversation.is-canvas-split .chat-pane .chat-message {
+  margin: 0 0 16px;
+  gap: 8px;
+}
+.conversation.is-canvas-split .chat-pane .chat-message.continuation {
+  margin-top: -10px;
+}
+.conversation.is-canvas-split .chat-pane .bubble-column,
+.conversation.is-canvas-split .chat-pane .chat-message.in-group .bubble-column,
+.conversation.is-canvas-split .chat-pane .chat-message.outgoing .bubble-column {
+  max-width: 92%;
+}
+.conversation.is-canvas-split .chat-pane .message-avatar-button,
+.conversation.is-canvas-split .chat-pane .message-avatar-spacer {
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+}
+.conversation.is-canvas-split .chat-pane .message-avatar-button .bot-avatar,
+.conversation.is-canvas-split .chat-pane .message-avatar-button .summon-bot-face {
+  width: 30px !important;
+  height: 30px !important;
+}
+.conversation.is-canvas-split .chat-pane .composer-wrap {
+  padding: 4px 12px 12px;
+}
+.conversation.is-canvas-split .chat-pane .composer-shell-wrap {
+  max-width: none;
+}
+
+/* Vertical drag-to-resize handle */
+.canvas-split-resizer {
+  flex: 0 0 6px;
+  width: 6px;
+  margin-left: -3px;
+  margin-right: -3px;
+  cursor: col-resize;
+  position: relative;
+  z-index: 5;
+  background: transparent;
+  touch-action: none;
+}
+.canvas-split-resizer[hidden] {
+  display: none !important;
+}
+.canvas-split-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  background: transparent;
+  transition: background 140ms ease;
+}
+.canvas-split-resizer:hover::after,
+.conversation.is-resizing-canvas-split .canvas-split-resizer::after {
+  background: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.conversation.is-resizing-canvas-split {
+  user-select: none;
+  cursor: col-resize;
+}
+.conversation.is-resizing-canvas-split .room-canvas-frame {
+  pointer-events: none !important;
+}
+
+/* Floating bottom-right pill when right chat pane is collapsed (fullscreen canvas) */
+.canvas-chat-fab-host:empty {
+  display: none;
+}
+.canvas-chat-fab {
+  position: absolute;
+  right: 20px;
+  bottom: 20px;
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--pill-bg, rgba(255, 255, 255, 0.92));
+  backdrop-filter: var(--pill-backdrop, blur(14px));
+  -webkit-backdrop-filter: var(--pill-backdrop, blur(14px));
+  border: 1px solid var(--pill-border, var(--line));
+  box-shadow: var(--pill-specular, inset 0 1px 0 rgba(255, 255, 255, 0.4)), 0 8px 28px rgba(0, 0, 0, 0.14);
+}
+html.dark .canvas-chat-fab {
+  background: rgba(24, 27, 35, 0.9);
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+.canvas-chat-fab-main,
+.canvas-chat-fab-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+.canvas-chat-fab-edit {
+  color: var(--muted);
+  padding: 0 11px;
+}
+.canvas-chat-fab-main:hover,
+.canvas-chat-fab-edit:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.canvas-chat-fab-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--line);
+  margin: 0 2px;
+}
+.canvas-chat-fab .unread-count {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.canvas-chat-fab .unread-dot,
+.canvas-fab-pending-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--warn, #d97706);
+  flex: none;
+}
+
+/* Narrow windows: right chat pane slides over as a frosted glass drawer */
+@media (max-width: 900px) {
+  .conversation.is-canvas-split .canvas-split-resizer {
+    display: none !important;
+  }
+  .conversation.is-canvas-split:not(.is-canvas-chat-collapsed) .chat-pane {
+    position: absolute;
+    inset: var(--chat-header-height, 68px) 0 0 auto;
+    width: min(92vw, 390px);
+    max-width: 92vw;
+    z-index: 15;
+    box-shadow: -14px 0 38px rgba(0, 0, 0, 0.22);
+    background: var(--bg);
+  }
+  .conversation.is-canvas-split .room-canvas-notice-host:not(:empty) ~ .conversation-split .chat-pane {
+    top: 0;
+  }
+}
+
 .canvas-recovery-banner,
 .canvas-update-banner,
 .canvas-send-confirm-banner {
