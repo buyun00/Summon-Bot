@@ -145,6 +145,321 @@ function buildDeltaTurnPrompt({ deltaLines, batchText }) {
   ].join('\n\n');
 }
 
+function resolveEngineBatch(runner, entry, bot, roomId) {
+  const liveBot = runner.platform.store.get('platform-bots', bot.id) || bot;
+  const botWithInstructions = { ...liveBot, instructions: readBotInstructions(runner.platform.dataRoot, liveBot) };
+  const room = runner.platform.room.room(roomId, bot.id);
+  const hasWorkspace = roomHasInspectableAttachedWorkspace(runner.platform, roomId);
+  entry.hasWorkspace = hasWorkspace;
+  // #10: Always pass bot.id to deepTrack.get so concurrent peer researchers never overwrite or read each other's sessions!
+  const sticky = runner.deepTrack.get(roomId, Date.now(), bot.id);
+  const target = sticky?.lead_bot_id === bot.id && sticky?.backend === 'engine'
+    ? sticky.target_snapshot
+    : runner.platform.models?.resolveDeepTrack?.(liveBot, { roomId, hasWorkspace, needsCodeInspection: false, allowEngine: true });
+  return { liveBot, botWithInstructions, room, hasWorkspace, sticky, target };
+}
+
+function readEngineBatch({ runner, bot, roomId, batch, target }) {
+  const beforePct = target.tank_id ? runner.platform.models?.tankPercentFor?.(target.tank_id) : null;
+  const currentUserName = userDisplayName(runner.platform.dataRoot);
+  const batchSeqs = batch.map(r => r.event?.sequence).filter(Number.isSafeInteger);
+  const maxBatchSeq = batchSeqs.length ? Math.max(...batchSeqs) : 0;
+  const latestEnd = Math.max(runner.platform.room.observationEnd(roomId, bot.id), maxBatchSeq);
+  const snapshot = runner.platform.room.publicHistory(roomId, bot.id, latestEnd);
+  const msgById = new Map((snapshot.messages || []).map(m => [m.id, m]));
+  const batchLines = batch.map(route => {
+    const stored = msgById.get(route.event_id);
+    return stored
+      ? formatHistoryLine(stored, currentUserName)
+      : formatRoomMessage(route.event || {}, currentUserName, { includeDetails: true });
+  }).join('\n');
+  return { beforePct, currentUserName, maxBatchSeq, snapshot, msgById, batchLines };
+}
+
+function startEngineHeartbeat({ runner, entry, bot, roomId, hasWorkspace }) {
+  const baseStatus = hasWorkspace ? '正在只读研判源码与方案' : '正在深度研究方案';
+  runner.presence.setLiveActivity(bot.id, roomId, { phase: 'thinking', text: baseStatus });
+
+  const heartbeat = setInterval(() => {
+    if (!entry.settled && !entry.controller.signal.aborted) {
+      runner.presence.touchLiveActivity(bot.id, roomId);
+    }
+  }, 20_000);
+  heartbeat.unref?.();
+  return heartbeat;
+}
+
+function createEngineExecutionContext({ entry, bot, roomId, batch, liveBot }) {
+  const actor = botRef(bot.id);
+  const botVersion = liveBot.control?.control_version;
+  const roomSpace = { kind: 'room', id: roomId };
+  const execContext = {
+    actor,
+    execution_actor: actor,
+    submitted_by: actor,
+    controls: [{ target: actor, control_version: botVersion }],
+    signal: entry.controller.signal,
+    conversation: { id: keyOf('deep_engine', bot.id, roomId), kind: 'deep_engine', bot_id: bot.id, space: roomSpace },
+    origin: { bot_id: bot.id, conversation_kind: 'deep_engine', event_ids: batch.map(r => r.event_id), space: roomSpace },
+  };
+  return execContext;
+}
+
+function selectReusableSession({ runner, bot, roomId, batch, sticky, target, msgById }) {
+  const liveTasks = (runner.platform.tasks?.rawForRoom?.(roomId) || []).filter(t => ['active', 'waiting'].includes(t.status));
+  const batchTaskId = batch.map(r => r.event?.task_id || msgById.get(r.event_id)?.taskId).find(Boolean) || null;
+  const linkedTask = (batchTaskId ? liveTasks.find(t => t.id === batchTaskId) : null)
+    || (liveTasks.length === 1 ? liveTasks[0] : null);
+  const linkedTaskId = linkedTask?.id || null;
+  const linkedGoalRev = linkedTask?.goal_revision || 1;
+
+  const existingSessionId = sticky?.engine_session_id || null;
+  const existingSession = existingSessionId ? runner.platform.executions.record({ kind: 'session', id: existingSessionId }) : null;
+  // #10: Verify existingSession belongs to THIS bot AND matches current task_id + goal_revision before reusing!
+  const canReuse = Boolean(
+    existingSession &&
+    (existingSession.bot_id === bot.id || existingSession.owner?.id === bot.id) &&
+    existingSession.internal_deep_discuss === true &&
+    existingSession.engine === target.engine_id &&
+    existingSession.control?.state === 'active' &&
+    !existingSession.authority_revoked &&
+    existingSession.can_continue === true &&
+    (existingSession.task_id || null) === linkedTaskId &&
+    (existingSession.goal_revision || 1) === linkedGoalRev,
+  );
+  return { linkedTask, linkedTaskId, linkedGoalRev, existingSession, canReuse };
+}
+
+function armOutcomeWaiter(entry) {
+  return new Promise((resolveOutcome, rejectOutcome) => {
+    entry.resolveOutcome = resolveOutcome;
+    const timer = setTimeout(() => {
+      if (!entry.settled) {
+        entry.settled = true;
+        rejectOutcome(runtimeFailure('deep_engine_timeout', 'Deep discussion engine timed out', 504));
+      }
+    }, ENGINE_TURN_TIMEOUT_MS);
+    timer.unref?.();
+    const onAbort = () => {
+      clearTimeout(timer);
+      if (!entry.settled) {
+        entry.settled = true;
+        rejectOutcome(entry.controller.signal.reason || runtimeFailure('execution_interrupted', 'Cancelled', 409));
+      }
+    };
+    if (entry.controller.signal.aborted) onAbort();
+    else entry.controller.signal.addEventListener('abort', onAbort, { once: true });
+    const origResolve = resolveOutcome;
+    entry.resolveOutcome = facts => {
+      clearTimeout(timer);
+      entry.controller.signal.removeEventListener('abort', onAbort);
+      origResolve(facts);
+    };
+  });
+}
+
+function prepareFollowUp({ runner, batch, room, sticky, currentUserName, snapshot, msgById, batchLines, execContext }) {
+  const syncedSeq = sticky?.synced_seq || 0;
+  const deltaMsgs = (snapshot.messages || []).filter(m => Number.isSafeInteger(m.sequence) && m.sequence > syncedSeq);
+  const deltaLines = deltaMsgs.map(m => formatHistoryLine(m, currentUserName)).join('\n');
+  const prompt = buildDeltaTurnPrompt({ deltaLines, batchText: batchLines });
+  const resourceRefs = collectBatchResourceRefs(batch, msgById, room, false);
+  const { record: call } = runner.platform.calls.begin('send_input', execContext);
+  return { prompt, resourceRefs, call };
+}
+
+function prepareFirstTurn({ runner, roomId, batch, botWithInstructions, room, hasWorkspace, currentUserName, snapshot, msgById,
+  batchLines, execContext }) {
+  const projectMemoryCatalog = summarizeMemoryCatalog(runner.platform.dataRoot, 'room', { roomId });
+  const hostExperienceCatalog = summarizeMemoryCatalog(runner.platform.dataRoot, 'host_experience');
+  const knowledgeIndexFile = knowledgeIndexPath(runner.platform.dataRoot);
+  const roomWs = runner.platform.roomWorkspaces?.(roomId)?.all || [];
+  const prompt = buildFirstTurnPrompt({
+    bot: botWithInstructions,
+    room,
+    snapshot,
+    projectMemoryCatalog,
+    hostExperienceCatalog,
+    knowledgeIndexFile,
+    currentUserName,
+    batchText: batchLines,
+    hasWorkspace,
+    roomWorkspaces: roomWs,
+  });
+  const resourceRefs = collectBatchResourceRefs(batch, msgById, room, true);
+  const { record: call } = runner.platform.calls.begin('open_session', execContext);
+  return { prompt, resourceRefs, call };
+}
+
+function openResearchSession({ runner, hasWorkspace, target, execContext, linkedTask, linkedGoalRev, prompt, resourceRefs, call }) {
+  return runner.platform.executions.open({
+    engine: target.engine_id,
+    tier: 'deep',
+    access: 'read',
+    private_work: true,
+    internal_deep_discuss: true,
+    ...(linkedTask ? { task_id: linkedTask.id, goal_revision: linkedGoalRev } : {}),
+    work_summary: hasWorkspace ? '只读源码深度研究' : '专项深度研究',
+    input: {
+      text: prompt,
+      ...(target.model_id ? { model: target.model_id } : {}),
+      ...(target.effort ? { effort: target.effort } : {}),
+    },
+    ...(resourceRefs.length ? { resource_refs: resourceRefs } : {}),
+  }, execContext, call);
+}
+
+function trackOpenedSession({ runner, entry, bot, roomId, activeSessionId, openRes }) {
+  const returnedId = openRes?.target?.id || openRes?.id || activeSessionId;
+  if (returnedId !== activeSessionId) {
+    runner.bySessionId.delete(activeSessionId);
+    activeSessionId = returnedId;
+    entry.sessionId = activeSessionId;
+    runner.bySessionId.set(activeSessionId, entry);
+  }
+  runner.deepTrack.updateEngineSession(roomId, { sessionId: activeSessionId, botId: bot.id });
+  return activeSessionId;
+}
+
+function handleFailedTurn({ runner, inbox, bot, roomId, batch, target, facts }) {
+  const failCode = facts?.code || (facts?.status === 'stopped' ? 'execution_interrupted' : 'deep_engine_failed');
+  if (failCode === 'execution_interrupted' || facts?.status === 'stopped') return;
+  runner.deepTrack.resetEngineSession(roomId, bot.id);
+  if (['quota_exhausted', 'auth_expired', 'exec_timeout', 'deep_engine_failed'].includes(failCode)) {
+    runner.platform.models?.markDeepCooldown?.(target.candidate_key, failCode);
+  }
+  runner.fallbackRoutes(inbox, bot, roomId, batch, target.fallback || null, failCode);
+  return;
+}
+
+function handleLaunchError({ runner, entry, inbox, bot, roomId, batch, target, error }) {
+  const abortCode = error?.code || entry.controller.signal.reason?.code || null;
+  if (entry.controller.signal.aborted || ['execution_interrupted', 'bot_paused', 'updating', 'runtime_closed', 'cancelled'].includes(abortCode)) {
+    return;
+  }
+  runner.deepTrack.resetEngineSession(roomId, bot.id);
+  if (target?.candidate_key) {
+    runner.platform.models?.markDeepCooldown?.(target.candidate_key, abortCode || 'launch_failed', 15 * 60_000);
+  }
+  runner.fallbackRoutes(inbox, bot, roomId, batch, target?.fallback || null, abortCode || 'deep_engine_error');
+}
+
+function parseEngineOutcome(facts) {
+  const outputObj = facts?.output && typeof facts.output === 'object' && !Array.isArray(facts.output) ? facts.output : null;
+  const spilledOutputFile = typeof outputObj?.output_file === 'string' && outputObj.output_file.trim()
+    ? outputObj.output_file.trim()
+    : null;
+  const outputText = typeof facts?.output === 'string'
+    ? facts.output
+    : (typeof outputObj?.text === 'string' ? outputObj.text : '');
+  const formatted = formatDeepReplyForRoom(outputText);
+  const hasValidOutput = Boolean(spilledOutputFile || formatted.text || formatted.details);
+  return { outputObj, spilledOutputFile, formatted, hasValidOutput };
+}
+
+function publishResearch({ runner, bot, roomId, batch, linkedTaskId, linkedGoalRev, activeSessionId, outputObj, spilledOutputFile,
+  formatted }) {
+  const originMsg = batch.find(r => r.event?.author?.kind === 'user')?.event_id || batch.at(-1)?.event_id || null;
+  // All deep_engine research findings return privately to THIS Bot's core main conversation (never bypass main with direct room.send).
+  const roomRec = runner.platform.store?.get?.('rooms', roomId);
+  if (roomRec && runner.platform.tasks?.enqueueStewardEvent) {
+    const matterKey = batch.find(r => r.fast_read_matter_key)?.fast_read_matter_key || 'default';
+    const fullFindings = formatted.details
+      ? `${formatted.text}\n\n${formatted.details}`
+      : formatted.text;
+    let findingsFile = spilledOutputFile;
+    let findingsTotalChars = outputObj?.total_chars ?? fullFindings.length;
+    let findingsTotalLines = outputObj?.total_lines ?? null;
+    if (!findingsFile && fullFindings.length > 24_000 && runner.platform?.dataRoot) {
+      try {
+        const dir = join(runner.platform.dataRoot, 'capabilities', 'tool-spills');
+        mkdirSync(dir, { recursive: true });
+        const targetFile = join(dir, `research-findings-${String(activeSessionId || Date.now()).replace(/[^A-Za-z0-9._-]/g, '_')}-${Date.now()}.md`);
+        writeFileSync(targetFile, fullFindings, 'utf8');
+        findingsFile = targetFile;
+      } catch {}
+    }
+    runner.platform.tasks.enqueueStewardEvent(roomRec, bot.id, {
+      id: `research_findings:${roomId}:${bot.id}:${Date.now()}`,
+      type: 'research.findings',
+      matter_key: matterKey,
+      session_id: activeSessionId,
+      origin_message_id: originMsg,
+      ...(linkedTaskId ? { task_id: linkedTaskId, goal_revision: linkedGoalRev } : {}),
+      ...(findingsFile ? {
+        findings_file: findingsFile,
+        findings_total_chars: findingsTotalChars,
+        ...(findingsTotalLines != null ? { findings_total_lines: findingsTotalLines } : {}),
+        ...(Array.isArray(outputObj?.artifacts) && outputObj.artifacts.length ? { artifacts: outputObj.artifacts } : {}),
+        summary: outputObj?.note || `完整研究报告（共 ${findingsTotalChars} 字符）已无损写入文件：${findingsFile}，请使用 read 或 exec 读取全文。`,
+      } : {
+        summary: formatted.text,
+        ...(formatted.details ? { details: formatted.details } : {}),
+        ...(Array.isArray(outputObj?.artifacts) && outputObj.artifacts.length ? { artifacts: outputObj.artifacts } : {}),
+      }),
+      guidance: '只读深度研究已完成并传回证据、权衡与缺口；请由你的核心主对话结合群状态、用户原话与平台工具决定公开发言、提案、纠偏或派工。',
+      revision: 1,
+    });
+    runner.runtime?.wake?.();
+  }
+  return roomRec;
+}
+
+function settleEngineBatch({ runner, inbox, bot, roomId, batch, target, beforePct, maxBatchSeq, canReuse, activeSessionId, facts,
+  formatted, roomRec }) {
+  const newSyncedSeq = maxBatchSeq;
+
+  const processedEventIds = [];
+  let maxPos = null;
+  inbox.store.transaction(() => {
+    for (const route of batch) {
+      const live = inbox.store.getRecord(R.route, route.id);
+      if (!live || live.state !== 'pending' || live.run_id) continue;
+      inbox.store.putRecord(R.route, {
+        ...live,
+        state: 'processed',
+        processed_at: now(),
+      });
+      processedEventIds.push(route.event_id);
+      const seq = route.event?.sequence ?? 0;
+      if (Number.isSafeInteger(seq) && (!maxPos || seq > maxPos.sequence)) {
+        maxPos = { id: route.event_id, sequence: seq };
+      }
+    }
+  });
+
+  if (processedEventIds.length) {
+    runner.ledger.consumeDeliveries(inbox, processedEventIds);
+    if (maxPos) {
+      runner.platform.deliveries.advanceObservationQuiet(bot.id, roomId, maxPos, processedEventIds);
+      const base = runner.platform.store.get(wakeupRecords, keyOf('room_base', bot.id, roomId));
+      if (base?.observation && base.enabled && base.member_active !== false && !base.observation.pending) {
+        runner.platform.deliveries.queueDueObservation(base);
+      }
+    }
+  }
+
+  runner.deepTrack.updateEngineSession(roomId, { sessionId: activeSessionId, syncedSeq: newSyncedSeq, botId: bot.id });
+  if (target.tank_id && Number.isFinite(beforePct)) {
+    const afterPct = runner.platform.models?.tankPercentFor?.(target.tank_id);
+    if (Number.isFinite(afterPct)) {
+      runner.platform.models?.recordDeepBurn?.(target.tank_id, beforePct, afterPct);
+    }
+  }
+
+  runner.emit('deep_engine.completed', {
+    bot_id: bot.id,
+    room_id: roomId,
+    session_id: activeSessionId,
+    engine: target.engine_id,
+    model: facts?.reported_model || target.model_id,
+    effort: facts?.reported_effort || target.effort,
+    reused: canReuse,
+    folded: Boolean(formatted.details),
+    delivered_to_main: Boolean(roomRec && runner.platform.tasks?.enqueueStewardEvent),
+  });
+}
+
 export class DeepEngineRunner {
   constructor({ platform, runtime, deepTrack, presence, ledger, emit, clean }) {
     this.platform = platform;
@@ -233,124 +548,33 @@ export class DeepEngineRunner {
   }
 
   async runBatch(entry, inbox, bot, roomId, batch) {
-    const liveBot = this.platform.store.get('platform-bots', bot.id) || bot;
-    const botWithInstructions = { ...liveBot, instructions: readBotInstructions(this.platform.dataRoot, liveBot) };
-    const room = this.platform.room.room(roomId, bot.id);
-    const hasWorkspace = roomHasInspectableAttachedWorkspace(this.platform, roomId);
-    entry.hasWorkspace = hasWorkspace;
-    // #10: Always pass bot.id to deepTrack.get so concurrent peer researchers never overwrite or read each other's sessions!
-    const sticky = this.deepTrack.get(roomId, Date.now(), bot.id);
-    const target = sticky?.lead_bot_id === bot.id && sticky?.backend === 'engine'
-      ? sticky.target_snapshot
-      : this.platform.models?.resolveDeepTrack?.(liveBot, { roomId, hasWorkspace, needsCodeInspection: false, allowEngine: true });
+    const { liveBot, botWithInstructions, room, hasWorkspace, sticky, target } = resolveEngineBatch(this, entry, bot, roomId);
 
     if (!target || target.mode !== 'engine') {
       this.fallbackRoutes(inbox, bot, roomId, batch, target?.mode === 'chat' ? target : null, 'target_changed');
       return;
     }
 
-    const beforePct = target.tank_id ? this.platform.models?.tankPercentFor?.(target.tank_id) : null;
-    const currentUserName = userDisplayName(this.platform.dataRoot);
-    const batchSeqs = batch.map(r => r.event?.sequence).filter(Number.isSafeInteger);
-    const maxBatchSeq = batchSeqs.length ? Math.max(...batchSeqs) : 0;
-    const latestEnd = Math.max(this.platform.room.observationEnd(roomId, bot.id), maxBatchSeq);
-    const snapshot = this.platform.room.publicHistory(roomId, bot.id, latestEnd);
-    const msgById = new Map((snapshot.messages || []).map(m => [m.id, m]));
-    const batchLines = batch.map(route => {
-      const stored = msgById.get(route.event_id);
-      return stored
-        ? formatHistoryLine(stored, currentUserName)
-        : formatRoomMessage(route.event || {}, currentUserName, { includeDetails: true });
-    }).join('\n');
+    const { beforePct, currentUserName, maxBatchSeq, snapshot, msgById, batchLines } = readEngineBatch({ runner: this, bot, roomId, batch, target });
 
-    const baseStatus = hasWorkspace ? '正在只读研判源码与方案' : '正在深度研究方案';
-    this.presence.setLiveActivity(bot.id, roomId, { phase: 'thinking', text: baseStatus });
+    let heartbeat = startEngineHeartbeat({ runner: this, entry, bot, roomId, hasWorkspace });
 
-    let heartbeat = setInterval(() => {
-      if (!entry.settled && !entry.controller.signal.aborted) {
-        this.presence.touchLiveActivity(bot.id, roomId);
-      }
-    }, 20_000);
-    heartbeat.unref?.();
-
-    const actor = botRef(bot.id);
-    const botVersion = liveBot.control?.control_version;
-    const roomSpace = { kind: 'room', id: roomId };
-    const execContext = {
-      actor,
-      execution_actor: actor,
-      submitted_by: actor,
-      controls: [{ target: actor, control_version: botVersion }],
-      signal: entry.controller.signal,
-      conversation: { id: keyOf('deep_engine', bot.id, roomId), kind: 'deep_engine', bot_id: bot.id, space: roomSpace },
-      origin: { bot_id: bot.id, conversation_kind: 'deep_engine', event_ids: batch.map(r => r.event_id), space: roomSpace },
-    };
+    const execContext = createEngineExecutionContext({ entry, bot, roomId, batch, liveBot });
 
     try {
-      const liveTasks = (this.platform.tasks?.rawForRoom?.(roomId) || []).filter(t => ['active', 'waiting'].includes(t.status));
-      const batchTaskId = batch.map(r => r.event?.task_id || msgById.get(r.event_id)?.taskId).find(Boolean) || null;
-      const linkedTask = (batchTaskId ? liveTasks.find(t => t.id === batchTaskId) : null)
-        || (liveTasks.length === 1 ? liveTasks[0] : null);
-      const linkedTaskId = linkedTask?.id || null;
-      const linkedGoalRev = linkedTask?.goal_revision || 1;
+      const { linkedTask, linkedTaskId, linkedGoalRev, existingSession, canReuse } = selectReusableSession({ runner: this, bot, roomId, batch, sticky, target, msgById });
 
-      const existingSessionId = sticky?.engine_session_id || null;
-      const existingSession = existingSessionId ? this.platform.executions.record({ kind: 'session', id: existingSessionId }) : null;
-      // #10: Verify existingSession belongs to THIS bot AND matches current task_id + goal_revision before reusing!
-      const canReuse = Boolean(
-        existingSession &&
-        (existingSession.bot_id === bot.id || existingSession.owner?.id === bot.id) &&
-        existingSession.internal_deep_discuss === true &&
-        existingSession.engine === target.engine_id &&
-        existingSession.control?.state === 'active' &&
-        !existingSession.authority_revoked &&
-        existingSession.can_continue === true &&
-        (existingSession.task_id || null) === linkedTaskId &&
-        (existingSession.goal_revision || 1) === linkedGoalRev,
-      );
-
-      let outcomePromise;
-      const armOutcomeWaiter = () => new Promise((resolveOutcome, rejectOutcome) => {
-        entry.resolveOutcome = resolveOutcome;
-        const timer = setTimeout(() => {
-          if (!entry.settled) {
-            entry.settled = true;
-            rejectOutcome(runtimeFailure('deep_engine_timeout', 'Deep discussion engine timed out', 504));
-          }
-        }, ENGINE_TURN_TIMEOUT_MS);
-        timer.unref?.();
-        const onAbort = () => {
-          clearTimeout(timer);
-          if (!entry.settled) {
-            entry.settled = true;
-            rejectOutcome(entry.controller.signal.reason || runtimeFailure('execution_interrupted', 'Cancelled', 409));
-          }
-        };
-        if (entry.controller.signal.aborted) onAbort();
-        else entry.controller.signal.addEventListener('abort', onAbort, { once: true });
-        const origResolve = resolveOutcome;
-        entry.resolveOutcome = facts => {
-          clearTimeout(timer);
-          entry.controller.signal.removeEventListener('abort', onAbort);
-          origResolve(facts);
-        };
-      });
-
-      let activeSessionId = null;
+      const turn = { runner: this, batch, room, currentUserName, snapshot, msgById, batchLines, execContext };
+      const { prompt, resourceRefs, call } = canReuse
+        ? prepareFollowUp({ ...turn, sticky })
+        : prepareFirstTurn({ ...turn, roomId, botWithInstructions, hasWorkspace });
+      let activeSessionId = canReuse ? existingSession.id : call.id;
+      entry.sessionId = activeSessionId;
+      entry.callId = call.id;
+      this.bySessionId.set(activeSessionId, entry);
+      const outcomePromise = armOutcomeWaiter(entry);
       let immediateFacts = null;
-
       if (canReuse) {
-        const syncedSeq = sticky?.synced_seq || 0;
-        const deltaMsgs = (snapshot.messages || []).filter(m => Number.isSafeInteger(m.sequence) && m.sequence > syncedSeq);
-        const deltaLines = deltaMsgs.map(m => formatHistoryLine(m, currentUserName)).join('\n');
-        const prompt = buildDeltaTurnPrompt({ deltaLines, batchText: batchLines });
-        const resourceRefs = collectBatchResourceRefs(batch, msgById, room, false);
-        const { record: call } = this.platform.calls.begin('send_input', execContext);
-        activeSessionId = existingSession.id;
-        entry.sessionId = activeSessionId;
-        entry.callId = call.id;
-        this.bySessionId.set(activeSessionId, entry);
-        outcomePromise = armOutcomeWaiter();
         const submitRes = await this.platform.executions.submit({
           target: { kind: 'session', id: activeSessionId },
           kind: 'next',
@@ -359,183 +583,26 @@ export class DeepEngineRunner {
         }, execContext, call);
         if (terminal.has(submitRes?.status)) immediateFacts = submitRes;
       } else {
-        const projectMemoryCatalog = summarizeMemoryCatalog(this.platform.dataRoot, 'room', { roomId });
-        const hostExperienceCatalog = summarizeMemoryCatalog(this.platform.dataRoot, 'host_experience');
-        const knowledgeIndexFile = knowledgeIndexPath(this.platform.dataRoot);
-        const roomWs = this.platform.roomWorkspaces?.(roomId)?.all || [];
-        const prompt = buildFirstTurnPrompt({
-          bot: botWithInstructions,
-          room,
-          snapshot,
-          projectMemoryCatalog,
-          hostExperienceCatalog,
-          knowledgeIndexFile,
-          currentUserName,
-          batchText: batchLines,
-          hasWorkspace,
-          roomWorkspaces: roomWs,
-        });
-        const resourceRefs = collectBatchResourceRefs(batch, msgById, room, true);
-        const { record: call } = this.platform.calls.begin('open_session', execContext);
-        activeSessionId = call.id;
-        entry.sessionId = activeSessionId;
-        entry.callId = call.id;
-        this.bySessionId.set(activeSessionId, entry);
-        outcomePromise = armOutcomeWaiter();
-        const openRes = await this.platform.executions.open({
-          engine: target.engine_id,
-          tier: 'deep',
-          access: 'read',
-          private_work: true,
-          internal_deep_discuss: true,
-          ...(linkedTask ? { task_id: linkedTask.id, goal_revision: linkedGoalRev } : {}),
-          work_summary: hasWorkspace ? '只读源码深度研究' : '专项深度研究',
-          input: {
-            text: prompt,
-            ...(target.model_id ? { model: target.model_id } : {}),
-            ...(target.effort ? { effort: target.effort } : {}),
-          },
-          ...(resourceRefs.length ? { resource_refs: resourceRefs } : {}),
-        }, execContext, call);
-        const returnedId = openRes?.target?.id || openRes?.id || activeSessionId;
-        if (returnedId !== activeSessionId) {
-          this.bySessionId.delete(activeSessionId);
-          activeSessionId = returnedId;
-          entry.sessionId = activeSessionId;
-          this.bySessionId.set(activeSessionId, entry);
-        }
-        this.deepTrack.updateEngineSession(roomId, { sessionId: activeSessionId, botId: bot.id });
+        const openRes = await openResearchSession({ runner: this, hasWorkspace, target, execContext, linkedTask, linkedGoalRev, prompt, resourceRefs, call });
+        activeSessionId = trackOpenedSession({ runner: this, entry, bot, roomId, activeSessionId, openRes });
         if (terminal.has(openRes?.status)) immediateFacts = openRes;
       }
 
       const facts = immediateFacts || await outcomePromise;
       if (entry.controller.signal.aborted) return;
 
-      const outputObj = facts?.output && typeof facts.output === 'object' && !Array.isArray(facts.output) ? facts.output : null;
-      const spilledOutputFile = typeof outputObj?.output_file === 'string' && outputObj.output_file.trim()
-        ? outputObj.output_file.trim()
-        : null;
-      const outputText = typeof facts?.output === 'string'
-        ? facts.output
-        : (typeof outputObj?.text === 'string' ? outputObj.text : '');
-      const formatted = formatDeepReplyForRoom(outputText);
-      const hasValidOutput = Boolean(spilledOutputFile || formatted.text || formatted.details);
+      const { outputObj, spilledOutputFile, formatted, hasValidOutput } = parseEngineOutcome(facts);
 
       if (facts?.status !== 'completed' || !hasValidOutput) {
-        const failCode = facts?.code || (facts?.status === 'stopped' ? 'execution_interrupted' : 'deep_engine_failed');
-        if (failCode === 'execution_interrupted' || facts?.status === 'stopped') return;
-        this.deepTrack.resetEngineSession(roomId, bot.id);
-        if (['quota_exhausted', 'auth_expired', 'exec_timeout', 'deep_engine_failed'].includes(failCode)) {
-          this.platform.models?.markDeepCooldown?.(target.candidate_key, failCode);
-        }
-        this.fallbackRoutes(inbox, bot, roomId, batch, target.fallback || null, failCode);
-        return;
+        return handleFailedTurn({ runner: this, inbox, bot, roomId, batch, target, facts });
       }
 
-      const originMsg = batch.find(r => r.event?.author?.kind === 'user')?.event_id || batch.at(-1)?.event_id || null;
-      // All deep_engine research findings return privately to THIS Bot's core main conversation (never bypass main with direct room.send).
-      const roomRec = this.platform.store?.get?.('rooms', roomId);
-      if (roomRec && this.platform.tasks?.enqueueStewardEvent) {
-        const matterKey = batch.find(r => r.fast_read_matter_key)?.fast_read_matter_key || 'default';
-        const fullFindings = formatted.details
-          ? `${formatted.text}\n\n${formatted.details}`
-          : formatted.text;
-        let findingsFile = spilledOutputFile;
-        let findingsTotalChars = outputObj?.total_chars ?? fullFindings.length;
-        let findingsTotalLines = outputObj?.total_lines ?? null;
-        if (!findingsFile && fullFindings.length > 24_000 && this.platform?.dataRoot) {
-          try {
-            const dir = join(this.platform.dataRoot, 'capabilities', 'tool-spills');
-            mkdirSync(dir, { recursive: true });
-            const targetFile = join(dir, `research-findings-${String(activeSessionId || Date.now()).replace(/[^A-Za-z0-9._-]/g, '_')}-${Date.now()}.md`);
-            writeFileSync(targetFile, fullFindings, 'utf8');
-            findingsFile = targetFile;
-          } catch {}
-        }
-        this.platform.tasks.enqueueStewardEvent(roomRec, bot.id, {
-          id: `research_findings:${roomId}:${bot.id}:${Date.now()}`,
-          type: 'research.findings',
-          matter_key: matterKey,
-          session_id: activeSessionId,
-          origin_message_id: originMsg,
-          ...(linkedTaskId ? { task_id: linkedTaskId, goal_revision: linkedGoalRev } : {}),
-          ...(findingsFile ? {
-            findings_file: findingsFile,
-            findings_total_chars: findingsTotalChars,
-            ...(findingsTotalLines != null ? { findings_total_lines: findingsTotalLines } : {}),
-            ...(Array.isArray(outputObj?.artifacts) && outputObj.artifacts.length ? { artifacts: outputObj.artifacts } : {}),
-            summary: outputObj?.note || `完整研究报告（共 ${findingsTotalChars} 字符）已无损写入文件：${findingsFile}，请使用 read 或 exec 读取全文。`,
-          } : {
-            summary: formatted.text,
-            ...(formatted.details ? { details: formatted.details } : {}),
-            ...(Array.isArray(outputObj?.artifacts) && outputObj.artifacts.length ? { artifacts: outputObj.artifacts } : {}),
-          }),
-          guidance: '只读深度研究已完成并传回证据、权衡与缺口；请由你的核心主对话结合群状态、用户原话与平台工具决定公开发言、提案、纠偏或派工。',
-          revision: 1,
-        });
-        this.runtime?.wake?.();
-      }
-      const newSyncedSeq = maxBatchSeq;
-
-      const processedEventIds = [];
-      let maxPos = null;
-      inbox.store.transaction(() => {
-        for (const route of batch) {
-          const live = inbox.store.getRecord(R.route, route.id);
-          if (!live || live.state !== 'pending' || live.run_id) continue;
-          inbox.store.putRecord(R.route, {
-            ...live,
-            state: 'processed',
-            processed_at: now(),
-          });
-          processedEventIds.push(route.event_id);
-          const seq = route.event?.sequence ?? 0;
-          if (Number.isSafeInteger(seq) && (!maxPos || seq > maxPos.sequence)) {
-            maxPos = { id: route.event_id, sequence: seq };
-          }
-        }
-      });
-
-      if (processedEventIds.length) {
-        this.ledger.consumeDeliveries(inbox, processedEventIds);
-        if (maxPos) {
-          this.platform.deliveries.advanceObservationQuiet(bot.id, roomId, maxPos, processedEventIds);
-          const base = this.platform.store.get(wakeupRecords, keyOf('room_base', bot.id, roomId));
-          if (base?.observation && base.enabled && base.member_active !== false && !base.observation.pending) {
-            this.platform.deliveries.queueDueObservation(base);
-          }
-        }
-      }
-
-      this.deepTrack.updateEngineSession(roomId, { sessionId: activeSessionId, syncedSeq: newSyncedSeq, botId: bot.id });
-      if (target.tank_id && Number.isFinite(beforePct)) {
-        const afterPct = this.platform.models?.tankPercentFor?.(target.tank_id);
-        if (Number.isFinite(afterPct)) {
-          this.platform.models?.recordDeepBurn?.(target.tank_id, beforePct, afterPct);
-        }
-      }
-
-      this.emit('deep_engine.completed', {
-        bot_id: bot.id,
-        room_id: roomId,
-        session_id: activeSessionId,
-        engine: target.engine_id,
-        model: facts?.reported_model || target.model_id,
-        effort: facts?.reported_effort || target.effort,
-        reused: canReuse,
-        folded: Boolean(formatted.details),
-        delivered_to_main: Boolean(roomRec && this.platform.tasks?.enqueueStewardEvent),
-      });
+      const roomRec = publishResearch({ runner: this, bot, roomId, batch, linkedTaskId, linkedGoalRev, activeSessionId, outputObj, spilledOutputFile,
+        formatted });
+      settleEngineBatch({ runner: this, inbox, bot, roomId, batch, target, beforePct, maxBatchSeq, canReuse, activeSessionId, facts,
+        formatted, roomRec });
     } catch (error) {
-      const abortCode = error?.code || entry.controller.signal.reason?.code || null;
-      if (entry.controller.signal.aborted || ['execution_interrupted', 'bot_paused', 'updating', 'runtime_closed', 'cancelled'].includes(abortCode)) {
-        return;
-      }
-      this.deepTrack.resetEngineSession(roomId, bot.id);
-      if (target?.candidate_key) {
-        this.platform.models?.markDeepCooldown?.(target.candidate_key, abortCode || 'launch_failed', 15 * 60_000);
-      }
-      this.fallbackRoutes(inbox, bot, roomId, batch, target?.fallback || null, abortCode || 'deep_engine_error');
+      return handleLaunchError({ runner: this, entry, inbox, bot, roomId, batch, target, error });
     } finally {
       clearInterval(heartbeat);
       heartbeat = null;

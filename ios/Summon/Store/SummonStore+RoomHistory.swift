@@ -79,9 +79,4 @@ extension SummonStore {
             if previousTasks != nil { latestReadsWaiting.insert(id) }
         }
     }
-
-    nonisolated static func messageOrder(_ a: SummonMessage, _ b: SummonMessage) -> Bool {
-        if a.createdAt == b.createdAt, let first = a.sequence, let second = b.sequence, first != second { return first < second }
-        return (a.createdAt ?? "", a.id) < (b.createdAt ?? "", b.id)
-    }
 }

@@ -1,56 +1,16 @@
 import SwiftUI
 
 extension ChatView {
-    private var pendingInputExecutions: [SummonJSONValue] {
-        roomExecutions.filter { ["needs_input", "awaiting_input"].contains($0["status"].stringValue) }
-    }
-
-    private var answeredPromptIDs: Set<String> {
-        var ids = Set<String>()
-        for msg in store.messagesForRoom(roomID, includePending: false) {
-            if msg.promptAnswer != nil { ids.insert(msg.id) }
-            if let pid = msg.promptResponse?["prompt_message_id"].string, !pid.isEmpty { ids.insert(pid) }
-        }
-        return ids
-    }
-    private var unansweredStructuredPrompts: [SummonMessage] {
-        guard room?.isArchived != true else { return [] }
-        let answered = answeredPromptIDs
-        let list = visibleMessages.reversed().filter { msg in
-            guard !msg.isOwn && msg.senderId != "system" else { return false }
-            guard let questions = msg.prompt?["questions"].array, !questions.isEmpty else { return false }
-            return !answered.contains(msg.id)
-        }
-        return list.sorted { lhs, rhs in
-            let lStrong = ["confirm", "permission", "secret"].contains(lhs.prompt?["kind"].string ?? "")
-            let rStrong = ["confirm", "permission", "secret"].contains(rhs.prompt?["kind"].string ?? "")
-            return lStrong && !rStrong
-        }
-    }
-    var unansweredOpenReply: SummonPendingPrompt? {
-        guard room?.isArchived != true, let pending = room?.pending_prompt, pending.kind == "reply" else { return nil }
-        return pending
-    }
-    var waitingUserTask: SummonRoomTask? {
-        guard room?.isArchived != true else { return nil }
-        return roomTasks.first { task in
-            task.isWaiting && !task.isGateLocked && task.effectiveRuntimeStatus == nil && task.isAwaitingUser
-        }
-    }
-    var isAwaitingReply: Bool {
-        unansweredStructuredPrompts.isEmpty && pendingInputExecutions.isEmpty && (unansweredOpenReply != nil || waitingUserTask != nil)
-    }
-
     @ViewBuilder
     var pendingPromptDock: some View {
-        if let msg = unansweredStructuredPrompts.first, let prompt = msg.prompt {
+        if let msg = chatData.unansweredStructuredPrompts.first, let prompt = msg.prompt {
             let kind = prompt["kind"].string ?? "question"
             let dockKey = msg.id
             let collapsed = collapsedPromptDockKeys.contains(dockKey)
             let badgeText = kind == "secret" ? "隐私输入" : kind == "permission" ? "权限确认" : kind == "confirm" ? "待你确认" : "待你选择"
             let firstQuestionLabel: String? = prompt["questions"].array?.first.flatMap { $0["label"].string }
             let titleText = prompt["title"].string ?? firstQuestionLabel ?? badgeText
-            let extra = unansweredStructuredPrompts.count + (unansweredOpenReply != nil ? 1 : 0) - 1
+            let extra = chatData.unansweredStructuredPrompts.count + (chatData.unansweredOpenReply != nil ? 1 : 0) - 1
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     Circle().fill(Color.orange).frame(width: 8, height: 8)
@@ -157,10 +117,10 @@ extension ChatView {
 
     @ViewBuilder
     var pendingExecutionInputs: some View {
-        if !pendingInputExecutions.isEmpty {
+        if !chatData.pendingInputExecutions.isEmpty {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(pendingInputExecutions, id: \.executionPromptIdentity) { pendingExec in
+                    ForEach(chatData.pendingInputExecutions, id: \.executionPromptIdentity) { pendingExec in
                         let pendingRequests = pendingExec["pending_requests"].array ?? []
                         if !pendingRequests.isEmpty {
                             ForEach(pendingRequests, id: \.pendingRequestID) { request in

@@ -58,7 +58,7 @@ Tauri queries the local and GitHub manifests in parallel. Android queries localh
 
 **Choose the capabilities and evidence needed to meet the user's goal.** Work engines are a normal way to get work done. Never use fewer launches as a success metric in design, implementation or review. The main conversation may start the right engine immediately or resume an existing session for the same task. Use `pi` for independent context and `exec` for a specific command. Neither is a prerequisite for dispatch. Respect user tool choices, authorization, stop controls, privacy, budget and `pi_nesting_forbidden`.
 
-These are design requirements for web access. Each row describes an independent situation. There is no mandatory sequence of attempts.
+For connection scope and evidence, see [web search](WEB_SEARCH.md). Each row describes an independent situation. There is no mandatory sequence of attempts.
 
 | Situation | Action for the main conversation |
 | --- | --- |
@@ -70,6 +70,12 @@ These are design requirements for web access. Each row describes an independent 
 **Capability discovery.** Detect native tools when connecting APIs and subscriptions. Reassess after a connection or model change and update from provider tool declarations, actual tool events and explicit protocol errors. Track unknown, supported and unsupported states separately by connection, endpoint, protocol, model and tool. Timeouts and rate limits affect current availability only. Keep tool lists and invocation guidance in sync. A brand name, a successful chat request or generated prose alone cannot establish search support.
 
 **Review guidance.** The platform supplies actual capabilities and availability. AI judges what the task requires and whether the evidence is sufficient. Never predict fallback quality from keywords, message length, step counts or apparent simplicity. Even a short question like “Is the local exhibition open today?” goes directly to a web-capable engine when the current model lacks search. Looking up setup instructions for a new user without an engine or native search is a suitable use of the fallback.
+
+## Where to document a change
+
+A guide explains what people can do, where to start and which conditions apply. For an architectural choice, use [design decisions](DESIGN_DECISIONS.md) or the relevant topic to describe the original problem, rationale, cost and remaining boundaries. Explaining why quota advice leaves acceleration on is more useful to a reader than a file-by-file change list.
+
+Commit history preserves the sequence of edits. Keep dates, environments and measurement definitions with historical cases and operational risks next to the relevant steps. Update both language editions and use the home pages to guide readers by topic.
 
 ## Source and documentation checks
 
@@ -97,4 +103,4 @@ The runtime reads the Chinese originals at `instructions.md`, `guide.md` and `SK
 | Roles | [SuperBot architecture and built-in roles](SUPERBOT.md) · [Legacy compatibility: EggBot instructions](../bundled-bots/eggbot/instructions.en.md) |
 | Work engines | [AGY](../bundled-engines/agy/guide.en.md) · [Claude Code](../bundled-engines/claude-code/guide.en.md) · [Codex](../bundled-engines/codex/guide.en.md) · [Grok Build](../bundled-engines/grok-build/guide.en.md) · [OpenCode](../bundled-engines/opencode/guide.en.md) |
 | Platform skills | [Room messages](../bundled-skills/chatroom/SKILL.en.md) · [Files and knowledge](../bundled-skills/host-files/SKILL.en.md) · [Credentials](../bundled-skills/secrets/SKILL.en.md) · [Self-update](../bundled-skills/self-update/SKILL.en.md) · [Sessions](../bundled-skills/sessions/SKILL.en.md) · [Settings](../bundled-skills/settings/SKILL.en.md) · [Wakeups](../bundled-skills/wakeups/SKILL.en.md) · [Webhooks](../bundled-skills/webhooks/SKILL.en.md) |
-| Issue backlog | [Known issues and bug backlog](BUGS.md) |
+| Design choices | [Client architecture](CLIENT_ARCHITECTURE.md) · [System design decisions](DESIGN_DECISIONS.md) |

@@ -2,6 +2,7 @@ id: dreamer-routing
 kind: procedure
 procedure: background-routing
 modes: [scripted]
+drive_idle: true
 rooms:
   desk: { title: 藏品整理, workspace: register, write: false }
   other: { title: 邻室, workspace: annex, write: false }

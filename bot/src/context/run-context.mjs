@@ -112,11 +112,7 @@ export function canReadPiInput(runtime, event, session) {
   return runtime.platform.canUseResources(initiating.actor, session.resource_refs, initiating);
 }
 
-export async function contextBoundary(runtime, job) {
-  const { inbox, conversation, runId } = job;
-  const view = await job.view();
-  const context = job.context();
-  const run = inbox.run(runId);
+function collectAuthorizedEvents({ runtime, inbox, conversation, runId, view, run }) {
   const current = [];
   const ordered = run.pending_event_ids.map(id => inbox.event(id)).filter(Boolean).sort(eventOrder);
   for (const event of ordered) {
@@ -137,9 +133,10 @@ export async function contextBoundary(runtime, job) {
       });
     } else runtime.discard(inbox, routes, 'access_revoked');
   }
-  let history = [];
-  let publicRoom;
-  const facts = [];
+  return current;
+}
+
+function appendRoomOrigins(runtime, conversation, context, facts) {
   const roomRecord = conversation.kind === 'room' && conversation.space.kind === 'room'
     ? runtime.platform.store.get('rooms', conversation.space.id)
     : null;
@@ -182,6 +179,10 @@ export async function contextBoundary(runtime, job) {
       },
     }));
   }
+  return roomRecord;
+}
+
+function appendWorkContext({ runtime, job, inbox, conversation, view, context, facts, roomRecord }) {
   const activeRoomId = conversation.kind === 'room' && conversation.space?.kind === 'room'
     ? conversation.space.id
     : (view.session?.origin_room?.id || null);
@@ -201,6 +202,11 @@ export async function contextBoundary(runtime, job) {
     canReadReference: ref => job.canReadReference(ref),
     boundModel: job.binding?.model || null,
   }));
+}
+
+function readPublicWindow({ runtime, job, inbox, conversation, runId, context, run, current }) {
+  let history = [];
+  let publicRoom;
   let observation;
   const observing = conversation.kind === 'room' && conversation.space.kind === 'room' &&
     runtime.platform.deliveries.roomObservation(context.actor.id, conversation.space.id);
@@ -244,6 +250,10 @@ export async function contextBoundary(runtime, job) {
     job.seenRoomSequence = Math.max(job.seenRoomSequence ?? 0, latestEnd);
     inbox.putRun({ id: runId, history_read_through: tailMessages.at(-1)?.event.id ?? history.at(-1)?.id ?? prefixSummary?.through ?? null });
   }
+  return { history, publicRoom, observation };
+}
+
+function appendSessionFacts({ runtime, inbox, conversation, runId, view, context, history, facts }) {
   if (view.session && (view.resources?.length || view.session.mounted_workspaces?.length)) {
     facts.push(textMessage({
       type: 'session_resources',
@@ -270,68 +280,63 @@ export async function contextBoundary(runtime, job) {
     .flatMap(other => runtime.platform.calls.unfinishedFor(other.id, context.actor)) : [];
   const unfinished = [...view.unfinished_calls, ...otherCalls];
   if (unfinished.length) facts.push(textMessage({ type: 'prior_call_facts', calls: unfinished }));
-  const relevantGroups = new Set();
-  const requestIds = new Set();
-  for (const event of current) {
-    if (event.type === 'message') {
-      requestIds.add(event.id);
-      if (event.reply_to) requestIds.add(event.reply_to.id ?? event.reply_to);
-      if (event.origin_message_id) requestIds.add(event.origin_message_id);
-    }
-    if (event.type !== 'call.receipt' || !event.call_id || event.result_access === 'revoked') continue;
-    const observation = await runtime.readFor(job, { kind: 'call', id: event.call_id });
-    if (!observation || observation.result_access === 'revoked') continue;
-    const target = observation.target;
-    const session = target?.kind === 'session' && runtime.platform.executions.record(target);
-    if (session && (session.owner_conversation_id === conversation.id || session.owner?.id === context.actor.id || session.execution_actor?.id === context.actor.id)) {
-      relevantGroups.add(workGroup(session));
-    }
-    // The event names an immutable receipt position. A newer receipt may already exist on the call.
-    const result = event.result ?? observation.result;
-    const alreadyReadTerminal = inbox.calls(runId).some(call =>
-      call.tool === 'read' && call.state === 'completed' &&
-      call.result?.output_call_id === event.call_id && call.result?.in_progress === false &&
-      Boolean(call.result?.output || call.result?.error));
-    const effectiveResult = alreadyReadTerminal
-      ? { already_read_in_run: true, status: event.status, note: '本 Run 此前 read(session) 已获取该调用的完整终态输出，不再重复粘贴。' }
-      : result;
-    const content = JSON.stringify(effectiveResult ?? null);
-    const isRoomMainReceipt = !conversation.session_id && conversation.kind === 'room' && event.status === 'completed';
-    const localCallRecord = inbox.store.getRecord(R.call, event.call_id)
-      || (session?.id && session.id !== event.call_id ? inbox.store.getRecord(R.call, session.id) : null);
-    const dispatchedInput = formatDispatchedInput(localCallRecord?.args?.input);
-    let piHygieneHint = null;
-    if (session?.engine === 'pi' && !conversation.session_id) {
-      const piOwnerId = session.execution_actor?.id || session.bot_id || context.actor.id;
-      const piConv = runtime.inboxes?.get?.(piOwnerId)?.conversation?.(session.conversation_id || session.id) || null;
-      const piPeakInput = Math.max(piConv?.peak_input_tokens ?? 0, piConv?.last_input_tokens ?? 0);
-      const piRev = session.input_revision ?? 0;
-      if (piPeakInput >= 120_000 || piRev >= 4) {
-        const reasons = [];
-        if (piPeakInput >= 120_000) reasons.push(`单次调用上下文峰值已达 ${Math.round(piPeakInput / 1000)}K tokens（>= 120K）`);
-        if (piRev >= 4) reasons.push(`已连续跨轮续跑第 ${piRev} 轮`);
-        piHygieneHint = `轻量 Pi 会话卫生提醒：${reasons.join('，')}。建议本阶段直接收口；如需进入下一阶段任务，请新开干净 Pi 会话或升级至外部工作引擎（codex/agy），避免在单条超长 Pi 会话上继续堆叠上下文。`;
-      }
-    }
-    facts.push(textMessage({ type: 'call_result', call_id: event.call_id, tool: observation.tool, status: event.status, target,
-      ...(session ? {
-        ...(session.engine ? { engine: session.engine } : {}),
-        ...(session.effective_tier ? { effective_tier: session.effective_tier } : {}),
-        ...(session.task_id ? { task_id: session.task_id } : {}),
-        ...(session.work_summary ? { work_summary: session.work_summary } : {}),
-        ...(Array.isArray(session.recent_progress) && session.recent_progress.length ? { steps_taken: session.recent_progress } : {}),
-        can_steer: Boolean(session.can_steer),
-        can_continue: Boolean(session.can_continue),
-      } : {}),
-      ...(piHygieneHint ? { pi_hygiene_hint: piHygieneHint } : {}),
-      ...(dispatchedInput ? { dispatched_input: dispatchedInput } : {}),
-      ...(isRoomMainReceipt ? {
-        desk_review_gate: '工位审卷（群里不可见）：对照用户目标与 host_profile 核查「功能是否真的完成、实现方式是否正确、实际运行效果与报错是否过关」——若功能未达标、只是纸面推演、实现走偏或存在真实缺陷，群里保持静默（勿调 send），直接用 send_input/open_session 打回修实；忽略引擎回执里的文件哈希/字节/mtime 或冗余探针自证套话，切勿为查施工痕迹反复直读磁盘或拉同伴对账。准备调 send 前对照群内刚发过的消息严格去重，不复读同伴结论。',
-      } : {}),
-      input_status: result?.input_status, session_status: result?.session_status,
-      result_ref: { kind: 'event', id: event.id }, result_position: event.result_position,
-      result: content.length <= 256_000 ? effectiveResult : { preview: content.slice(0, 256_000), characters: content.length, truncated: true } }));
+  return history;
+}
+
+function appendReceiptFact({ runtime, inbox, conversation, runId, context, facts, relevantGroups, event, observation }) {
+  const target = observation.target;
+  const session = target?.kind === 'session' && runtime.platform.executions.record(target);
+  if (session && (session.owner_conversation_id === conversation.id || session.owner?.id === context.actor.id || session.execution_actor?.id === context.actor.id)) {
+    relevantGroups.add(workGroup(session));
   }
+  // The event names an immutable receipt position. A newer receipt may already exist on the call.
+  const result = event.result ?? observation.result;
+  const alreadyReadTerminal = inbox.calls(runId).some(call =>
+    call.tool === 'read' && call.state === 'completed' &&
+    call.result?.output_call_id === event.call_id && call.result?.in_progress === false &&
+    Boolean(call.result?.output || call.result?.error));
+  const effectiveResult = alreadyReadTerminal
+    ? { already_read_in_run: true, status: event.status, note: '本 Run 此前 read(session) 已获取该调用的完整终态输出，不再重复粘贴。' }
+    : result;
+  const content = JSON.stringify(effectiveResult ?? null);
+  const isRoomMainReceipt = !conversation.session_id && conversation.kind === 'room' && event.status === 'completed';
+  const localCallRecord = inbox.store.getRecord(R.call, event.call_id)
+    || (session?.id && session.id !== event.call_id ? inbox.store.getRecord(R.call, session.id) : null);
+  const dispatchedInput = formatDispatchedInput(localCallRecord?.args?.input);
+  let piHygieneHint = null;
+  if (session?.engine === 'pi' && !conversation.session_id) {
+    const piOwnerId = session.execution_actor?.id || session.bot_id || context.actor.id;
+    const piConv = runtime.inboxes?.get?.(piOwnerId)?.conversation?.(session.conversation_id || session.id) || null;
+    const piPeakInput = Math.max(piConv?.peak_input_tokens ?? 0, piConv?.last_input_tokens ?? 0);
+    const piRev = session.input_revision ?? 0;
+    if (piPeakInput >= 120_000 || piRev >= 4) {
+      const reasons = [];
+      if (piPeakInput >= 120_000) reasons.push(`单次调用上下文峰值已达 ${Math.round(piPeakInput / 1000)}K tokens（>= 120K）`);
+      if (piRev >= 4) reasons.push(`已连续跨轮续跑第 ${piRev} 轮`);
+      piHygieneHint = `轻量 Pi 会话卫生提醒：${reasons.join('，')}。建议本阶段直接收口；如需进入下一阶段任务，请新开干净 Pi 会话或升级至外部工作引擎（codex/agy），避免在单条超长 Pi 会话上继续堆叠上下文。`;
+    }
+  }
+  facts.push(textMessage({ type: 'call_result', call_id: event.call_id, tool: observation.tool, status: event.status, target,
+    ...(session ? {
+      ...(session.engine ? { engine: session.engine } : {}),
+      ...(session.effective_tier ? { effective_tier: session.effective_tier } : {}),
+      ...(session.task_id ? { task_id: session.task_id } : {}),
+      ...(session.work_summary ? { work_summary: session.work_summary } : {}),
+      ...(Array.isArray(session.recent_progress) && session.recent_progress.length ? { steps_taken: session.recent_progress } : {}),
+      can_steer: Boolean(session.can_steer),
+      can_continue: Boolean(session.can_continue),
+    } : {}),
+    ...(piHygieneHint ? { pi_hygiene_hint: piHygieneHint } : {}),
+    ...(dispatchedInput ? { dispatched_input: dispatchedInput } : {}),
+    ...(isRoomMainReceipt ? {
+      desk_review_gate: '工位审卷（群里不可见）：对照用户目标与 host_profile 核查「功能是否真的完成、实现方式是否正确、实际运行效果与报错是否过关」——若功能未达标、只是纸面推演、实现走偏或存在真实缺陷，群里保持静默（勿调 send），直接用 send_input/open_session 打回修实；忽略引擎回执里的文件哈希/字节/mtime 或冗余探针自证套话，切勿为查施工痕迹反复直读磁盘或拉同伴对账。准备调 send 前对照群内刚发过的消息严格去重，不复读同伴结论。',
+    } : {}),
+    input_status: result?.input_status, session_status: result?.session_status,
+    result_ref: { kind: 'event', id: event.id }, result_position: event.result_position,
+    result: content.length <= 256_000 ? effectiveResult : { preview: content.slice(0, 256_000), characters: content.length, truncated: true } }));
+}
+
+function appendOwnedWork({ runtime, inbox, conversation, runId, context, run, publicRoom, facts, relevantGroups, requestIds }) {
   const allBotOwned = runtime.platform.executions.botWork ? runtime.platform.executions.botWork(context.actor.id) : runtime.platform.executions.directWork(conversation.id);
   if (relevantGroups.size || requestIds.size || inbox.calls(runId).some(call => call.tool === 'open_session')) {
     const owned = allBotOwned;
@@ -402,6 +407,9 @@ export async function contextBoundary(runtime, job) {
       facts.push(textMessage(group));
     }
   }
+}
+
+function appendContextPressure(job, inbox, conversation, facts) {
   const storedConv = inbox.conversation(conversation.id);
   const lastInputTokens = storedConv?.last_input_tokens ?? 0;
   const contextWindow = job.binding?.model?.context_window ?? 0;
@@ -413,6 +421,34 @@ export async function contextBoundary(runtime, job) {
       usage_ratio: Number((lastInputTokens / contextWindow).toFixed(3)),
     }));
   }
+}
+
+export async function contextBoundary(runtime, job) {
+  const { inbox, conversation, runId } = job;
+  const view = await job.view();
+  const context = job.context();
+  const run = inbox.run(runId);
+  const current = collectAuthorizedEvents({ runtime, inbox, conversation, runId, view, run });
+  const facts = [];
+  const roomRecord = appendRoomOrigins(runtime, conversation, context, facts);
+  appendWorkContext({ runtime, job, inbox, conversation, view, context, facts, roomRecord });
+  let { history, publicRoom, observation } = readPublicWindow({ runtime, job, inbox, conversation, runId, context, run, current });
+  history = appendSessionFacts({ runtime, inbox, conversation, runId, view, context, history, facts });
+  const relevantGroups = new Set();
+  const requestIds = new Set();
+  for (const event of current) {
+    if (event.type === 'message') {
+      requestIds.add(event.id);
+      if (event.reply_to) requestIds.add(event.reply_to.id ?? event.reply_to);
+      if (event.origin_message_id) requestIds.add(event.origin_message_id);
+    }
+    if (event.type !== 'call.receipt' || !event.call_id || event.result_access === 'revoked') continue;
+    const observation = await runtime.readFor(job, { kind: 'call', id: event.call_id });
+    if (!observation || observation.result_access === 'revoked') continue;
+    appendReceiptFact({ runtime, inbox, conversation, runId, context, facts, relevantGroups, event, observation });
+  }
+  appendOwnedWork({ runtime, inbox, conversation, runId, context, run, publicRoom, facts, relevantGroups, requestIds });
+  appendContextPressure(job, inbox, conversation, facts);
   return { ...view, current, history, facts, observation, publicRoom };
 }
 

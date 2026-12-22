@@ -15,9 +15,12 @@ const scripts = [
   'app/attention', 'app/avatars', 'app/bot-editor', 'app/chat', 'app/client', 'app/commands',
   'app/composer', 'app/conversation-list', 'app/dispatch', 'app/dom', 'app/editor-events',
   'app/execution-drawer', 'app/execution-prompts', 'app/forms', 'app/hub-feed', 'app/identity',
-  'app/inference-speed', 'app/input-size', 'app/markdown', 'app/media', 'app/menus', 'app/message-parts', 'app/messages', 'app/modals',
+  'app/inference-speed', 'app/input-size', 'app/markdown', 'app/markdown-inline', 'app/markdown-tokens',
+  'app/markdown-blocks', 'app/markdown-preview', 'app/media', 'app/menus', 'app/message-parts', 'app/messages', 'app/modals',
   'app/navigation', 'app/outbox', 'app/presence', 'app/profile', 'app/prompt-card', 'app/prompts',
   'app/reconcile', 'app/references', 'app/render', 'app/room-canvas/sdk', 'app/room-canvas/workbench-template', 'app/room-canvas/split-pane', 'app/room-canvas/sandbox-host',
+  'app/room-canvas/canvas-state', 'app/room-canvas/canvas-files', 'app/room-canvas/catalog',
+  'app/room-canvas/canvas-rpc', 'app/room-canvas/canvas-mount',
   'app/room-data', 'app/room-details', 'app/room-editor',
   'app/scroll', 'app/send-message', 'app/session', 'app/settings', 'app/sidebar', 'app/state', 'app/sync',
   'app/timeline', 'app/viewport', 'app/wakeups', 'app/work-band', 'app/work-state',
@@ -29,7 +32,8 @@ const styles = [
   'cybercab/goals', 'cybercab/editor', 'cybercab/panels', 'cybercab/media',
   'cybercab/folders', 'cybercab/responsive', 'cybercab/prompts', 'cybercab/group-draft',
   'cybercab/settings', 'cybercab/canvas', 'cybercab/inspector', 'cybercab/pending-reply',
-  'cybercab/diagnostics', 'cybercab/hub', 'cybercab/work-panel', 'cybercab/inference-speed', 'cybercab/room-canvas',
+  'cybercab/diagnostics', 'cybercab/hub', 'cybercab/work-panel', 'cybercab/inference-speed',
+  'cybercab/speed-advice', 'cybercab/speed-composer', 'cybercab/room-canvas',
   'onboarding/model', 'onboarding/engines', 'onboarding/bot', 'onboarding/controls',
 ];
 

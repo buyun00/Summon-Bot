@@ -14,6 +14,7 @@ npm run summon:replay -- --case report-lookup --mode scripted
 npm run summon:replay -- --suite release
 npm run summon:replay -- --suite proactive
 npm run summon:replay -- --suite background
+npm run summon:replay -- --suite all
 npm run summon:replay -- --case report-lookup --fault missing-receipt-body
 ```
 
@@ -39,6 +40,8 @@ Each YAML job defines a user action, per-member fast-read decisions, a tool or d
 ## Proactive assistance and background work
 
 In addition to the original eight cases, goal revisions, case retention and return digests, `release` checks single-lead restarts, archive and restore across rooms sharing a project, and specialist reuse with separate conversations. It also includes worker paging and the workspace cases below. See the [suite definitions](cases/suites.yaml). The first seven cases below form `proactive`. Reflection, observation and consolidation form `background`. Manual GitHub Actions accept either a suite or a case name in `selection`. Release runs also include the missing-receipt negative control.
+
+The `all` suite runs each case that supports scripted mode once. CI also runs the missing-receipt negative control. This suite makes no live model calls.
 
 | Case | Observable criterion |
 | --- | --- |
@@ -100,7 +103,7 @@ Single-case execution checks the requested platform and registered variant. Nami
 
 ### Business coverage and independent runs
 
-The 180 target IDs cover 117 program behaviors, 28 model judgments, 32 component targets and three third-party evaluations. Use `--plan --scenarios R06,R08` or `--plan --scenarios all` to expand historical scenarios. [Historical selection](TEST_SELECTION.md#historical-scenarios-for-proactive-assistance) Each variant lists its actions and observable criteria. Runnable entries include a case name. Select the IDs affected by the change to produce a read-only plan. Run its selected commands on the disposable runner only when the user explicitly requests verification. [Business coverage](coverage.json)
+Use [historical scenarios](TEST_SELECTION.md#historical-scenarios-for-proactive-assistance) or target IDs to navigate the [coverage registry](coverage.json). Each variant identifies actions, prerequisites and observable criteria. One case can cover several targets, so case counts alone cannot establish a pass rate. Run cases only when the user explicitly requests verification.
 
 | `readiness` | Next step |
 | --- | --- |
@@ -110,20 +113,7 @@ The 180 target IDs cover 117 program behaviors, 28 model judgments, 32 component
 | `evaluation-designed` | The contrasting inputs, Bot, purpose and scoring criteria are specified. A live evaluation requires its own connection and budget. |
 | `dedicated-environment` | Run the listed steps on the specified client, device, release environment or provider. |
 
-The table counts current target IDs. Of these, 56 have direct scripted assertions. Several targets can share a case. New entries only describe readiness. Historical outcomes apply to their cited commits. Through script commit `35150d7`, independent acceptance ran in batches. Of 44 targets with executable assertions, 43 met their criteria and 03.05 retained a product failure. Each variant's `lastRun` identifies the commit actually exercised.
-
-| Target type | Executable assertions | Designed, awaiting script | Driver needed | Live judgment needed | Dedicated environment needed |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Program behavior (117) | 45 | 60 | 12 | 0 | 0 |
-| Role or background judgment (28) | 0 | 0 | 0 | 28 | 0 |
-| Real component (32) | 11 | 0 | 2 | 0 | 19 |
-| Third party (3) | 0 | 0 | 0 | 0 | 3 |
-
-`lastRun` records the commit, outcome and independent run. A `behavior-failed` entry retains the failed business assertion. For example, target 03.05 received HTTP 200 when an option from a location card was submitted to a time-slot card. The pending count fell from two to one. The report preserves the original expectation and observed count. [Independent card replay](https://github.com/buyun00/Summon-Bot/actions/runs/46805247771)
-
-Run `--case observer-routing --mode scripted` or `--case dreamer-routing --mode scripted` to check the background routes. The revised scripts map to 21.07 and 21.08. Targets 15.05 and 15.06 retain historical runs under `routingCheck.lastRun`. Real task progress and room history activate their respective scripted connections. The quality of the model's judgments requires a separate live evaluation. [Independent background runs](https://github.com/buyun00/Summon-Bot/actions/runs/46807638694)
-
-The ordered and interleaved controls for 05.04 send each tool's full name and call ID in its opening frame, with arguments arriving in later frames. In 05.05, disconnection during the arguments suspended the original run with zero tool receipts, platform writes or files. Retrying that run from the user API produced a single completed write and a file at revision one. [Ordered and interleaved controls](https://github.com/buyun00/Summon-Bot/actions/runs/46808300411) · [Disconnection and retry](https://github.com/buyun00/Summon-Bot/actions/runs/46808910500)
+`readiness` describes execution requirements. `lastRun` retains the commit, outcome and run link. `behavior-failed` records a failed business assertion observed in that run. Historical results apply only to their recorded commit.
 
 ## Results and CI
 

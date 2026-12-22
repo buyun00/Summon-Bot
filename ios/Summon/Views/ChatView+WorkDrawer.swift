@@ -1,31 +1,40 @@
 import SwiftUI
 
 extension ChatView {
-    private static let liveExecutionStatuses: Set<String> = ["opening", "running", "submitted", "waiting", "queued", "needs_input", "awaiting_input"]
-
-    private struct WorkLiveExecItem: Identifiable {
-        let id: String
-        let actorName: String
-        let summaryText: String
-        let isWarn: Bool
-        let isLive: Bool
-        let isHeavy: Bool
-        let startedAtMs: Double?
-        let execRef: SummonReference?
+    var workPanelDrawer: some View {
+        let data = ChatWorkProjection(
+            store: store, roomTasks: chatData.roomTasks, roomWorkState: roomWorkState,
+            roomExecutions: { self.chatData.roomExecutions }, activeBotItems: { self.chatData.activeBotItems }
+        ).buildWorkDrawerData()
+        return ChatWorkDrawer(
+            store: store, roomID: roomID, reduceMotion: reduceMotion, data: data,
+            localError: $localError, expandedDoneStageTaskIDs: $expandedDoneStageTaskIDs,
+            activeExecutionRef: $activeExecutionRef, confirmStopRoom: $confirmStopRoom,
+            onStop: { task in
+                confirmStopTask = task
+                showStopTaskConfirm = true
+            },
+            onPrompt: { prompt in
+                let targetID = chatData.visibleMessages.first(where: { $0.id == prompt.message_id })?.stableListID ?? prompt.message_id
+                executionsExpanded = false
+                quoteScrollID = targetID
+            }
+        ).content
     }
+}
 
-    private struct WorkGoalModel: Identifiable {
-        let task: SummonRoomTask
-        let matchedCount: Int
-        let displayExecs: [WorkLiveExecItem]
-        var id: String { task.id }
-    }
-
-    private static func executionEngineLabel(_ exec: SummonJSONValue) -> String {
-        if exec["kind"].string == "conversation" { return "内部对话" }
-        let engine = (exec["engine"].string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return engine.isEmpty ? "执行" : engine
-    }
+@MainActor
+private struct ChatWorkDrawer {
+    let store: SummonStore
+    let roomID: String
+    let reduceMotion: Bool
+    let data: WorkDrawerData
+    @Binding var localError: String?
+    @Binding var expandedDoneStageTaskIDs: Set<String>
+    @Binding var activeExecutionRef: SummonReference?
+    @Binding var confirmStopRoom: Bool
+    let onStop: (SummonRoomTask) -> Void
+    let onPrompt: (SummonOpenPrompt) -> Void
 
     private static func formatCompactNextDue(_ ms: Double?) -> String {
         guard let ms, ms > 0 else { return "" }
@@ -55,96 +64,8 @@ extension ChatView {
         return ""
     }
 
-    private func makeLiveExecItem(_ ex: SummonJSONValue) -> WorkLiveExecItem {
-        let exID = ex["execution_ref"]["id"].string ?? ex["id"].string ?? UUID().uuidString
-        let botID = ex["execution_actor"]["id"].string ?? ex["bot_id"].string
-        let eng = Self.executionEngineLabel(ex)
-        let actorName = botID.map { store.name(for: $0) } ?? eng
-        let status = ex["status"].stringValue
-        let isWait = ["needs_input", "awaiting_input"].contains(status)
-        let summaryText: String = {
-            if isWait {
-                if let r = ex["waiting_reason"].string, !r.isEmpty { return r }
-                if let q = ex["pending_requests"].array?.first?["question"].string, !q.isEmpty { return q }
-                return "等待输入"
-            }
-            if let ws = ex["work_summary"].string?.trimmingCharacters(in: .whitespacesAndNewlines), !ws.isEmpty { return ws }
-            if let lp = ex["live_progress"].string?.trimmingCharacters(in: .whitespacesAndNewlines), !lp.isEmpty { return lp }
-            return "\(eng) 运行中"
-        }()
-        let isHeavy = ex["is_heavy"].bool ?? true
-        let startedAtMs = SummonDate.parse(ex["created_at"].string).map { $0.timeIntervalSince1970 * 1000 }
-        return WorkLiveExecItem(
-            id: exID,
-            actorName: actorName,
-            summaryText: summaryText,
-            isWarn: isWait,
-            isLive: !isWait,
-            isHeavy: isHeavy,
-            startedAtMs: !isWait ? startedAtMs : nil,
-            execRef: SummonReference(ex["execution_ref"])
-        )
-    }
-
-    private typealias WorkDrawerData = (
-        openPrompts: [SummonOpenPrompt],
-        goals: [WorkGoalModel],
-        looseExecs: [WorkLiveExecItem],
-        fallbackLive: [ActiveBotItem],
-        wakeups: [SummonRoomWorkWakeup],
-        lockedTask: SummonRoomTask?,
-        stalledTask: SummonRoomTask?
-    )
-
-    private func buildWorkDrawerData() -> WorkDrawerData {
-        let tasks = roomTasks
-        let openPrompts = roomWorkState?.open_prompts ?? []
-        let rawLive = (roomWorkState?.live_executions ?? roomExecutions).filter {
-            Self.liveExecutionStatuses.contains($0["status"].stringValue)
-                && $0["execution_ref"]["kind"].string == "session"
-        }
-        let sortedExecs = rawLive.sorted { lhs, rhs in
-            let lTime = lhs["updated_at"].string ?? lhs["created_at"].string ?? ""
-            let rTime = rhs["updated_at"].string ?? rhs["created_at"].string ?? ""
-            return lTime > rTime
-        }
-        let wakeups = roomWorkState?.active_wakeups ?? []
-        let lockedTask = tasks.first(where: { $0.isGateLocked })
-        let stalledTask = lockedTask == nil ? tasks.first(where: { $0.isStalled }) : nil
-
-        var boundSessionIDs = Set<String>()
-        var goals: [WorkGoalModel] = []
-
-        for task in tasks {
-            let taskSessionSet = Set(task.session_ids ?? [])
-            let matched = sortedExecs.filter { ex in
-                if ex["task_id"].string == task.id { return true }
-                if let rid = ex["execution_ref"]["id"].string, taskSessionSet.contains(rid) { return true }
-                return false
-            }
-            for ex in matched {
-                if let rid = ex["execution_ref"]["id"].string { boundSessionIDs.insert(rid) }
-            }
-            let items = matched.map { makeLiveExecItem($0) }
-            let heavy = items.filter { $0.isHeavy }
-            let displayExecs = !heavy.isEmpty ? heavy : Array(items.prefix(1))
-            goals.append(WorkGoalModel(task: task, matchedCount: matched.count, displayExecs: displayExecs))
-        }
-
-        let unboundItems = sortedExecs.compactMap { ex -> WorkLiveExecItem? in
-            guard let rid = ex["execution_ref"]["id"].string, !boundSessionIDs.contains(rid) else { return nil }
-            return makeLiveExecItem(ex)
-        }
-        let heavyLoose = unboundItems.filter { $0.isHeavy }
-        let looseExecs = !heavyLoose.isEmpty ? heavyLoose : unboundItems
-        let fallbackLive = (goals.isEmpty && looseExecs.isEmpty) ? activeBotItems : []
-
-        return (openPrompts, goals, looseExecs, fallbackLive, wakeups, lockedTask, stalledTask)
-    }
-
     @ViewBuilder
-    var workPanelDrawer: some View {
-        let data = buildWorkDrawerData()
+    var content: some View {
         if !data.goals.isEmpty || !data.looseExecs.isEmpty || !data.fallbackLive.isEmpty || !data.openPrompts.isEmpty || !data.wakeups.isEmpty {
             let multiGoal = data.goals.count > 1
             let hasMoreThanOne = multiGoal || (data.goals.count + data.looseExecs.count) > 1 || !data.wakeups.isEmpty
@@ -179,9 +100,7 @@ extension ChatView {
     @ViewBuilder
     private func workPromptButton(_ prompt: SummonOpenPrompt) -> some View {
         Button {
-            let targetID = visibleMessages.first(where: { $0.id == prompt.message_id })?.stableListID ?? prompt.message_id
-            executionsExpanded = false
-            quoteScrollID = targetID
+            onPrompt(prompt)
         } label: {
             HStack(spacing: 6) {
                 WorkStatusDot(isWarn: true, isLive: false, reduceMotion: reduceMotion)
@@ -358,8 +277,7 @@ extension ChatView {
         Menu {
             if let singleGoal, singleGoalIdle || hasMoreThanOne {
                 Button(singleGoalIdle ? (hasMoreThanOne ? "关闭此项" : "关闭任务") : "取消当前项", role: .destructive) {
-                    confirmStopTask = singleGoal
-                    showStopTaskConfirm = true
+                    onStop(singleGoal)
                 }
             }
             Button(
@@ -442,8 +360,7 @@ extension ChatView {
                 Spacer(minLength: 4)
                 if isMultiGoal {
                     Button(isIdleWaiting ? "关闭" : "取消") {
-                        confirmStopTask = task
-                        showStopTaskConfirm = true
+                        onStop(task)
                     }
                     .summonFont(.caption2, weight: .medium)
                     .foregroundStyle(.secondary)

@@ -57,12 +57,7 @@ function normalizeAuxPrincipal(rawActor, runtime) {
   return { kind: 'user', id: 'user' };
 }
 
-async function resolveAuxExecCwd(platform, roomId, requestedWorkspace, effectiveActor) {
-  const dataRootReal = await realpath(platform.dataRoot).catch(() => resolve(platform.dataRoot));
-  const releaseRootReal = await realpath(platform.releaseRoot || process.cwd()).catch(() => resolve(platform.releaseRoot || process.cwd()));
-  const protectedDirs = protectedRuntimeDirs(dataRootReal, releaseRootReal);
-  const credentialPaths = await hostCredentialPaths(platform.dataRoot);
-
+function collectAuxWorkspaces(platform, roomId, effectiveActor) {
   const wsContext = {
     actor: effectiveActor,
     ...(roomId ? { project_room: { kind: 'room', id: roomId } } : {}),
@@ -101,7 +96,16 @@ async function resolveAuxExecCwd(platform, roomId, requestedWorkspace, effective
       };
     } catch {}
   }
+  return { wsContext, authorizedRoots, sessionWorkspaces };
+}
 
+async function resolveAuxExecCwd(platform, roomId, requestedWorkspace, effectiveActor) {
+  const dataRootReal = await realpath(platform.dataRoot).catch(() => resolve(platform.dataRoot));
+  const releaseRootReal = await realpath(platform.releaseRoot || process.cwd()).catch(() => resolve(platform.releaseRoot || process.cwd()));
+  const protectedDirs = protectedRuntimeDirs(dataRootReal, releaseRootReal);
+  const credentialPaths = await hostCredentialPaths(platform.dataRoot);
+
+  const { wsContext, authorizedRoots, sessionWorkspaces } = collectAuxWorkspaces(platform, roomId, effectiveActor);
   let candidate = null;
   if (typeof requestedWorkspace === 'string' && requestedWorkspace.trim()) {
     const trimmed = requestedWorkspace.trim();
@@ -166,6 +170,47 @@ async function resolveAuxExecCwd(platform, roomId, requestedWorkspace, effective
   return { cwd, sessionWorkspaces };
 }
 
+function spillAuxOutput(platform, filename, body) {
+  try {
+    const dir = join(platform.dataRoot, 'capabilities', 'tool-spills');
+    mkdirSync(dir, { recursive: true });
+    const target = join(dir, `aux-exec-${randomUUID().slice(0, 12)}-${filename}`);
+    writeFileSync(target, body, 'utf8');
+    return target;
+  } catch {
+    return null;
+  }
+}
+
+function attachAuxOutput(platform, out, stream, body) {
+  if (!body) return;
+  if (body.length > 24_000) {
+    const path = spillAuxOutput(platform, stream + '.txt', body);
+    if (path) {
+      out[stream + '_file'] = path;
+      out[stream + '_total_chars'] = body.length;
+      out[stream + '_total_lines'] = countLines(body);
+      return;
+    }
+  }
+  out[stream] = body;
+}
+
+function auxExecutionResult({ engine, platform, cwd, stdout, stderr, exitCode, exitSignal, timedOut, spawnError }) {
+  const cleanStdout = String(engine.clean(stdout)).trim();
+  const cleanStderr = String(engine.clean(stderr)).trim();
+  const out = {
+    cwd,
+    exit_code: Number.isInteger(exitCode) ? exitCode : null,
+    ...(exitSignal ? { exit_signal: exitSignal } : {}),
+    ...(timedOut ? { timed_out: true } : {}),
+    ...(spawnError ? { error: String(engine.clean(spawnError.message || spawnError)) } : {}),
+  };
+  attachAuxOutput(platform, out, 'stdout', cleanStdout);
+  attachAuxOutput(platform, out, 'stderr', cleanStderr);
+  return out;
+}
+
 async function runAuxExec(platform, engine, { roomId, command, workspace, timeoutSec, signal, effectiveActor }) {
   const cmd = String(command || '').trim();
   if (!cmd) throw Object.assign(new Error('command is required'), { code: 'invalid_arguments', status: 400 });
@@ -199,7 +244,11 @@ async function runAuxExec(platform, engine, { roomId, command, workspace, timeou
     { sessionWorkspaces },
   );
 
-  return await new Promise((resolvePromise) => {
+  return await launchAuxExec({ file, args, cwd, safeEnv, isWin, signal, engine, platform, timeoutMs });
+}
+
+function launchAuxExec({ file, args, cwd, safeEnv, isWin, signal, engine, platform, timeoutMs }) {
+  return new Promise((resolvePromise) => {
     const child = spawn(file, args, {
       cwd,
       env: safeEnv,
@@ -221,52 +270,9 @@ async function runAuxExec(platform, engine, { roomId, command, workspace, timeou
         timer = null;
       }
       signal?.removeEventListener?.('abort', onAbort);
-      const cleanStdout = String(engine.clean(stdout)).trim();
-      const cleanStderr = String(engine.clean(stderr)).trim();
-      const maxInline = 24_000;
-      const out = {
-        cwd,
-        exit_code: Number.isInteger(exitCode) ? exitCode : null,
-        ...(exitSignal ? { exit_signal: exitSignal } : {}),
-        ...(timedOut ? { timed_out: true } : {}),
-        ...(spawnError ? { error: String(engine.clean(spawnError.message || spawnError)) } : {}),
-      };
-      const spill = (filename, body) => {
-        try {
-          const dir = join(platform.dataRoot, 'capabilities', 'tool-spills');
-          mkdirSync(dir, { recursive: true });
-          const target = join(dir, `aux-exec-${randomUUID().slice(0, 12)}-${filename}`);
-          writeFileSync(target, body, 'utf8');
-          return target;
-        } catch {
-          return null;
-        }
-      };
-      if (cleanStdout.length > maxInline) {
-        const f = spill('stdout.txt', cleanStdout);
-        if (f) {
-          out.stdout_file = f;
-          out.stdout_total_chars = cleanStdout.length;
-          out.stdout_total_lines = countLines(cleanStdout);
-        } else {
-          out.stdout = cleanStdout;
-        }
-      } else if (cleanStdout) {
-        out.stdout = cleanStdout;
-      }
-      if (cleanStderr.length > maxInline) {
-        const f = spill('stderr.txt', cleanStderr);
-        if (f) {
-          out.stderr_file = f;
-          out.stderr_total_chars = cleanStderr.length;
-          out.stderr_total_lines = countLines(cleanStderr);
-        } else {
-          out.stderr = cleanStderr;
-        }
-      } else if (cleanStderr) {
-        out.stderr = cleanStderr;
-      }
-      resolvePromise(out);
+      resolvePromise(auxExecutionResult({
+        engine, platform, cwd, stdout, stderr, exitCode, exitSignal, timedOut, spawnError,
+      }));
     };
 
     const onAbort = () => {
@@ -395,47 +401,7 @@ function extractTextFromMessage(message) {
     .join('')
     .trim();
 }
-
-/**
- * Shared tool-empowered execution loop for ALL auxiliary models (fast_read, task_observer,
- * pulse_glance, reflection, room_dreamer, disambiguateGateRelease).
- *
- * - Routine cases complete in 1 turn with direct JSON/text output (0 extra round-trips).
- * - Whenever the model needs to verify a file, read a full reference doc, search the web,
- *   run an investigation script in the real workspace, or invoke a read-only work engine,
- *   it has full native tool access via the trusted `aux_investigation` channel.
- * - Preserves external/physical boundaries: never exposes `send` or state-mutating room tools,
- *   enforces workspace/room authorization & buildSafeEnv, redacts secrets, and honors abort signals.
- */
-export async function runAuxModelWithTools({
-  runtime,
-  model,
-  systemPrompt = '',
-  messages: initialMessages = null,
-  userText = '',
-  roomId = null,
-  actor = null,
-  allowReadOnlyEngine = false,
-  shadowMode = false,
-  maxSteps = AUX_SAFETY_MAX_STEPS,
-  checkpointInterval = AUX_REFLECTION_CHECKPOINT_INTERVAL,
-  budgetHint = null,
-  streamOptions = {},
-  enableTools = true,
-} = {}) {
-  const provider = runtime?.engine?.provider;
-  const platform = runtime?.platform;
-  const engine = runtime?.engine;
-  if (!provider || !model) {
-    throw new Error('runAuxModelWithTools requires runtime.engine.provider and model');
-  }
-
-  const effectiveActor = normalizeAuxPrincipal(actor, runtime);
-  const canUseTools = Boolean(enableTools && platform && engine);
-  const { specsByName, declarations } = canUseTools
-    ? buildAuxToolDefs(runtime, { allowReadOnlyEngine, shadowMode })
-    : { specsByName: new Map(), declarations: [] };
-
+function prepareAuxMessages({ systemPrompt, initialMessages, userText, allowReadOnlyEngine, shadowMode, canUseTools, declarations }) {
   const toolGuidance = canUseTools
     ? (shadowMode
       ? '\n\n[影子评估只读工具权限] 当前处于影子评估模式，仅开放严格只读的 read、find、web_search 工具（禁止 exec、文件写入与任何外部副作用）。请按需查阅原件与反例后直接输出评估结果。'
@@ -491,7 +457,10 @@ export async function runAuxModelWithTools({
       });
     }
   }
+  return messages;
+}
 
+function createAuxContext(roomId, streamOptions, platform, effectiveActor) {
   const auxRunId = `aux-${randomUUID().slice(0, 12)}`;
   const auxSpace = roomId
     ? { kind: 'room', id: roomId }
@@ -527,24 +496,238 @@ export async function runAuxModelWithTools({
     signal: streamOptions.signal,
     ...extra,
   });
+  return makePlatformCtx;
+}
+
+function buildAuxToolContext(model, makePlatformCtx, part, platformArgs) {
+  const ctx = makePlatformCtx(
+    part.name === 'read' && ['file', 'workspace', 'workspace_file'].includes(platformArgs?.ref?.kind)
+      ? {
+          imageInput: {
+            supported: Array.isArray(model.input) && model.input.includes('image'),
+            maxBytes: model.inputLimits?.images?.resize?.maxBytes,
+            resize: model.inputLimits?.images?.resize,
+          },
+        }
+      : (part.name === 'web_search' || part.name === 'find')
+        ? {
+            boundModel: {
+              connection_id: model.provider || null,
+              model_id: model.id || null,
+              api: model.api || null,
+              base_url: model.baseUrl || null,
+              thinking_level: model.thinkingLevel ?? null,
+            },
+          }
+        : {},
+  );
+  return ctx;
+}
+
+async function executeAuxiliaryTool({ model, roomId, shadowMode, streamOptions, platform, engine, effectiveActor, specsByName, makePlatformCtx,
+  obsLimit, spillDir, part }) {
+  const callId = `${part.id || 'aux_call'}_${randomUUID().slice(0, 8)}`;
+  let obs;
+  try {
+    if (part.name === 'exec') {
+      if (shadowMode) {
+        throw Object.assign(new Error('exec is disabled in shadow evaluation mode to prevent workspace side effects'), { code: 'shadow_readonly_forbidden', status: 403 });
+      }
+      const execRes = await runAuxExec(platform, engine, {
+        roomId,
+        command: part.arguments?.command,
+        workspace: part.arguments?.workspace,
+        timeoutSec: part.arguments?.timeout_sec,
+        signal: streamOptions.signal,
+        effectiveActor,
+      });
+      obs = toolObservation(callId, execRes, false, obsLimit, { spillDir });
+    } else {
+      const spec = specsByName.get(part.name);
+      if (!spec) {
+        throw Object.assign(new Error(`Tool "${part.name}" is not available in auxiliary investigation mode`), { code: 'tool_unavailable', status: 403 });
+      }
+      const platformArgs = spec.toPlatformArgs ? spec.toPlatformArgs(part.arguments || {}) : (part.arguments || {});
+      if (part.name === 'open_session') {
+        if (shadowMode) {
+          throw Object.assign(new Error('open_session is disabled in shadow evaluation mode'), { code: 'shadow_readonly_forbidden', status: 403 });
+        }
+        const reqEngine = String(platformArgs?.engine || '').trim();
+        if (reqEngine === 'exec') {
+          const rawCmd = typeof platformArgs.input === 'string'
+            ? platformArgs.input
+            : (platformArgs.input?.shell || platformArgs.input?.command || '');
+          const execRes = await runAuxExec(platform, engine, {
+            roomId,
+            command: rawCmd,
+            workspace: typeof platformArgs.workspace === 'string' ? platformArgs.workspace : null,
+            signal: streamOptions.signal,
+            effectiveActor,
+          });
+          obs = toolObservation(callId, execRes, false, obsLimit, { spillDir });
+        } else {
+          const auxExecCtx = makePlatformCtx();
+          const res = engine.clean(await runAuxReadOnlyEngine(platform, {
+            platformArgs,
+            auxExecCtx,
+            signal: streamOptions.signal,
+          }));
+          obs = toolObservation(callId, res, false, obsLimit, { spillDir });
+        }
+      } else {
+        const ctx = buildAuxToolContext(model, makePlatformCtx, part, platformArgs);
+        const res = engine.clean(await platform.invoke(part.name, platformArgs, ctx));
+        obs = toolObservation(callId, res, false, obsLimit, { spillDir });
+      }
+    }
+  } catch (err) {
+    const errPayload = engine.clean({
+      code: err?.code || 'aux_tool_error',
+      message: err?.message || String(err),
+    });
+    obs = toolObservation(callId, errPayload, true, obsLimit, { spillDir });
+  }
+  return { callId, obs };
+}
+
+function appendAuxiliaryCheckpoint({ budgetHint, messages, toolCallsUsed, totalTokens, hasTokenUsage, maxTurns, reflectEvery, step }) {
+  // Periodic strong reflection checkpoint (Empowerment principle: prompt review instead of cutting off at step 12!)
+  const completedSteps = step + 1;
+  if (completedSteps < maxTurns && completedSteps % reflectEvery === 0) {
+    const budgetNote = budgetHint ? `（当前预算参考：${budgetHint}）` : '';
+    messages.push({
+      role: 'user',
+      timestamp: Date.now(),
+      content: [{
+        type: 'text',
+        text: `[多步调查反思检查点 · 已执行 ${completedSteps} 轮 / ${toolCallsUsed} 次工具调用${hasTokenUsage ? ` / 约 ${totalTokens} tokens` : ''}${budgetNote}] 请认真复核：(1) 最近几步是否产出了足以改变判断的新证据；(2) 若需要深度跨文件调查或联网交叉查证，是否应直接改用只读工作引擎或转交主对话承接；(3) 若证据已足够、继续调查无增益或核心资料仍缺，请立刻停止并输出最终 JSON 结论。若确有必要继续补查关键缺口，可以继续。`,
+      }],
+    });
+  }
+}
+
+function checkAuxiliaryBudget({ platform, lastMessage, toolCallsUsed, totalTokens, hasTokenUsage, autonomousPurpose, executedToolCallIds,
+  step }) {
+  if (step > 0 && autonomousPurpose && platform?.resources?.checkAutonomousBudget) {
+    const settings = platform.nerves?.readProactiveSettings?.() || {};
+    const caps = settings.user_configured_limits || {};
+    if (caps.daily_autonomous_token_limit != null || caps.daily_autonomous_cost_usd != null) {
+      const check = platform.resources.checkAutonomousBudget({ settings, reserveTokens: 2000 });
+      if (!check.allowed && ['user_daily_token_cap', 'user_daily_cost_cap'].includes(check.code)) {
+        return {
+          text: extractTextFromMessage(lastMessage) || '',
+          message: lastMessage,
+          toolCallsUsed,
+          executedToolCallIds,
+          totalTokens: hasTokenUsage ? totalTokens : undefined,
+          aborted: false,
+          budgetStopped: check.code,
+        };
+      }
+    }
+  }
+}
+
+function appendAuxiliaryObservation({ messages, executedToolCallIds, part, callId, obs }) {
+  if (!obs?.isError) {
+    if (typeof part.id === 'string' && part.id.trim()) executedToolCallIds.push(part.id.trim());
+    executedToolCallIds.push(callId);
+  }
+  messages.push({
+    role: 'toolResult',
+    toolCallId: part.id,
+    toolName: part.name,
+    content: obs.content,
+    isError: Boolean(obs.isError),
+    timestamp: Date.now(),
+  });
+}
+
+function requestFinalAnswer(model, streamOptions, provider, messages) {
+  messages.push({
+    role: 'user',
+    timestamp: Date.now(),
+    content: [{ type: 'text', text: '请基于目前已收集到的全部工具证据，立即输出最终结论。' }],
+  });
+  return provider.stream(model, { messages }, streamOptions);
+}
+
+function completeAuxiliaryAnswer({ streamOptions, lastMessage, toolCallsUsed, totalTokens, hasTokenUsage, executedToolCallIds }) {
+  return {
+    text: extractTextFromMessage(lastMessage),
+    message: lastMessage,
+    toolCallsUsed,
+    executedToolCallIds,
+    totalTokens: hasTokenUsage ? totalTokens : undefined,
+    aborted: Boolean(streamOptions?.signal?.aborted),
+  };
+}
+
+function recordAuxiliaryUsage(usage, msg) {
+  const inp = msg?.generationBudget?.input;
+  const out = msg?.generationBudget?.output;
+  if (typeof inp === 'number' && typeof out === 'number') {
+    usage.totalTokens += inp + out;
+    usage.hasTokenUsage = true;
+  }
+}
+
+function resolveAuxTools({ runtime, model, actor, allowReadOnlyEngine, shadowMode, enableTools }) {
+  const provider = runtime?.engine?.provider;
+  const platform = runtime?.platform;
+  const engine = runtime?.engine;
+  if (!provider || !model) {
+    throw new Error('runAuxModelWithTools requires runtime.engine.provider and model');
+  }
+
+  const effectiveActor = normalizeAuxPrincipal(actor, runtime);
+  const canUseTools = Boolean(enableTools && platform && engine);
+  const { specsByName, declarations } = canUseTools
+    ? buildAuxToolDefs(runtime, { allowReadOnlyEngine, shadowMode })
+    : { specsByName: new Map(), declarations: [] };
+  return { provider, platform, engine, effectiveActor, canUseTools, specsByName, declarations };
+}
+
+/**
+ * Shared tool-empowered execution loop for ALL auxiliary models (fast_read, task_observer,
+ * pulse_glance, reflection, room_dreamer, disambiguateGateRelease).
+ *
+ * - Routine cases complete in 1 turn with direct JSON/text output (0 extra round-trips).
+ * - Whenever the model needs to verify a file, read a full reference doc, search the web,
+ *   run an investigation script in the real workspace, or invoke a read-only work engine,
+ *   it has full native tool access via the trusted `aux_investigation` channel.
+ * - Preserves external/physical boundaries: never exposes `send` or state-mutating room tools,
+ *   enforces workspace/room authorization & buildSafeEnv, redacts secrets, and honors abort signals.
+ */
+export async function runAuxModelWithTools({
+  runtime,
+  model,
+  systemPrompt = '',
+  messages: initialMessages = null,
+  userText = '',
+  roomId = null,
+  actor = null,
+  allowReadOnlyEngine = false,
+  shadowMode = false,
+  maxSteps = AUX_SAFETY_MAX_STEPS,
+  checkpointInterval = AUX_REFLECTION_CHECKPOINT_INTERVAL,
+  budgetHint = null,
+  streamOptions = {},
+  enableTools = true,
+} = {}) {
+  const { provider, platform, engine, effectiveActor, canUseTools, specsByName, declarations } = resolveAuxTools({ runtime, model, actor, allowReadOnlyEngine, shadowMode, enableTools });
+
+  const messages = prepareAuxMessages({ systemPrompt, initialMessages, userText, allowReadOnlyEngine, shadowMode, canUseTools, declarations });
+
+  const makePlatformCtx = createAuxContext(roomId, streamOptions, platform, effectiveActor);
 
   const obsLimit = toolObservationLimitFor(model?.contextWindow);
   const spillDir = platform?.dataRoot ? join(platform.dataRoot, 'capabilities', 'tool-spills') : null;
   let lastMessage = null;
   let toolCallsUsed = 0;
-  let totalTokens = 0;
-  let hasTokenUsage = false;
+  const usage = { totalTokens: 0, hasTokenUsage: false };
   const maxTurns = Math.max(1, Number(maxSteps) || AUX_SAFETY_MAX_STEPS);
   const reflectEvery = Math.max(4, Number(checkpointInterval) || AUX_REFLECTION_CHECKPOINT_INTERVAL);
-
-  const recordUsage = msg => {
-    const inp = msg?.generationBudget?.input;
-    const out = msg?.generationBudget?.output;
-    if (typeof inp === 'number' && typeof out === 'number') {
-      totalTokens += inp + out;
-      hasTokenUsage = true;
-    }
-  };
 
   const autonomousPurpose = ['reflection', 'discovery', 'investigation', 'pulse_glance', 'reflection_shadow', 'discovery_shadow']
     .includes(streamOptions?.usageContext?.purpose);
@@ -552,177 +735,41 @@ export async function runAuxModelWithTools({
 
   for (let step = 0; step < maxTurns; step++) {
     if (streamOptions.signal?.aborted) {
-      return { text: '', message: lastMessage, toolCallsUsed, executedToolCallIds, totalTokens: hasTokenUsage ? totalTokens : undefined, aborted: true };
+      return { text: '', message: lastMessage, toolCallsUsed, executedToolCallIds, totalTokens: usage.hasTokenUsage ? usage.totalTokens : undefined, aborted: true };
     }
-    if (step > 0 && autonomousPurpose && platform?.resources?.checkAutonomousBudget) {
-      const settings = platform.nerves?.readProactiveSettings?.() || {};
-      const caps = settings.user_configured_limits || {};
-      if (caps.daily_autonomous_token_limit != null || caps.daily_autonomous_cost_usd != null) {
-        const check = platform.resources.checkAutonomousBudget({ settings, reserveTokens: 2000 });
-        if (!check.allowed && ['user_daily_token_cap', 'user_daily_cost_cap'].includes(check.code)) {
-          return {
-            text: extractTextFromMessage(lastMessage) || '',
-            message: lastMessage,
-            toolCallsUsed,
-            executedToolCallIds,
-            totalTokens: hasTokenUsage ? totalTokens : undefined,
-            aborted: false,
-            budgetStopped: check.code,
-          };
-        }
-      }
-    }
+    const stop = checkAuxiliaryBudget({ platform, lastMessage, toolCallsUsed, ...usage, autonomousPurpose, executedToolCallIds,
+      step });
+    if (stop) return stop;
     const stream = provider.stream(model, { messages }, streamOptions);
     const result = await stream.result();
     lastMessage = result;
-    recordUsage(result);
+    recordAuxiliaryUsage(usage, result);
     if (!result || result.stopReason === 'aborted') {
-      return { text: '', message: result, toolCallsUsed, executedToolCallIds, totalTokens: hasTokenUsage ? totalTokens : undefined, aborted: true };
+      return { text: '', message: result, toolCallsUsed, executedToolCallIds, totalTokens: usage.hasTokenUsage ? usage.totalTokens : undefined, aborted: true };
     }
     const toolCalls = (result.content || []).filter(p => p?.type === 'toolCall');
     if (!toolCalls.length || !canUseTools) {
-      return {
-        text: extractTextFromMessage(result),
-        message: result,
-        toolCallsUsed,
-        executedToolCallIds,
-        totalTokens: hasTokenUsage ? totalTokens : undefined,
-        aborted: false,
-      };
+      return completeAuxiliaryAnswer({ toolCallsUsed, ...usage, executedToolCallIds, lastMessage: result });
     }
 
     messages.push(result);
     for (const part of toolCalls) {
       toolCallsUsed++;
-      const callId = `${part.id || 'aux_call'}_${randomUUID().slice(0, 8)}`;
-      let obs;
-      try {
-        if (part.name === 'exec') {
-          if (shadowMode) {
-            throw Object.assign(new Error('exec is disabled in shadow evaluation mode to prevent workspace side effects'), { code: 'shadow_readonly_forbidden', status: 403 });
-          }
-          const execRes = await runAuxExec(platform, engine, {
-            roomId,
-            command: part.arguments?.command,
-            workspace: part.arguments?.workspace,
-            timeoutSec: part.arguments?.timeout_sec,
-            signal: streamOptions.signal,
-            effectiveActor,
-          });
-          obs = toolObservation(callId, execRes, false, obsLimit, { spillDir });
-        } else {
-          const spec = specsByName.get(part.name);
-          if (!spec) {
-            throw Object.assign(new Error(`Tool "${part.name}" is not available in auxiliary investigation mode`), { code: 'tool_unavailable', status: 403 });
-          }
-          const platformArgs = spec.toPlatformArgs ? spec.toPlatformArgs(part.arguments || {}) : (part.arguments || {});
-          if (part.name === 'open_session') {
-            if (shadowMode) {
-              throw Object.assign(new Error('open_session is disabled in shadow evaluation mode'), { code: 'shadow_readonly_forbidden', status: 403 });
-            }
-            const reqEngine = String(platformArgs?.engine || '').trim();
-            if (reqEngine === 'exec') {
-              const rawCmd = typeof platformArgs.input === 'string'
-                ? platformArgs.input
-                : (platformArgs.input?.shell || platformArgs.input?.command || '');
-              const execRes = await runAuxExec(platform, engine, {
-                roomId,
-                command: rawCmd,
-                workspace: typeof platformArgs.workspace === 'string' ? platformArgs.workspace : null,
-                signal: streamOptions.signal,
-                effectiveActor,
-              });
-              obs = toolObservation(callId, execRes, false, obsLimit, { spillDir });
-            } else {
-              const auxExecCtx = makePlatformCtx();
-              const res = engine.clean(await runAuxReadOnlyEngine(platform, {
-                platformArgs,
-                auxExecCtx,
-                signal: streamOptions.signal,
-              }));
-              obs = toolObservation(callId, res, false, obsLimit, { spillDir });
-            }
-          } else {
-            const ctx = makePlatformCtx(
-              part.name === 'read' && ['file', 'workspace', 'workspace_file'].includes(platformArgs?.ref?.kind)
-                ? {
-                    imageInput: {
-                      supported: Array.isArray(model.input) && model.input.includes('image'),
-                      maxBytes: model.inputLimits?.images?.resize?.maxBytes,
-                      resize: model.inputLimits?.images?.resize,
-                    },
-                  }
-                : (part.name === 'web_search' || part.name === 'find')
-                  ? {
-                      boundModel: {
-                        connection_id: model.provider || null,
-                        model_id: model.id || null,
-                        api: model.api || null,
-                        base_url: model.baseUrl || null,
-                        thinking_level: model.thinkingLevel ?? null,
-                      },
-                    }
-                  : {},
-            );
-            const res = engine.clean(await platform.invoke(part.name, platformArgs, ctx));
-            obs = toolObservation(callId, res, false, obsLimit, { spillDir });
-          }
-        }
-      } catch (err) {
-        const errPayload = engine.clean({
-          code: err?.code || 'aux_tool_error',
-          message: err?.message || String(err),
-        });
-        obs = toolObservation(callId, errPayload, true, obsLimit, { spillDir });
-      }
-      if (!obs?.isError) {
-        if (typeof part.id === 'string' && part.id.trim()) executedToolCallIds.push(part.id.trim());
-        executedToolCallIds.push(callId);
-      }
-      messages.push({
-        role: 'toolResult',
-        toolCallId: part.id,
-        toolName: part.name,
-        content: obs.content,
-        isError: Boolean(obs.isError),
-        timestamp: Date.now(),
-      });
+      const { callId, obs } = await executeAuxiliaryTool({ model, roomId, shadowMode, streamOptions, platform, engine, effectiveActor, specsByName, makePlatformCtx,
+        obsLimit, spillDir, part });
+      appendAuxiliaryObservation({ messages, executedToolCallIds, part, callId, obs });
     }
 
-    // Periodic strong reflection checkpoint (Empowerment principle: prompt review instead of cutting off at step 12!)
-    const completedSteps = step + 1;
-    if (completedSteps < maxTurns && completedSteps % reflectEvery === 0) {
-      const budgetNote = budgetHint ? `（当前预算参考：${budgetHint}）` : '';
-      messages.push({
-        role: 'user',
-        timestamp: Date.now(),
-        content: [{
-          type: 'text',
-          text: `[多步调查反思检查点 · 已执行 ${completedSteps} 轮 / ${toolCallsUsed} 次工具调用${hasTokenUsage ? ` / 约 ${totalTokens} tokens` : ''}${budgetNote}] 请认真复核：(1) 最近几步是否产出了足以改变判断的新证据；(2) 若需要深度跨文件调查或联网交叉查证，是否应直接改用只读工作引擎或转交主对话承接；(3) 若证据已足够、继续调查无增益或核心资料仍缺，请立刻停止并输出最终 JSON 结论。若确有必要继续补查关键缺口，可以继续。`,
-        }],
-      });
-    }
+    appendAuxiliaryCheckpoint({ budgetHint, messages, toolCallsUsed, ...usage, maxTurns, reflectEvery, step });
   }
 
   // If maxSteps reached while still calling tools, ask once more cleanly for final output without forcing another tool loop.
   if (lastMessage?.content?.some(p => p?.type === 'toolCall') && !streamOptions.signal?.aborted) {
-    messages.push({
-      role: 'user',
-      timestamp: Date.now(),
-      content: [{ type: 'text', text: '请基于目前已收集到的全部工具证据，立即输出最终结论。' }],
-    });
-    const finalStream = provider.stream(model, { messages }, streamOptions);
+    const finalStream = requestFinalAnswer(model, streamOptions, provider, messages);
     const finalMsg = await finalStream.result();
-    recordUsage(finalMsg);
+    recordAuxiliaryUsage(usage, finalMsg);
     lastMessage = finalMsg || lastMessage;
   }
 
-  return {
-    text: extractTextFromMessage(lastMessage),
-    message: lastMessage,
-    toolCallsUsed,
-    executedToolCallIds,
-    totalTokens: hasTokenUsage ? totalTokens : undefined,
-    aborted: Boolean(streamOptions.signal?.aborted),
-  };
+  return completeAuxiliaryAnswer({ streamOptions, lastMessage, toolCallsUsed, ...usage, executedToolCallIds });
 }

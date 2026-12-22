@@ -25,10 +25,8 @@ function restrictPrograms(dataRoot, workspaces) {
   syncBuiltinESMExports();
 }
 
-// Both platform jobs resolve the same product role binding. At the fixture boundary,
-// route only the other background job to its own scripted SDK connection. The selected
-// job retains the model that the product resolved. Async context identifies its fetch
-// even when a foreground or another background request is pending at the same time.
+// The observer and dreamer have independent product bindings. Check the original
+// model before the SDK fetch, including concurrent background requests.
 const scope = new AsyncLocalStorage();
 async function scopeModelRequests(background) {
   const { ModelProvider } = await import('./bot/src/agent/provider.mjs');
@@ -36,7 +34,7 @@ async function scopeModelRequests(background) {
   const stream = ModelProvider.prototype.stream;
   ModelProvider.prototype.stream = function(model, context, options) {
     const { botId, purpose, runId, roomId, sessionId } = options?.usageContext || {};
-    if (purpose === 'reflection' && botId === 'platform-reflection' && model.provider !== background.purposes.reflection)
+    if (['reflection', 'reflection_shadow'].includes(purpose) && botId === 'platform-reflection' && model.provider !== background.purposes.reflection)
       throw new Error('Scheduler reflection did not use the configured reflection model');
     // Gate clarification shares the observer connection, but is never a paid observer turn.
     if (purpose === 'fast_read' && !botId && model.provider === background.shared && context.messages?.some(m =>
@@ -45,9 +43,7 @@ async function scopeModelRequests(background) {
     }
     if (botId === 'platform-observer' || botId === 'platform-dreamer') {
       const expected = botId === 'platform-observer' ? 'task_observer' : 'room_dream';
-      if (purpose !== expected || model.provider !== background.shared) throw new Error('Unexpected background model binding for ' + botId + '/' + purpose);
-      const id = background.purposes[purpose];
-      if (id !== background.shared) model = boundModel(this.config, bindModel(this.config, { connection_id: id }, 'task_observer'));
+      if (purpose !== expected || model.provider !== background.purposes[expected]) throw new Error('Unexpected background model binding for ' + botId + '/' + purpose);
     }
     return scope.run({ botId, purpose, runId, roomId, sessionId, connectionId: model.provider }, () => stream.call(this, model, context, options));
   };
@@ -92,6 +88,10 @@ function budgetProvider(baseUrl) {
   };
 }
 
+async function waitForDreams(dream) {
+  while (dream.activeList().length) await new Promise(resolve => setTimeout(resolve, 10));
+}
+
 // Replay-only clock boundary. Use actual public messages and the regular Dreamer
 // and scheduler; never inject a claim, a decision, a task or a delivery record.
 async function idleStep(platform, message) {
@@ -103,12 +103,17 @@ async function idleStep(platform, message) {
     const dream = platform.runtime.roomDreamer;
     const anchors = dream.collectActiveAnchors(roomId);
     if (!snapshot?.messages?.length || anchors.active_tasks.length || anchors.active_sessions.length ||
-        dream.inFlightRooms.has(roomId)) throw new Error('Expected an idle fixture room with unprocessed history');
-    await dream.dreamRoom(roomId, snapshot, snapshot.messages, 'Replay User', 'idle_finalize');
+        dream.isBusyFor('digest', roomId)) throw new Error('Expected an idle fixture room with unprocessed history');
+    const result = platform.attentionScheduler.tickDreamTensions(Date.now() + 21 * 60_000);
+    if (!result.dispatched) throw new Error('Idle history did not trigger a dream');
+    await waitForDreams(dream);
+    const saved = platform.store.get('room-public-history', roomId);
+    if (saved?.through !== snapshot.messages.at(-1).id) throw new Error('Idle dream did not consume the fixture history');
     return { room: roomId, messages: snapshot.messages.length };
   }
   if (message.action !== 'scan' || !Number.isSafeInteger(message.at)) throw new Error('Invalid scheduler checkpoint');
   const result = platform.attentionScheduler.tick(message.at);
+  await waitForDreams(platform.runtime.roomDreamer);
   await Promise.all([...platform.runtime.reflection.active.values()].map(entry => entry.done));
   return { at: message.at, ...result };
 }

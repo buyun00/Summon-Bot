@@ -48,15 +48,7 @@ export async function startRelayServer({
   const push = await new HubPushService({ store, configDir: join(dataDir, 'config') }).initialize();
 
   const sseByUser = new Map(); // userId -> Set<res>
-  function broadcastUser(userId, payload) {
-    const clients = sseByUser.get(userId);
-    if (!clients || !clients.size) return;
-    const frame = `data: ${JSON.stringify(payload)}\n\n`;
-    for (const client of clients) {
-      if (client.writableLength > 131072) client.destroy();
-      else client.write(frame);
-    }
-  }
+  const broadcastUser = createUserBroadcaster(sseByUser);
 
   const tunnels = new TunnelManager({
     store,
@@ -81,9 +73,68 @@ export async function startRelayServer({
     .catch(() => '');
 
   let closing = false;
-  const server = createServer(async (req, res) => {
+  const server = createServer(createRelayHandler({
+    isClosing: () => closing, accounts, store, push, tunnels, maxUploadMb, trustProxy,
+    hookRateLimit, getReleases, frontendRoot, loadModelIconSprite, broadcastUser, sseByUser,
+  }));
+  attachNodeUpgrades({ server, store, tunnels, broadcastUser });
+
+  const sseHeartbeat = startUserHeartbeat(sseByUser);
+
+  await new Promise((ok, fail) => { server.once('error', fail); server.listen(port, host, ok); });
+  const addr = server.address();
+  const listenUrl = `http://${host}:${addr.port}`;
+
+  return {
+    url: listenUrl,
+    bootstrapInvite: createdBootstrapInvite,
+    server,
+    store,
+    tunnels,
+    async close() {
+      closing = true;
+      clearInterval(sseHeartbeat);
+      tunnels.closeAll();
+      for (const set of sseByUser.values()) for (const res of set) res.end();
+      sseByUser.clear();
+      await push.close();
+      await new Promise(done => { server.close(done); server.closeAllConnections?.(); });
+      store.close();
+    },
+  };
+}
+
+function createUserBroadcaster(sseByUser) {
+  return function broadcastUser(userId, payload) {
+    const clients = sseByUser.get(userId);
+    if (!clients || !clients.size) return;
+    const frame = `data: ${JSON.stringify(payload)}\n\n`;
+    for (const client of clients) {
+      if (client.writableLength > 131072) client.destroy();
+      else client.write(frame);
+    }
+  };
+}
+
+function startUserHeartbeat(sseByUser) {
+  const sseHeartbeat = setInterval(() => {
+    for (const set of sseByUser.values()) {
+      for (const res of set) {
+        if (res.writableLength > 65536) res.destroy();
+        else res.write(': ping\n\n');
+      }
+    }
+  }, 20_000);
+  sseHeartbeat.unref();
+  return sseHeartbeat;
+}
+
+function createRelayHandler(services) {
+  const { isClosing, accounts, push, tunnels, maxUploadMb, trustProxy,
+    hookRateLimit, getReleases, frontendRoot, loadModelIconSprite } = services;
+  return async (req, res) => {
     try {
-      if (closing) return json(res, 503, { error: '中枢服务正在重启', code: 'restarting' });
+      if (isClosing()) return json(res, 503, { error: '中枢服务正在重启', code: 'restarting' });
       const url = new URL(req.url || '/', 'http://relay.local');
       const pathname = url.pathname;
 
@@ -114,65 +165,12 @@ export async function startRelayServer({
       // Public short-link inbound webhook route: POST /h/:shortId (token verified by Hub, live-forwarded or queued for offline replay)
       const hookMatch = pathname.match(/^\/h\/([^/]+)$/);
       if (hookMatch) {
-        if (req.method !== 'POST') {
-          return json(res, 405, { error: '请使用 POST 调用入站钩子', code: 'method_not_allowed' }, { Allow: 'POST' });
-        }
-        if (!hookRateLimit(clientIp(req, trustProxy))) {
-          return json(res, 429, { error: '请求过于频繁，请稍后重试', code: 'rate_limited' }, { 'Retry-After': '60' });
-        }
-        const shortId = decodeURIComponent(hookMatch[1]);
-        const authHeader = req.headers.authorization || '';
-        const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-        const rawToken = typeof req.headers['x-webhook-token'] === 'string' && req.headers['x-webhook-token'].trim()
-          ? req.headers['x-webhook-token'].trim()
-          : (bearerToken || url.searchParams.get('token') || '');
-        const bodyBuffer = await readRawBody(req, 1024 * 1024);
-        const contentType = String(req.headers['content-type'] || 'application/json').split(';')[0].trim().toLowerCase() || 'application/json';
-        let idempotencyKey = typeof req.headers['x-idempotency-key'] === 'string' ? req.headers['x-idempotency-key'].trim() : '';
-        if (!idempotencyKey && contentType === 'application/json' && bodyBuffer.length) {
-          try {
-            const parsed = JSON.parse(bodyBuffer.toString('utf8'));
-            if (typeof parsed?.idempotency_key === 'string') idempotencyKey = parsed.idempotency_key.trim();
-          } catch {}
-        }
-        const result = await tunnels.ingestHook({
-          shortId,
-          rawToken,
-          contentType,
-          bodyBuffer,
-          idempotencyKey: idempotencyKey || null,
-        });
-        return json(res, result.status, result.body);
+        return await acceptInboundHook({ req, res, url, hookMatch, hookRateLimit, trustProxy, tunnels });
       }
 
       // Serve static frontend assets (no user business data)
       if (!pathname.startsWith('/hub/') && !pathname.startsWith('/nodes/') && !pathname.startsWith('/api/')) {
-        const entry = staticAssets.get(pathname);
-        if (!entry || !['GET', 'HEAD'].includes(req.method)) {
-          res.writeHead(404);
-          res.end('Not found');
-          return;
-        }
-        const [filename, mime] = entry;
-        const fullPath = join(frontendRoot, filename);
-        if (!existsSync(fullPath)) {
-          res.writeHead(404);
-          res.end('Not found');
-          return;
-        }
-        const asset = await readFile(fullPath);
-        const sprite = filename === 'index.html' ? await loadModelIconSprite() : '';
-        const content = filename === 'index.html'
-          ? Buffer.from(asset.toString('utf8').replace('<!-- MODEL_ICON_SPRITE -->', () => sprite))
-          : asset;
-        res.writeHead(200, {
-          'Content-Type': mime.startsWith('image/') ? mime : `${mime}; charset=utf-8`,
-          'Content-Length': content.length,
-          'Cache-Control': 'private, no-store',
-          'X-Content-Type-Options': 'nosniff',
-        });
-        res.end(req.method === 'HEAD' ? undefined : content);
-        return;
+        return await serveRelayAsset({ req, res, pathname, frontendRoot, loadModelIconSprite });
       }
 
       // Everything under /hub/* (except health/login/register) and /nodes/* requires authentication
@@ -180,148 +178,240 @@ export async function startRelayServer({
       if (!auth) {
         return json(res, 401, { error: '请先登录 Summon Bot 账号', code: 'unauthorized' });
       }
-      const { user, session } = auth;
-
-      if (pathname === '/hub/auth/me' && req.method === 'GET') {
-        return json(res, 200, {
-          mode: 'hub',
-          user,
-          session,
-          maxUploadMb,
-          protocolVersion: PROTOCOL_VERSION,
-          hubVersion: HUB_VERSION,
-          push: push.status(),
-        });
+      if (pathname.startsWith('/hub/auth/') || pathname.startsWith('/hub/devices')) {
+        return serveAccount(req, res, pathname, auth, services);
       }
-
-      if (pathname === '/hub/auth/logout' && req.method === 'POST') {
-        return accounts.logout(req, res, user, session);
-      }
-
-      if (pathname === '/hub/auth/password' && req.method === 'POST') {
-        return await accounts.changePassword(req, res, user, session);
-      }
-
-      if (pathname === '/hub/auth/profile' && req.method === 'PUT') {
-        return await accounts.updateProfile(req, res, user);
-      }
-
-      if (pathname === '/hub/auth/avatar') {
-        if (['GET', 'HEAD'].includes(req.method)) {
-          return accounts.getAvatar(req, res, user);
-        }
-        if (req.method === 'PUT') {
-          return await accounts.updateAvatar(req, res, user);
-        }
-        if (req.method === 'DELETE') {
-          return accounts.clearAvatar(res, user);
-        }
-      }
-
-      if (pathname === '/hub/devices' && req.method === 'GET') {
-        return json(res, 200, { devices: store.listSessions(user.id), currentSessionId: session.id });
-      }
-
-      let match;
-      if ((match = pathname.match(/^\/hub\/devices\/([^/]+)$/)) && req.method === 'DELETE') {
-        const id = decodeURIComponent(match[1]);
-        const removed = store.deleteSession(user.id, id);
-        return json(res, removed ? 200 : 404, removed ? { removed: true } : { error: '未找到该设备会话' });
-      }
-
-      if (pathname === '/hub/nodes' && req.method === 'GET') {
-        return json(res, 200, { nodes: tunnels.listNodes(user.id) });
-      }
-
-      if (pathname === '/hub/nodes/pair' && req.method === 'POST') {
-        const body = await readJsonBody(req);
-        const paired = store.pairNode(user.id, {
-          name: body.name,
-          platform: body.platform,
-          hostname: body.hostname,
-        });
-        broadcastUser(user.id, { type: 'node.status', nodeId: paired.id, online: false, node: tunnels.describeNode(user.id, paired.id) });
-        return json(res, 201, {
-          nodeId: paired.id,
-          nodeSecret: paired.nodeSecret,
-          name: paired.name,
-          platform: paired.platform,
-          hostname: paired.hostname,
-        });
-      }
-
-      if ((match = pathname.match(/^\/hub\/nodes\/([^/]+)$/)) && req.method === 'PATCH') {
-        const nodeId = decodeURIComponent(match[1]);
-        const body = await readJsonBody(req);
-        const updated = store.renameNode(user.id, nodeId, body.name);
-        if (!updated) return json(res, 404, { error: '未找到该节点' });
-        tunnels.updateNodeName(nodeId, updated.name);
-        const described = tunnels.describeNode(user.id, nodeId);
-        broadcastUser(user.id, { type: 'node.status', nodeId, online: described.online, node: described });
-        return json(res, 200, { node: described });
-      }
-
-      if ((match = pathname.match(/^\/hub\/nodes\/([^/]+)$/)) && req.method === 'DELETE') {
-        const nodeId = decodeURIComponent(match[1]);
-        tunnels.disconnectNode(nodeId, 'unpaired');
-        const removed = store.deleteNode(user.id, nodeId);
-        if (!removed) return json(res, 404, { error: '未找到该节点' });
-        broadcastUser(user.id, { type: 'node.removed', nodeId });
-        return json(res, 200, { removed: true });
-      }
-
-      if (pathname === '/hub/events' && req.method === 'GET') {
-        res.writeHead(200, {
-          'Content-Type': 'text/event-stream',
-          'Cache-Control': 'no-store, no-transform',
-          Connection: 'keep-alive',
-          'X-Accel-Buffering': 'no',
-        });
-        let set = sseByUser.get(user.id);
-        if (!set) {
-          set = new Set();
-          sseByUser.set(user.id, set);
-        }
-        set.add(res);
-        res.write(`data: ${JSON.stringify({ type: 'connected', nodes: tunnels.listNodes(user.id) })}\n\n`);
-        res.on('close', () => {
-          set.delete(res);
-          if (!set.size) sseByUser.delete(user.id);
-        });
-        return;
-      }
-
-      if (pathname === '/hub/push/register' && req.method === 'POST') {
-        const body = await readJsonBody(req);
-        return json(res, 200, push.register(user.id, body));
-      }
-
-      if ((match = pathname.match(/^\/hub\/push\/register\/([^/]+)$/)) && req.method === 'DELETE') {
-        const deviceId = decodeURIComponent(match[1]);
-        return json(res, 200, push.remove(user.id, deviceId));
-      }
-
-      // Admin endpoints (invite management & user management)
-      if (pathname.startsWith('/hub/admin/')) {
-        return await accounts.admin(req, res, pathname, user);
-      }
-
-      // Proxy /nodes/:nodeId/api/* -> Node WSS Tunnel
-      if ((match = pathname.match(/^\/nodes\/([^/]+)(\/api\/.*)$/))) {
-        const nodeId = decodeURIComponent(match[1]);
-        const apiPath = `${match[2]}${url.search}`;
-        tunnels.proxyNodeHttp(user.id, nodeId, req, res, apiPath);
-        return;
-      }
-
-      json(res, 404, { error: 'Route not found', code: 'not_found' });
+      return await serveNodeRoutes(req, res, url, auth.user, services);
     } catch (error) {
-      if (res.headersSent) { res.end(); return; }
-      const status = error.status || 500;
-      json(res, status, { error: error.message || '中枢处理请求失败', code: error.code || 'hub_error' });
+      relayError(res, error);
     }
-  });
+  };
+}
 
+function relayError(res, error) {
+  if (res.headersSent) { res.end(); return; }
+  const status = error.status || 500;
+  json(res, status, { error: error.message || '中枢处理请求失败', code: error.code || 'hub_error' });
+}
+
+async function serveAccount(req, res, pathname, { user, session }, { accounts, maxUploadMb, store, push }) {
+  try {
+    if (pathname === '/hub/auth/me' && req.method === 'GET') {
+      return json(res, 200, {
+        mode: 'hub',
+        user,
+        session,
+        maxUploadMb,
+        protocolVersion: PROTOCOL_VERSION,
+        hubVersion: HUB_VERSION,
+        push: push.status(),
+      });
+    }
+
+    if (pathname === '/hub/auth/logout' && req.method === 'POST') {
+      return accounts.logout(req, res, user, session);
+    }
+
+    if (pathname === '/hub/auth/password' && req.method === 'POST') {
+      return await accounts.changePassword(req, res, user, session);
+    }
+
+    if (pathname === '/hub/auth/profile' && req.method === 'PUT') {
+      return await accounts.updateProfile(req, res, user);
+    }
+
+    if (pathname === '/hub/auth/avatar') {
+      if (['GET', 'HEAD'].includes(req.method)) {
+        return accounts.getAvatar(req, res, user);
+      }
+      if (req.method === 'PUT') {
+        return await accounts.updateAvatar(req, res, user);
+      }
+      if (req.method === 'DELETE') {
+        return accounts.clearAvatar(res, user);
+      }
+    }
+
+    if (pathname === '/hub/devices' && req.method === 'GET') {
+      return json(res, 200, { devices: store.listSessions(user.id), currentSessionId: session.id });
+    }
+
+    let match;
+    if ((match = pathname.match(/^\/hub\/devices\/([^/]+)$/)) && req.method === 'DELETE') {
+      const id = decodeURIComponent(match[1]);
+      const removed = store.deleteSession(user.id, id);
+      return json(res, removed ? 200 : 404, removed ? { removed: true } : { error: '未找到该设备会话' });
+    }
+    json(res, 404, { error: 'Route not found', code: 'not_found' });
+  } catch (error) {
+    relayError(res, error);
+  }
+}
+
+async function serveNodeRoutes(req, res, url, user, { accounts, store, tunnels, push, broadcastUser, sseByUser }) {
+  const { pathname } = url;
+  let match;
+  if (pathname === '/hub/nodes' && req.method === 'GET') {
+    return json(res, 200, { nodes: tunnels.listNodes(user.id) });
+  }
+
+  if (pathname === '/hub/nodes/pair' && req.method === 'POST') {
+    return await pairNode({ req, res, user, store, tunnels, broadcastUser });
+  }
+
+  if ((match = pathname.match(/^\/hub\/nodes\/([^/]+)$/)) && req.method === 'PATCH') {
+    const nodeId = decodeURIComponent(match[1]);
+    return await renameNode({ req, res, nodeId, user, store, tunnels, broadcastUser });
+  }
+
+  if ((match = pathname.match(/^\/hub\/nodes\/([^/]+)$/)) && req.method === 'DELETE') {
+    const nodeId = decodeURIComponent(match[1]);
+    tunnels.disconnectNode(nodeId, 'unpaired');
+    const removed = store.deleteNode(user.id, nodeId);
+    if (!removed) return json(res, 404, { error: '未找到该节点' });
+    broadcastUser(user.id, { type: 'node.removed', nodeId });
+    return json(res, 200, { removed: true });
+  }
+
+  if (pathname === '/hub/events' && req.method === 'GET') {
+    subscribeToNodes(res, user, sseByUser, tunnels);
+    return;
+  }
+
+  if (pathname === '/hub/push/register' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    return json(res, 200, push.register(user.id, body));
+  }
+
+  if ((match = pathname.match(/^\/hub\/push\/register\/([^/]+)$/)) && req.method === 'DELETE') {
+    const deviceId = decodeURIComponent(match[1]);
+    return json(res, 200, push.remove(user.id, deviceId));
+  }
+
+  // Admin endpoints (invite management & user management)
+  if (pathname.startsWith('/hub/admin/')) {
+    return await accounts.admin(req, res, pathname, user);
+  }
+
+  // Proxy /nodes/:nodeId/api/* -> Node WSS Tunnel
+  if ((match = pathname.match(/^\/nodes\/([^/]+)(\/api\/.*)$/))) {
+    const nodeId = decodeURIComponent(match[1]);
+    const apiPath = `${match[2]}${url.search}`;
+    tunnels.proxyNodeHttp(user.id, nodeId, req, res, apiPath);
+    return;
+  }
+
+  json(res, 404, { error: 'Route not found', code: 'not_found' });
+}
+
+async function acceptInboundHook({ req, res, url, hookMatch, hookRateLimit, trustProxy, tunnels }) {
+  if (req.method !== 'POST') {
+    return json(res, 405, { error: '请使用 POST 调用入站钩子', code: 'method_not_allowed' }, { Allow: 'POST' });
+  }
+  if (!hookRateLimit(clientIp(req, trustProxy))) {
+    return json(res, 429, { error: '请求过于频繁，请稍后重试', code: 'rate_limited' }, { 'Retry-After': '60' });
+  }
+  const shortId = decodeURIComponent(hookMatch[1]);
+  const authHeader = req.headers.authorization || '';
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const rawToken = typeof req.headers['x-webhook-token'] === 'string' && req.headers['x-webhook-token'].trim()
+    ? req.headers['x-webhook-token'].trim()
+    : (bearerToken || url.searchParams.get('token') || '');
+  const bodyBuffer = await readRawBody(req, 1024 * 1024);
+  const contentType = String(req.headers['content-type'] || 'application/json').split(';')[0].trim().toLowerCase() || 'application/json';
+  let idempotencyKey = typeof req.headers['x-idempotency-key'] === 'string' ? req.headers['x-idempotency-key'].trim() : '';
+  if (!idempotencyKey && contentType === 'application/json' && bodyBuffer.length) {
+    try {
+      const parsed = JSON.parse(bodyBuffer.toString('utf8'));
+      if (typeof parsed?.idempotency_key === 'string') idempotencyKey = parsed.idempotency_key.trim();
+    } catch {}
+  }
+  const result = await tunnels.ingestHook({
+    shortId,
+    rawToken,
+    contentType,
+    bodyBuffer,
+    idempotencyKey: idempotencyKey || null,
+  });
+  return json(res, result.status, result.body);
+}
+
+async function serveRelayAsset({ req, res, pathname, frontendRoot, loadModelIconSprite }) {
+  const entry = staticAssets.get(pathname);
+  if (!entry || !['GET', 'HEAD'].includes(req.method)) {
+    res.writeHead(404);
+    res.end('Not found');
+    return;
+  }
+  const [filename, mime] = entry;
+  const fullPath = join(frontendRoot, filename);
+  if (!existsSync(fullPath)) {
+    res.writeHead(404);
+    res.end('Not found');
+    return;
+  }
+  const asset = await readFile(fullPath);
+  const sprite = filename === 'index.html' ? await loadModelIconSprite() : '';
+  const content = filename === 'index.html'
+    ? Buffer.from(asset.toString('utf8').replace('<!-- MODEL_ICON_SPRITE -->', () => sprite))
+    : asset;
+  res.writeHead(200, {
+    'Content-Type': mime.startsWith('image/') ? mime : `${mime}; charset=utf-8`,
+    'Content-Length': content.length,
+    'Cache-Control': 'private, no-store',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  res.end(req.method === 'HEAD' ? undefined : content);
+}
+
+async function pairNode({ req, res, user, store, tunnels, broadcastUser }) {
+  const body = await readJsonBody(req);
+  const paired = store.pairNode(user.id, {
+    name: body.name,
+    platform: body.platform,
+    hostname: body.hostname,
+  });
+  broadcastUser(user.id, { type: 'node.status', nodeId: paired.id, online: false, node: tunnels.describeNode(user.id, paired.id) });
+  return json(res, 201, {
+    nodeId: paired.id,
+    nodeSecret: paired.nodeSecret,
+    name: paired.name,
+    platform: paired.platform,
+    hostname: paired.hostname,
+  });
+}
+
+async function renameNode({ req, res, nodeId, user, store, tunnels, broadcastUser }) {
+  const body = await readJsonBody(req);
+  const updated = store.renameNode(user.id, nodeId, body.name);
+  if (!updated) return json(res, 404, { error: '未找到该节点' });
+  tunnels.updateNodeName(nodeId, updated.name);
+  const described = tunnels.describeNode(user.id, nodeId);
+  broadcastUser(user.id, { type: 'node.status', nodeId, online: described.online, node: described });
+  return json(res, 200, { node: described });
+}
+
+function subscribeToNodes(res, user, sseByUser, tunnels) {
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream',
+    'Cache-Control': 'no-store, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  });
+  let set = sseByUser.get(user.id);
+  if (!set) {
+    set = new Set();
+    sseByUser.set(user.id, set);
+  }
+  set.add(res);
+  res.write(`data: ${JSON.stringify({ type: 'connected', nodes: tunnels.listNodes(user.id) })}\n\n`);
+  res.on('close', () => {
+    set.delete(res);
+    if (!set.size) sseByUser.delete(user.id);
+  });
+}
+
+function attachNodeUpgrades({ server, store, tunnels, broadcastUser }) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
   server.on('upgrade', (req, socket, head) => {
     try {
@@ -381,36 +471,4 @@ export async function startRelayServer({
       socket.destroy();
     }
   });
-
-  const sseHeartbeat = setInterval(() => {
-    for (const set of sseByUser.values()) {
-      for (const res of set) {
-        if (res.writableLength > 65536) res.destroy();
-        else res.write(': ping\n\n');
-      }
-    }
-  }, 20_000);
-  sseHeartbeat.unref();
-
-  await new Promise((ok, fail) => { server.once('error', fail); server.listen(port, host, ok); });
-  const addr = server.address();
-  const listenUrl = `http://${host}:${addr.port}`;
-
-  return {
-    url: listenUrl,
-    bootstrapInvite: createdBootstrapInvite,
-    server,
-    store,
-    tunnels,
-    async close() {
-      closing = true;
-      clearInterval(sseHeartbeat);
-      tunnels.closeAll();
-      for (const set of sseByUser.values()) for (const res of set) res.end();
-      sseByUser.clear();
-      await push.close();
-      await new Promise(done => { server.close(done); server.closeAllConnections?.(); });
-      store.close();
-    },
-  };
 }

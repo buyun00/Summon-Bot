@@ -106,7 +106,7 @@ test('drawer associates live sessions, favors heavy runs, and gives the approval
 
 test('execution answers key by reference, version and request and clear only on success', () => {
   ordered(body(chat, 'var executionPromptIdentity:'), '["kind"]', '["id"]', '["control_version"]');
-  assert.match(chat, /ForEach\(pendingInputExecutions, id: \\\.executionPromptIdentity\)/);
+  assert.match(chat, /ForEach\(chatData\.pendingInputExecutions, id: \\\.executionPromptIdentity\)/);
   assert.match(chat, /ForEach\(pendingRequests, id: \\\.pendingRequestID\)/);
   ordered(body(chat, 'func submitValue('), '!busy, !value.isEmpty', 'defer { busy = false }',
     'try await store.submitPendingExecutionInput', 'exec["control_version"].int ?? 1', 'request["request_id"].string ?? request["id"].string',
@@ -116,10 +116,10 @@ test('execution answers key by reference, version and request and clear only on 
 
 test('attachments enforce selection, cancellation and storage boundaries on both paths', () => {
   assert.ok(chat.includes('maxSelectionCount: max(1, 8 - files.count)'));
-  ordered(body(chat, 'func stageFiles('), 'files.count < 8', 'await store.stageAttachment', 'Task.isCancelled', 'settings.activeNodeID != store.activeNodeID',
-    'store.discardStagedAttachment(file)', 'store.setDraftAttachments');
+  ordered(body(chat, 'func stageFiles('), 'files.count < 8', 'await store.attachmentStaging.stageAttachment', 'Task.isCancelled', 'settings.activeNodeID != store.activeNodeID',
+    'store.attachmentStaging.discardStagedAttachment(file)', 'store.setDraftAttachments');
   ordered(body(chat, 'func stagePhotos('), 'files.count < 8', 'await item.loadTransferable', '!Task.isCancelled',
-    'settings.activeNodeID == store.activeNodeID', 'compressionQuality: 0.88', 'store.stageAttachment', 'store.setDraftAttachments');
+    'settings.activeNodeID == store.activeNodeID', 'compressionQuality: 0.88', 'store.attachmentStaging.stageAttachment', 'store.setDraftAttachments');
   ordered(body(store, 'func stageAttachment(fileURL:'), 'startAccessingSecurityScopedResource()', 'stopAccessingSecurityScopedResource()', '20 * 1024 * 1024', 'Data(contentsOf:');
   ordered(body(store, 'func stageAttachment(data:'), '20 * 1024 * 1024', 'stagingURL(id)', '.atomic, .completeFileProtectionUntilFirstUserAuthentication');
   assert.ok(body(store, 'func stagingURL(').includes('UUID(uuidString: id) != nil'));
@@ -171,7 +171,7 @@ test('connection generations isolate node switches and discard stale business re
     'otherComposers.removeValue(forKey: id)', 'loadComposer(composer)', 'protocolReady = false', 'persistNow()');
   ordered(body(store, 'func business<'), 'connectionGeneration', 'nodeGeneration', 'await apiClient().request',
     'guard connection == connectionGeneration, node == nodeGeneration else { throw CancellationError() }');
-  ordered(body(store, 'func disconnect('), 'connectionGeneration += 1', 'streamTask?.cancel()', 'submittingSecrets.removeAll()', 'protocolReady = false',
+  ordered(storeFlow('func disconnect(', 'interrupt'), 'connectionGeneration += 1', 'streamTask?.cancel()', 'submittingSecrets.removeAll()', 'protocolReady = false',
     'status == "sending"', 'status = "failed"', 'persistNow()');
 });
 
@@ -199,14 +199,14 @@ test('stop epochs invalidate task patches and reject stale work', () => {
 test('gate approval passes revisions and refreshes after applying the response', () => {
   ordered(body(store, 'func approveRoomGate('), '"approve_gate"', 'payload["gate_id"]', 'payload["goal_revision"]',
     'payload["revision"]', 'payload["stage_id"]', 'try await request(', 'applyWorkState(', 'delayMs: 80', 'scheduleRefresh()');
-  ordered(storeFlow('func clearRoomTask(', 'removeClearedTask'), 'let wasWaiting', 'try await request(', 'if draftTaskIDs', 'if wasWaiting',
+  ordered(storeFlow('func clearRoomTask(', 'removeClearedTask', 'clearAwaitingReplies'), 'let wasWaiting', 'try await request(', 'if draftTaskIDs', 'if wasWaiting',
     'history[idx].awaitingReply = false', 'rooms[index].pending_prompt = nil', 'scheduleRefresh()');
 });
 
 test('composer queues locally before draft clearing, preserves remote replies and excludes confirmed duplicates', () => {
-  ordered(storeFlow('func sendMessage(', 'enqueueMessage'), '!sendingRoomIDs.contains(roomID)', 'attachments.count <= 8',
+  ordered(storeFlow('func sendMessage(', 'enqueueMessage', 'enqueue'), '!sendingRoomIDs.contains(roomID)', 'attachments.count <= 8',
     'pendingMessages.append', 'drafts[roomID] = nil', 'draftTaskTitles[roomID] = nil', 'await deliver(');
-  ordered(storeFlow('func sendPromptResponse(', 'queuePromptReply'), 'owner = originNodeID ?? activeNodeID', 'if let owner, owner != activeNodeID',
+  ordered(storeFlow('func sendPromptResponse(', 'queuePromptReply', 'enqueue'), 'owner = originNodeID ?? activeNodeID', 'if let owner, owner != activeNodeID',
     'otherComposers[owner, default: empty]', 'persistComposer()', 'return', 'pendingMessages.append(item)', 'persistComposer()', 'await deliver(');
   ordered(body(store, 'func messagesForRoom('), 'filter(\\.isOwn).compactMap(\\.clientId)', 'includePending || $0.status == "sent"', '!confirmed.contains($0.clientID)');
 });
@@ -214,19 +214,19 @@ test('composer queues locally before draft clearing, preserves remote replies an
 test('outbox persists before sending, queries first on retry and treats plaintext rejection separately', () => {
   ordered(storeFlow('func deliver(', 'beginDelivery', 'endDelivery', 'prepareDelivery', 'acceptReceipt'), 'sendingRoomIDs.insert(item.roomID)', 'defer', 'sendingRoomIDs.remove(item.roomID)',
     'guard persistComposer()', 'if queryFirst', 'receipt?clientId=', 'catch SummonAPIError.http(404', 'if receipt == nil',
-    'await preparedAttachment', 'submittingMessage = true', 'method: "POST"', 'receipt.message.clientId == id',
+    'await attachmentStaging.preparedAttachment', 'submittingMessage = true', 'method: "POST"', 'receipt.message.clientId == id',
     'receipt.message.roomId == item.roomID', 'receipt.message.isOwn');
-  ordered(store, 'code == "plaintext_secret_blocked"', 'pendingMessages.removeAll', 'persistComposer()', 'return',
+  ordered(storeFlow('func deliver(', 'rejectDelivery'), 'code == "plaintext_secret_blocked"', 'pendingMessages.removeAll', 'persistComposer()', 'return',
     '[400, 413, 415, 422].contains(status)', 'rejected ? "rejected" : "failed"');
-  ordered(body(store, 'func restoreRejectedMessage('), 'status == "rejected"', 'draft(for: id).isEmpty', 'draftReplies[id] == nil',
+  ordered(storeFlow('func restoreRejectedMessage(', 'removeRejected'), 'status == "rejected"', 'draft(for: id).isEmpty', 'draftReplies[id] == nil',
     'pendingMessages.removeAll', 'persistComposer()');
 });
 
 test('snapshots are endpoint-scoped, omit live state and recover interrupted sends as failed', () => {
   ordered(storeFlow('func restoreSnapshot(', 'restoreNodeComposers'), 'snapshot.endpoint == settings.storageKey', 'snapshot.nodeID == activeNodeID',
     'composer.endpoint == settings.storageKey', 'owner == activeNodeID', 'otherComposers[owner] = previous');
-  ordered(body(store, 'func loadComposer('), 'entry.status == "sending" || entry.status == "queued"', 'value.status = "failed"', 'drafts.merge');
-  ordered(storeFlow('func persistNow(', 'cachedSnapshot'), 'persistComposer()', 'suffix(100)', 'cached.activities = nil', 'cached.work_state = nil', 'try saveLocal(');
+  ordered(storeFlow('func loadComposer(', 'restorePending'), 'entry.status == "sending" || entry.status == "queued"', 'value.status = "failed"', 'drafts.merge');
+  ordered(storeFlow('func persistNow(', 'cachedSnapshot', 'makeSnapshot'), 'persistComposer()', 'suffix(100)', 'cached.activities = nil', 'cached.work_state = nil', 'try saveLocal(');
   assert.ok(body(store, 'func saveLocal(').includes('.atomic, .completeFileProtectionUntilFirstUserAuthentication'));
 });
 

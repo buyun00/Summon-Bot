@@ -14,6 +14,7 @@ npm run summon:replay -- --case report-lookup --mode scripted
 npm run summon:replay -- --suite release
 npm run summon:replay -- --suite proactive
 npm run summon:replay -- --suite background
+npm run summon:replay -- --suite all
 npm run summon:replay -- --case report-lookup --fault missing-receipt-body
 ```
 
@@ -39,6 +40,8 @@ YAML 中每个任务分别定义用户动作、各成员快读决策、工具或
 ## 主动协助与后台回放
 
 `release` 在原有 8 例和目标换版、案例归档、主群简报之外，还检查单主控重启、共用项目的群归档恢复、专员跨群复用与会话隔离。还会运行工作者分页，以及下列双工作区用例。完整列表见[集合定义](cases/suites.yaml)。`proactive` 包含下表前 7 例。`background` 包含反思、观察、整理 3 例。手动触发 GitHub Actions 时，`selection` 可填集合名或单例名。发布集合另有回执正文丢失的反向对照。
+
+集合 `all` 从案例目录自动选取所有支持脚本模式的用例，各执行一次。CI 另跑回执正文丢失的反向对照，不调用真实模型。
 
 | 案例 | 判定依据 |
 | --- | --- |
@@ -100,9 +103,7 @@ npm run summon:replay -- --case report-lookup --mode live-bot --bot lead --purpo
 
 ### 业务覆盖账与独立实跑
 
-180 个编号包括 117 项程序行为、28 项真实判断、32 项组件和 3 项第三方专项。用 `--plan --scenarios R06,R08` 或 `--plan --scenarios all` 按历史场景展开计划。[历史场景选测](TEST_SELECTION.zh-CN.md#主动协助的历史场景)
-
-每个变体写明操作与可观察的通过依据，有脚本时另列案例名。根据改动选编号并生成只读计划。仅在用户明确要求验证时，才在一次性运行机上执行计划中选定的命令。[业务覆盖账](coverage.json)
+按[历史场景](TEST_SELECTION.zh-CN.md#主动协助的历史场景)或目标编号查[业务覆盖账](coverage.json)。计划按变体给出操作、前提和可观察的判据。同一案例可以覆盖多个编号，因此用案例数量推断通过率会误导读者。只有用户明确要求验证时才执行对应案例。
 
 | `readiness` | 从哪里继续 |
 | --- | --- |
@@ -112,20 +113,7 @@ npm run summon:replay -- --case report-lookup --mode live-bot --bot lead --purpo
 | `evaluation-designed` | 正反现场、所选 Bot、用途与评判依据已登记。真实评估另需该用途的连接及预算。 |
 | `dedicated-environment` | 按指定客户端、设备、发行环境或供应商的前提执行专项步骤。 |
 
-下表按当前目录的目标编号统计。56 个编号有直接脚本断言，多个编号可复用同一案例。新增条目只记准备情况。历史结果仅适用于当时的提交。截至脚本提交 `35150d7`，独立验收按批运行。44 个有直接可执行断言的编号中，43 项达到判据，03.05 保留产品失败。各变体的 `lastRun` 指向实际送验的提交。
-
-| 目标类型 | 有可执行断言 | 已设计，待接入脚本 | 需补驱动 | 需实评判断 | 需专项环境 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 程序行为（117） | 45 | 60 | 12 | 0 | 0 |
-| 角色或后台判断（28） | 0 | 0 | 0 | 28 | 0 |
-| 真实组件（32） | 11 | 0 | 2 | 0 | 19 |
-| 第三方（3） | 0 | 0 | 0 | 0 | 3 |
-
-`lastRun` 记录独立验收使用的提交、结论和实跑链接。`behavior-failed` 保留首个业务断言的实际失败。例如，03.05 在地点卡与时段卡同时待答时返回了 200，待答数从两张降成一张。框架按原判据报错，验收记录保留了复现条件。[03.05 独立实跑](https://github.com/buyun00/Summon-Bot/actions/runs/46805247771)
-
-核对后台用途路由时，单独执行 `--case observer-routing --mode scripted` 或 `--case dreamer-routing --mode scripted`。更新后的脚本对应 21.07、21.08。旧版实跑记录在 15.05 和 15.06 的 `routingCheck.lastRun`。真实任务进展与真实群历史分别触发各自的脚本连接，角色判断质量仍需单独实评。[两种后台用途的实跑](https://github.com/buyun00/Summon-Bot/actions/runs/46807638694)
-
-05.04 的顺序与交错对照在各工具的首帧给出完整名称及调用 ID，续帧传递参数。05.05 的断流发生在参数尚未完整时，原运行实际挂起，回执、写调用与文件数均为零。通过用户重试入口恢复原运行后，只留下一个完整写调用和一个第一版文件。[顺序与交错对照](https://github.com/buyun00/Summon-Bot/actions/runs/46808300411) · [断流与重试](https://github.com/buyun00/Summon-Bot/actions/runs/46808910500)
+`readiness` 描述执行条件。`lastRun` 保留当次提交、结论和运行链接，`behavior-failed` 对应当时观察到的业务断言失败。历史结果只说明对应提交的表现。
 
 ## 退出码和 CI
 

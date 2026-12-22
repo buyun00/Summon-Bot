@@ -90,7 +90,7 @@ npm run summon:replay -- --plan --targets 17.06 --neighbors 11.03
 
 ## Historical scenarios for proactive assistance
 
-R01–R17 from [section 8 of the proactive assistance design](../../docs/PROACTIVE_ASSISTANCE.md) are selectable directly. A scenario describes a user experience. Each target identifies an independently observable behavior. All commands below only create plans.
+R01–R17 from [the proactive assistance scenarios](../../docs/PROACTIVE_ASSISTANCE.md#evaluation) are selectable directly. A scenario describes a user experience. Each target identifies an independently observable behavior. All commands below only create plans.
 
 ```sh
 npm run summon:replay -- --plan --scenarios R06,R08
@@ -127,9 +127,9 @@ For historical evaluation, provide only the original messages, authority, materi
 | `procedures/relay-http.mjs`, `procedures/room-inputs.mjs` | Follow direct importers to their YAML and owning targets. The first helper reaches 17.01–17.06. The second reaches member, streamed-file, Pi, Web or Relay behaviors through the procedures that use it. |
 | `cases/observer-routing.yaml`, `cases/dreamer-routing.yaml`, `procedures/background-routing.mjs` | The YAML files suggest 21.07 with 15.05 and 21.08 with 15.06 respectively. The shared procedure suggests all four. The scripted `routingCheck.case` observes purpose routing. Evaluating the model's actual alerts or summaries needs a separate live selection. |
 
-## Designed scenarios awaiting execution
+## Selecting scenarios by client and variant
 
-Look up the target, `variant` and `platform` together. A `recipe-defined` row needs a procedure. A `dedicated-environment` row needs the named client or environment. An `infrastructure-pending` row still needs the listed capability. These variants produce no executable command. A named case's historical result belongs to its original assertions. [Business coverage](coverage.json)
+Look up the target ID, `variant` and `platform` in the [coverage registry](coverage.json) for prerequisites. The table identifies observations for each client. See `readiness` for execution requirements and `lastRun` for historical outcomes.
 
 | Behavior and variant | Platform and observation |
 | --- | --- |

@@ -3,19 +3,29 @@ import { idOf, keyOf, reject } from './contract.mjs';
 import { sessionRecords } from './executions.mjs';
 import { cleanText } from './task-display.mjs';
 import { emptyWorkSummary, summarizeRoomWork } from './task-work-summary.mjs';
-import { createTaskQueries, migrateTaskRecords, queryLiveSessions, taskHandoffs, taskRecords } from './task-records.mjs';
-import { compareTaskPriority, isHeavySession, sessionViews, taskLiveness } from './task-activity.mjs';
-import { currentActionableStep, normalizeIntent, taskPlan } from './task-plan.mjs';
+import {
+  createTaskQueries, migrateTaskRecords, queryLiveSessions, taskHandoffs, taskRecords,
+} from './task-records.mjs';
+import { compareTaskPriority, sessionViews, taskLiveness } from './task-activity.mjs';
+import { currentActionableStep, taskPlan } from './task-plan.mjs';
 import { approveInTransaction, consumeEvidence, evaluateRelease } from './task-gates.mjs';
 import { observerPatch, proposeTaskChange, publishAlert } from './task-observer.mjs';
 import {
   clearTasks, completionView, matchExistingGoal, notifyTaskChange, releaseExistingGate, releasePriorGate, taskChange, taskDetails,
 } from './task-update.mjs';
-import { matchMessageTask, notifyTaskState, recordRoomActivity, recordUserReply, sessionChange, sessionTask } from './task-events.mjs';
+import {
+  matchMessageTask, notifyTaskState, recordRoomActivity, recordUserReply, sessionChange, sessionTask,
+} from './task-events.mjs';
 import {
   beginSessionStops, cancellationScope, cancelWithoutGoals, clearRoomTrack, dismissWaitingTasks, resumeTask,
 } from './task-lifecycle.mjs';
-import { checkTaskWatchdog, latestSessionFinish, pendingTaskDelivery, pendingTimeWakeup } from './task-watchdog.mjs';
+import {
+  checkTaskWatchdog, latestSessionFinish, pendingTaskDelivery, pendingTimeWakeup,
+} from './task-watchdog.mjs';
+import {
+  archiveTaskCase, findArchivedTaskCase, reopenArchivedTask, checkTaskCompletion,
+} from './task-archive.mjs';
+import { taskView, roomWorkItems } from './task-views.mjs';
 
 export { taskRecords };
 
@@ -139,43 +149,10 @@ export class TaskManager {
     const sessions = sessionViews(this.platform.store, sessionIds, liveForTask);
     const activities = roomActivities ?? (this.platform.runtime?.roomActivities?.(task.room_id, activeSessions) || []);
     const liveness = this.computeTaskLiveness(task, activities, activeTasks, liveForTask);
-    const status_label = task.gate?.locked ? '等你确认' : null;
-    const openPrompts = this.platform.room?.listOpenPrompts?.(task.room_id) || [];
-    const has_prompt = openPrompts.some(p => p?.task_id === task.id);
-    const awaiting_user = Boolean(
-      task.gate?.locked
-      || has_prompt
-      || task.status === 'awaiting_user'
-      || steps.some(s => s?.status === 'awaiting_user'),
-    );
-    return {
-      ...task,
-      kind: 'task',
-      gate: task.gate ?? null,
-      intent: normalizeIntent(task.intent),
-      status_label,
-      has_prompt,
-      awaiting_user,
-      liveness,
-      session_ids: sessionIds,
-      sessions,
-      handoffs: this.listHandoffs(task.id, task.room_id),
-      milestones: Array.isArray(task.milestones) ? task.milestones : [],
-      live_summary: task.live_summary || '',
-      live_summary_scope: task.live_summary_scope || (task.live_summary ? 'task' : null),
-      live_summary_updated_at: task.live_summary_updated_at || null,
-      alert: task.alert || null,
-      waiting_reason: task.gate?.locked ? (task.gate.reason || task.waiting_reason || '已到达阶段确认点') : (task.waiting_reason || null),
-      progress: {
-        done,
-        total,
-        current_step_id: active?.id || null,
-        current_step_index: active ? activeIndex : total,
-        current_step_title: active?.title || null,
-        current_step_owner: active?.owner || task.owner_bot_id || null,
-        current_step_status: active?.status || task.status,
-      },
-    };
+    return taskView(task, { sessionIds, sessions, liveness, steps, done, total, active, activeIndex }, {
+      prompts: () => this.platform.room?.listOpenPrompts?.(task.room_id) || [],
+      listHandoffs: (id, roomId) => this.listHandoffs(id, roomId),
+    });
   }
 
   buildWorkState(roomId, context = { actor: { kind: 'user', id: 'user' } }, shared = null) {
@@ -193,43 +170,7 @@ export class TaskManager {
       .filter(Boolean)
       .sort(compareTaskPriority);
 
-    const nowMs = Date.now();
-    const rawExecs = this.platform.executions?.roomLiveViews?.({ kind: 'room', id: roomId }, context, shared) || [];
-    const live_executions = rawExecs.map(e => ({
-      ...e,
-      is_heavy: e.execution_ref?.kind === 'session' ? isHeavySession(e, nowMs) : false,
-    }));
-
-    const open_prompts = (this.platform.room?.listOpenPrompts?.(roomId) || []).map(p => ({
-      message_id: p.message_id,
-      kind: p.kind,
-      sender_id: p.sender_id,
-      sender_name: p.sender_name,
-      title: p.title,
-      preview: p.preview,
-      ...(p.task_id ? { task_id: p.task_id } : {}),
-    }));
-
-    const active_wakeups = (this.platform.deliveries?.listRoomTimeWakeups?.(roomId) || []).map(w => ({
-      ...w,
-      bot_name: this.platform.actorLabel?.(w.bot_id) || w.bot_id,
-    }));
-
-    const blocked_dispatches = (this.platform.store.list('dispatch-blocks') || [])
-      .filter(b => b?.room_id === roomId && ['blocked_by_update', 'ready_to_resume'].includes(b.status))
-      .slice(-8)
-      .map(b => ({
-        id: b.id,
-        status: b.status,
-        last_confirmed_state: b.last_confirmed_state,
-        reason: b.reason,
-        next_action: b.next_action,
-        engine: b.engine || null,
-        work_summary: b.work_summary || null,
-        task_id: b.task_id || null,
-        blocked_at: b.blocked_at || null,
-      }));
-
+    const { live_executions, open_prompts, active_wakeups, blocked_dispatches } = roomWorkItems(this.platform, roomId, context, shared);
     const summary = this.deriveWorkSummary(room, tasks, live_executions, activities, open_prompts);
     return {
       stop_epoch,
@@ -267,43 +208,12 @@ export class TaskManager {
   }
 
   archiveTaskCase(task, { reason = 'snapshot', terminalStatus = null } = {}) {
-    if (!task?.id || !this.platform?.cognitionStore) return null;
-    try {
-      const originMsg = task.origin_message_id ? this.platform.room?.getMessage?.(task.origin_message_id) : null;
-      const sessions = (task.session_ids || [])
-        .map(sid => this.platform.store.get(sessionRecords, sid))
-        .filter(Boolean);
-      return this.platform.cognitionStore.archiveWorkCase(task, {
-        reason,
-        terminalStatus,
-        originMessage: originMsg,
-        sessions,
-      });
-    } catch {
-      return null;
-    }
+    return archiveTaskCase(this.platform, task, reason, terminalStatus);
   }
 
   findArchivedTaskCase(roomId, explicitId) {
     const cognition = this.platform?.cognitionStore;
-    if (!cognition || !roomId || !explicitId) return null;
-    const raw = String(explicitId).trim();
-    if (!raw) return null;
-    const direct = cognition.getWorkCase(raw);
-    if (direct && !direct.deleted && direct.room_id === roomId && (direct.archived_at || direct.terminal_status)) {
-      return direct;
-    }
-    if (raw.length < 6) return null;
-    const cases = cognition.listWorkCases({ room_id: roomId, limit: 100 });
-    return cases.find(wc => (
-      (wc.archived_at || wc.terminal_status)
-      && (
-        wc.goal_id === raw
-        || wc.id === raw
-        || wc.id === `wc_${raw}`
-        || (typeof wc.goal_id === 'string' && wc.goal_id.startsWith(raw))
-      )
-    )) || null;
+    return findArchivedTaskCase(cognition, roomId, explicitId);
   }
 
   evaluateNaturalLanguageRelease({ roomId, task, releaseMessageId, actor = null, semanticDecision = null } = {}) {
@@ -481,48 +391,7 @@ export class TaskManager {
     let existing = explicitId ? this.get(explicitId) : null;
     if (explicitId && (!existing || existing.room_id !== roomId)) {
       const archivedCase = this.findArchivedTaskCase(roomId, explicitId);
-      if (archivedCase) {
-        if (isReopeningWithFeedback) {
-          // #20: When the user rejects a recently completed deliverable on the very next turn (after recordUserReply archived+removed the completed task),
-          // allow reopening the original task cleanly instead of rejecting with task_already_completed!
-          const nowIsoReopen = new Date().toISOString();
-          existing = {
-            id: archivedCase.goal_id || explicitId,
-            room_id: roomId,
-            title: archivedCase.title || args.title || '重新打开的任务',
-            intent: archivedCase.intent || 'execute',
-            done_criteria: archivedCase.done_criteria || '',
-            goal_revision: archivedCase.goal_revision || 1,
-            source_kind: archivedCase.source_kind || 'user',
-            active_constraints: Array.isArray(archivedCase.active_constraints) ? archivedCase.active_constraints : [],
-            constraint_changes: Array.isArray(archivedCase.constraint_changes) ? archivedCase.constraint_changes : [],
-            status: 'active',
-            gate: null,
-            owner_bot_id: archivedCase.owner_bot_id || (context.actor.kind === 'bot' ? context.actor.id : room.lead_bot_id || null),
-            origin_message_id: archivedCase.origin_message_id || archivedCase.goal_origin_message_id || null,
-            goal_origin_message_id: archivedCase.goal_origin_message_id || archivedCase.origin_message_id || null,
-            original_request_snapshot: archivedCase.original_request_snapshot || null,
-            session_ids: Array.isArray(archivedCase.session_ids) ? archivedCase.session_ids : [],
-            // #11: Restore archived steps from `steps_snapshot` (the field saved by archiveWorkCase) so reopening preserves prior stages & ownership!
-            steps: Array.isArray(archivedCase.steps_snapshot) && archivedCase.steps_snapshot.length
-              ? archivedCase.steps_snapshot.map(s => ({ ...s }))
-              : (Array.isArray(archivedCase.steps) ? archivedCase.steps.map(s => ({ ...s })) : []),
-            milestones: Array.isArray(archivedCase.milestones) ? archivedCase.milestones : [],
-            revision: (archivedCase.revision || 1),
-            created_at: archivedCase.created_at || nowIsoReopen,
-            updated_at: nowIsoReopen,
-          };
-        } else {
-          reject(
-            'task_already_completed',
-            `目标「${archivedCase.title || explicitId}」已结案归档，不再接受修改；若因用户否决某版需重开，请附带 reopen_reason / rejection_reason / rejected_artifact_version；若开启全新交付请不传旧 task_id。`,
-            409,
-            { archived_task_id: archivedCase.goal_id || explicitId, terminal_status: archivedCase.terminal_status || 'completed' },
-          );
-        }
-      } else {
-        reject('task_not_found', `Task not found in this Room: ${explicitId}`, 404);
-      }
+      existing = reopenArchivedTask(archivedCase, { roomId, explicitId, room, args, context, isReopeningWithFeedback });
     }
 
     const isSteward = this.isStewardActor(room, context.actor, existing);
@@ -553,25 +422,7 @@ export class TaskManager {
     const plan = taskPlan(args, existing, {
       ...details, actor, room, nowIso, hasLiveSessions: task => this.taskHasLiveSessions(task),
     });
-    // #20: Block Bots from closing a task while an active unresolved contested/user-objected proposal for this goal exists (ignoring superseded stop_epoch proposals).
-    if (plan.status === 'completed' && actor.kind === 'bot' && existing?.id && this.platform.cognitionStore?.listDecisions) {
-      const liveStopEpoch = this.platform.deliveries?.roomStopEpoch?.(roomId);
-      const contestedForTask = this.platform.cognitionStore.listDecisions({ room_id: roomId, goal_id: existing.id, limit: null })
-        .find(d => {
-          if (!d || d.decision_type !== 'proposal') return false;
-          if (Number.isSafeInteger(liveStopEpoch) && Number.isSafeInteger(d.stop_epoch) && d.stop_epoch < liveStopEpoch) return false;
-          const hasUnresolvedUserObj = (d.objections || []).some(o => !o.resolved && o.actor_kind === 'user');
-          return d.proposal_status === 'contested' || hasUnresolvedUserObj;
-        });
-      if (contestedForTask) {
-        reject(
-          'proposal_contested',
-          `目标「${existing.title}」仍存在未解决的方向异议（${contestedForTask.ai_introduced_choice}），暂不可直接结案；请先消解异议或取得用户拍板后再完成。`,
-          409,
-          { proposal_id: contestedForTask.id, objections: (contestedForTask.objections || []).filter(o => !o.resolved) },
-        );
-      }
-    }
+    if (plan.status === 'completed') checkTaskCompletion(this.platform, roomId, existing, actor);
     if (plan.status === 'cancelled' && existing) {
       void this.cancel(roomId, existing.id, context.actor).catch(() => {});
       return { room_id: roomId, task_id: existing.id, cancelled: true, task: null };

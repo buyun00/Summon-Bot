@@ -13,12 +13,10 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,27 +26,20 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,7 +49,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -68,7 +58,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
-private class RoomDetailsForm {
+internal class RoomDetailsForm {
     var editing by mutableStateOf<SummonRoom?>(null)
     var leave by mutableStateOf<SummonRoom?>(null)
     var deletingGroup by mutableStateOf(false)
@@ -90,7 +80,7 @@ private class RoomDetailsForm {
     var playbookError by mutableStateOf<String?>(null)
 }
 
-private class RoomDetailsContext(
+internal class RoomDetailsContext(
     val store: SummonStore,
     val roomID: String,
     val palette: SummonPalette,
@@ -189,18 +179,6 @@ fun RoomDetailsScreen(store: SummonStore, roomID: String, onBack: () -> Unit) {
 }
 
 @Composable
-private fun RoomDetailsContext.ObservePlaybook(room: SummonRoom?, playbookRevision: Int) {
-    LaunchedEffect(roomID, store.protocolReady, room?.isProjectPlaybookRoom) {
-        if (!store.protocolReady || room?.isProjectPlaybookRoom != true) return@LaunchedEffect
-        loadPlaybook(silent = true, preserveDirty = false)
-    }
-    LaunchedEffect(playbookRevision) {
-        if (playbookRevision == 0 || !store.protocolReady || room?.isProjectPlaybookRoom != true) return@LaunchedEffect
-        loadPlaybook(silent = true, preserveDirty = true)
-    }
-}
-
-@Composable
 private fun RoomDetailsContext.DetailsHeader(room: SummonRoom?, canEdit: Boolean) {
     with(form) {
         Row(
@@ -256,187 +234,6 @@ private fun RoomDetailsContext.RoomSummary(room: SummonRoom, directBot: SummonBo
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.textSecondary,
             )
-        }
-    }
-}
-
-@Composable
-private fun RoomDetailsContext.FocusLifecycleCard(room: SummonRoom, canEdit: Boolean) {
-    with(form) {
-        val suggested = room.attention?.promoteSuggested == true
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = palette.surfaceElevated,
-            border = BorderStroke(0.7.dp, if (suggested) palette.ok.copy(alpha = 0.55f) else palette.bubbleStroke),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    if (suggested) "这个轻量主题已持续推进，可随时升级为正式群聊" else "当前为 Summon 主群下的轻量关注主题",
-                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                )
-                Text(
-                    "升级为正式群聊会原地保留全部历史记录与工作区；不再关注时会自动温收纳进群助手。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.textSecondary,
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        enabled = canEdit && !leaving,
-                        onClick = {
-                            leaving = true
-                            scope.launch {
-                                try {
-                                    store.promoteRoom(room)
-                                    error = null
-                                } catch (failure: Exception) {
-                                    error = failure.localizedMessage
-                                } finally {
-                                    leaving = false
-                                }
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) { Text("升级为正式群聊", maxLines = 1) }
-                    if (!room.isShelved) {
-                        TextButton(
-                            enabled = canEdit && !leaving,
-                            onClick = {
-                                leaving = true
-                                scope.launch {
-                                    try {
-                                        store.shelveRoom(room)
-                                        onBack()
-                                    } catch (failure: Exception) {
-                                        error = failure.localizedMessage
-                                    } finally {
-                                        leaving = false
-                                    }
-                                }
-                            },
-                        ) { Text("收下收纳") }
-                    }
-                }
-                if (suggested) {
-                    TextButton(
-                        enabled = store.protocolReady && !leaving,
-                        onClick = { scope.launch { runCatching { store.dismissPromoteSuggestion(room) } } },
-                    ) { Text("暂保持轻量，不再提醒", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary) }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun RoomDetailsContext.ShelfPolicyCard(room: SummonRoom, canEdit: Boolean) {
-    with(form) {
-        val current = room.resolvedShelfPolicy
-        val options = listOf(
-            "auto" to "自动收纳",
-            "pinned" to "置顶常驻",
-            "quiet_background" to "后台静默",
-        )
-        val hint = when (current) {
-            "pinned" -> "置顶在主列表顶部，永不自动收纳进群助手。"
-            "quiet_background" -> "留在群助手静默运行，新消息与 Webhook 不顶回主列表。"
-            else -> "有新动态时留在主列表，长期冷却后自动温收纳进群助手。"
-        }
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = palette.surfaceElevated,
-            border = BorderStroke(0.7.dp, palette.bubbleStroke),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("侧栏收纳策略", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    options.forEach { (value, label) ->
-                        val active = current == value
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (active) MaterialTheme.colorScheme.onSurface else palette.surface,
-                            border = BorderStroke(0.6.dp, palette.hairline),
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable(enabled = canEdit && !leaving && !active) {
-                                    leaving = true
-                                    scope.launch {
-                                        try {
-                                            store.setRoomShelfPolicy(room, value)
-                                            error = null
-                                        } catch (failure: Exception) {
-                                            error = failure.localizedMessage
-                                        } finally {
-                                            leaving = false
-                                        }
-                                    }
-                                },
-                        ) {
-                            Text(
-                                label,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal),
-                                color = if (active) palette.background else MaterialTheme.colorScheme.onSurface,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
-                            )
-                        }
-                    }
-                }
-                Text(hint, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
-            }
-        }
-    }
-}
-
-@Composable
-private fun RoomDetailsContext.HubSettings() {
-    with(form) {
-        LaunchedEffect(roomID) {
-            runCatching { store.loadSummonDetail() }
-        }
-        val reminders = store.summonDetail["upcoming_reminders"].array.orEmpty()
-        val prefs = store.summonDetail["surface_preferences"].array.orEmpty().mapNotNull { it.string }
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("待触发提醒（${reminders.size}）", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = palette.textSecondary)
-                TextButton(onClick = { section = ResourceSection.Wakeups }) { Text("管理") }
-            }
-            if (reminders.isEmpty()) {
-                Surface(shape = RoundedCornerShape(14.dp), color = palette.surface, border = BorderStroke(0.6.dp, palette.hairline), modifier = Modifier.fillMaxWidth()) {
-                    Text("暂无待触发提醒。平时直接说“几天后提醒我…”即可。", style = MaterialTheme.typography.bodySmall, color = palette.textTertiary, modifier = Modifier.padding(12.dp))
-                }
-            } else {
-                reminders.forEach { item ->
-                    Surface(shape = RoundedCornerShape(14.dp), color = palette.surface, border = BorderStroke(0.6.dp, palette.hairline), modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(item["note"].string?.takeIf { it.isNotBlank() } ?: "定时提醒", style = MaterialTheme.typography.bodyMedium)
-                            Text(formatSummonTime(item["at"].string), style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
-                        }
-                    }
-                }
-            }
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("已记住的上浮偏好", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = palette.textSecondary, modifier = Modifier.padding(horizontal = 6.dp))
-            if (prefs.isEmpty()) {
-                Surface(shape = RoundedCornerShape(14.dp), color = palette.surface, border = BorderStroke(0.6.dp, palette.hairline), modifier = Modifier.fillMaxWidth()) {
-                    Text("暂无记录。对任意通知卡点「少推这类」或在对话里交代，系统会自动记住。", style = MaterialTheme.typography.bodySmall, color = palette.textTertiary, modifier = Modifier.padding(12.dp))
-                }
-            } else {
-                prefs.forEach { rule ->
-                    Surface(shape = RoundedCornerShape(14.dp), color = palette.surface, border = BorderStroke(0.6.dp, palette.hairline), modifier = Modifier.fillMaxWidth()) {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(rule, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                            IconButton(onClick = { scope.launch { runCatching { store.removeSurfacePreference(rule) } } }, modifier = Modifier.size(28.dp)) {
-                                Icon(Icons.Filled.Close, "移除", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 }
@@ -595,128 +392,6 @@ private fun RoomDetailsContext.RoomWorkspaces(room: SummonRoom, canEdit: Boolean
 }
 
 @Composable
-private fun RoomDetailsContext.ProjectPlaybook(room: SummonRoom) {
-    with(form) {
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = palette.surfaceElevated,
-            border = BorderStroke(0.7.dp, palette.bubbleStroke),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column {
-                Row(
-                    Modifier.fillMaxWidth().clickable {
-                        playbookExpanded = !playbookExpanded
-                        if (playbookExpanded && !playbookLoaded && store.protocolReady) {
-                            scope.launch { loadPlaybook(silent = true, preserveDirty = true) }
-                        }
-                    }.padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text("项目活规矩", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), modifier = Modifier.weight(1f))
-                    Text(
-                        if (playbookLoaded) (if (playbookEntryCount > 0) "${playbookEntryCount} 条" else "未记录") else "读取中…",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.textSecondary,
-                    )
-                    Icon(
-                        if (playbookExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                        contentDescription = if (playbookExpanded) "收起" else "展开",
-                        tint = palette.textTertiary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                if (playbookExpanded) {
-                    HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = 0.6.dp, color = palette.hairline)
-                    Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            if (room.isArchived) "该群聊已停用封存，当前仅支持只读查看；移出停用后可继续编辑。"
-                            else "仅本群与工作引擎共读（线上基线、生效口径、探针避坑），随时可手改，后台做梦不会覆盖你的最新手改。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.textSecondary,
-                        )
-                        OutlinedTextField(
-                            value = playbookText,
-                            onValueChange = { playbookText = it },
-                            enabled = !room.isArchived && playbookLoaded && !playbookSaving,
-                            minLines = 6,
-                            maxLines = 14,
-                            placeholder = {
-                                Text("## 项目基线与现状\n- [topic] 线上版本、部署路径或架构锚点\n\n## 实操避坑与探针口径\n- [topic] 节点真名、固定探针号或避坑要点")
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        if (!room.isArchived) PlaybookSaveBar()
-                        playbookNotice?.let {
-                            Text(it, style = MaterialTheme.typography.bodySmall, color = palette.ok)
-                        }
-                        playbookError?.let { SummonError(it) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun RoomDetailsContext.PlaybookSaveBar() {
-    with(form) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    if (!playbookLoaded) "正在读取…"
-                    else if (!playbookUpdatedAt.isNullOrBlank()) "最近更新：${formatSummonTime(playbookUpdatedAt)}"
-                    else "尚未记录（群内成员调用 record_memory 或后台沉淀会自动写入）",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.textSecondary,
-                )
-                Text(
-                    "${playbookText.length} / 8000 字",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (playbookText.length > 8000) palette.warn else palette.textTertiary,
-                )
-            }
-            Button(
-                enabled = store.protocolReady && playbookLoaded && !playbookSaving,
-                onClick = {
-                    if (playbookSaving || !playbookLoaded) return@Button
-                    playbookSaving = true
-                    playbookError = null
-                    playbookNotice = null
-                    val payloadText = playbookText
-                    val expected = playbookMtimeMs
-                    scope.launch {
-                        try {
-                            val fields = mutableListOf<Pair<String, SummonJson>>(
-                                "content" to SummonJson.Str(payloadText),
-                            )
-                            expected?.let { fields.add("expected_mtime_ms" to SummonJson.Num(it)) }
-                            val saved = store.request(playbookPath, "PUT", SummonJson.obj(*fields.toTypedArray()))
-                            applyPlaybookResponse(saved, preserveDirty = false)
-                            playbookNotice = if (playbookText.isBlank()) "项目活规矩已清空" else "项目活规矩已保存（本群与工作引擎同步生效）"
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (failure: Exception) {
-                            playbookError = failure.localizedMessage
-                            if (failure is SummonApiException && failure.status == 409) {
-                                loadPlaybook(silent = true, preserveDirty = false)
-                            }
-                        } finally {
-                            playbookSaving = false
-                        }
-                    }
-                },
-            ) { Text(if (playbookSaving) "保存中…" else "保存活规矩") }
-        }
-    }
-}
-
-@Composable
 private fun RoomDetailsContext.Pins(room: SummonRoom) {
     with(form) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -763,109 +438,6 @@ private fun RoomDetailsContext.Pins(room: SummonRoom) {
 }
 
 @Composable
-private fun RoomDetailsContext.RoomActions(room: SummonRoom, canEdit: Boolean) {
-    with(form) {
-        error?.let { SummonError(it) }
-
-        if (room.isShelved) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = palette.surfaceElevated,
-                border = BorderStroke(0.7.dp, palette.bubbleStroke),
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp).clip(RoundedCornerShape(16.dp))
-                    .clickable(enabled = canEdit && !leaving) {
-                        leaving = true
-                        scope.launch {
-                            try {
-                                store.unshelveRoom(room)
-                                error = null
-                            } catch (failure: Exception) {
-                                error = failure.localizedMessage
-                            } finally {
-                                leaving = false
-                            }
-                        }
-                    },
-            ) {
-                Box(Modifier.fillMaxWidth().padding(vertical = 14.dp), contentAlignment = Alignment.Center) {
-                    Text(if (room.isFocus) "拉回主群下拉" else "拉回主列表", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
-                }
-            }
-        }
-
-        if (room.archivable && room.isArchived) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = palette.surfaceElevated,
-                border = BorderStroke(0.7.dp, palette.bubbleStroke),
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp).clip(RoundedCornerShape(16.dp))
-                    .clickable(enabled = canEdit && !leaving) {
-                        leaving = true
-                        scope.launch {
-                            try {
-                                store.restoreRoom(room)
-                                onBack()
-                            } catch (failure: Exception) {
-                                error = failure.localizedMessage
-                            } finally {
-                                leaving = false
-                            }
-                        }
-                    },
-            ) {
-                Box(Modifier.fillMaxWidth().padding(vertical = 14.dp), contentAlignment = Alignment.Center) {
-                    Text("移出停用", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
-                }
-            }
-        }
-
-        if (room.isGroup && "user" in room.members) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = Color(0x18E53935),
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp).clip(RoundedCornerShape(16.dp))
-                    .clickable(enabled = canEdit && !leaving) { deletingGroup = false; leave = room },
-            ) {
-                Box(Modifier.fillMaxWidth().padding(vertical = 14.dp), contentAlignment = Alignment.Center) {
-                    Text("退出群聊", color = Color(0xFFE53935), style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
-                }
-            }
-        }
-        if (room.deletable) {
-            TextButton(enabled = canEdit && !leaving, onClick = { deletingGroup = true; leave = room }) {
-                Text("删除群聊", color = Color(0xFFE53935))
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-    }
-}
-
-@Composable
-private fun RoomDetailsContext.ConfirmationDialogs() {
-    with(form) {
-        ref?.let { SummonReferenceDialog(store, it) { ref = null } }
-        leave?.let { target ->
-            val action = if (deletingGroup) "删除群聊" else "退出群聊"
-            androidx.compose.material3.AlertDialog(onDismissRequest = { if (!leaving) leave = null }, title = { Text(action + "？") },
-                text = { Text(if (deletingGroup) "删除「${target.name}」后，所有成员都无法再打开这个群聊。" else target.name) },
-                confirmButton = { TextButton(enabled = !leaving, onClick = {
-                    leaving = true
-                    scope.launch {
-                        try {
-                            if (deletingGroup) store.deleteGroup(target) else store.leaveRoom(target)
-                            leave = null
-                            onBack()
-                        }
-                        catch (failure: Exception) { leave = null; error = failure.localizedMessage }
-                        finally { leaving = false }
-                    }
-                }) { Text(action) } },
-                dismissButton = { TextButton(enabled = !leaving, onClick = { leave = null }) { Text("取消") } })
-        }
-    }
-}
-
-@Composable
 private fun QuickActionTile(title: String, icon: ImageVector, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val palette = LocalSummonPalette.current
     Surface(
@@ -882,125 +454,6 @@ private fun QuickActionTile(title: String, icon: ImageVector, modifier: Modifier
             Icon(icon, title, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(20.dp))
             Text(title, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary, maxLines = 1)
         }
-    }
-}
-
-@Composable
-private fun RoomEditor(store: SummonStore, room: SummonRoom, onBack: () -> Unit) {
-    val palette = LocalSummonPalette.current
-    val scope = rememberCoroutineScope()
-    var name by remember(room) { mutableStateOf(room.name) }
-    var members by remember(room) { mutableStateOf(room.members.toSet()) }
-    var initiativePolicy by remember(room) { mutableStateOf(room.resolvedInitiativePolicy) }
-    var roomPresentation by remember(room) { mutableStateOf(room.resolvedRoomPresentation) }
-    var availableWorkspaces by remember(room) { mutableStateOf<List<SummonJson>>(emptyList()) }
-    var attachedWorkspaceIds by remember(room) { mutableStateOf(room.attachedWorkspaces.map { it.id }.toSet()) }
-    var workspacesLoaded by remember(room) { mutableStateOf(!room.isGroup) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(room.id, room.isGroup, store.protocolReady) {
-        if (room.isGroup && store.protocolReady) {
-            runCatching { store.list("/api/workspaces") }.onSuccess { availableWorkspaces = it }
-            workspacesLoaded = true
-        }
-    }
-    val selectableWorkspaces = remember(availableWorkspaces, attachedWorkspaceIds) {
-        availableWorkspaces.filter { item ->
-            val id = item["id"].string.orEmpty()
-            id.isNotEmpty() && (item["write"].bool != false || id in attachedWorkspaceIds)
-        }
-    }
-    SummonDetailsPage("编辑会话", onBack) {
-        SummonTextField("名称", name, { name = it })
-        room.roomWorkspace?.let { rw ->
-            Text("群默认工作区（自动分配）", style = MaterialTheme.typography.titleMedium)
-            Text(rw.path, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
-            Text("存放本群 Summon 协作文档（docs/）、参考资料（refs/）与临时产出（artifacts/），自动向 Pi 与工作引擎挂载开放。", style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
-        }
-        if (room.isGroup) {
-            Text("附属项目工作区（代码/工程目录，可多选）", style = MaterialTheme.typography.titleMedium)
-            if (!workspacesLoaded) {
-                Text("正在加载工作区列表…", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
-            } else if (selectableWorkspaces.isEmpty()) {
-                Text("暂无可选宿主机目录，可先在工作区设置中添加项目目录。", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
-            } else {
-                selectableWorkspaces.forEach { ws ->
-                    val wsId = ws["id"].string.orEmpty()
-                    val wsName = ws["name"].string?.takeIf { it.isNotBlank() } ?: wsId
-                    val wsPath = ws["path"].string.orEmpty()
-                    val checked = wsId in attachedWorkspaceIds
-                    Row(
-                        Modifier.fillMaxWidth().clickable {
-                            attachedWorkspaceIds = if (checked) attachedWorkspaceIds - wsId else attachedWorkspaceIds + wsId
-                        },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Checkbox(checked = checked, onCheckedChange = {
-                            attachedWorkspaceIds = if (it) attachedWorkspaceIds + wsId else attachedWorkspaceIds - wsId
-                        })
-                        Column(Modifier.weight(1f)) {
-                            Text(wsName, style = MaterialTheme.typography.bodyMedium)
-                            if (wsPath.isNotEmpty()) {
-                                Text(wsPath, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        Text("主动探索与提醒策略", style = MaterialTheme.typography.titleMedium)
-        val policyOptions = listOf(
-            "important_only" to "重要变化（默认）",
-            "ambient" to "自然间隙提醒",
-            "off" to "关闭探索与提醒",
-        )
-        policyOptions.forEach { (value, label) ->
-            Row(
-                Modifier.fillMaxWidth().clickable { initiativePolicy = value },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(selected = initiativePolicy == value, onClick = { initiativePolicy = value })
-                Text(label)
-            }
-        }
-        Text("界面展示方式", style = MaterialTheme.typography.titleMedium)
-        val presentationOptions = listOf(
-            "work" to "工作模式（保留任务栏）",
-            "companion" to "随身陪伴（折叠任务栏）",
-        )
-        presentationOptions.forEach { (value, label) ->
-            Row(
-                Modifier.fillMaxWidth().clickable { roomPresentation = value },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(selected = roomPresentation == value, onClick = { roomPresentation = value })
-                Text(label)
-            }
-        }
-        Text("成员", style = MaterialTheme.typography.titleMedium)
-        store.bots.forEach { bot ->
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = bot.id in members, onCheckedChange = { members = if (it) members + bot.id else members - bot.id })
-                MemberAvatar(bot, 30.dp)
-                Spacer(Modifier.width(10.dp))
-                Text(bot.name)
-            }
-        }
-        Button(enabled = !busy && store.protocolReady, onClick = {
-            busy = true; error = null
-            scope.launch {
-                val orderedAttached = if (room.isGroup && workspacesLoaded) {
-                    selectableWorkspaces.mapNotNull { it["id"].string }.filter { it in attachedWorkspaceIds }
-                } else null
-                try {
-                    store.updateRoom(room, name, members.sorted(), initiativePolicy, roomPresentation, orderedAttached)
-                    onBack()
-                }
-                catch (failure: Exception) { error = failure.localizedMessage }
-                finally { busy = false }
-            }
-        }) { Text("保存") }
-        error?.let { SummonError(it) }
     }
 }
 

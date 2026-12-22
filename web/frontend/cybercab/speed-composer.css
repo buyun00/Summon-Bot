@@ -1,0 +1,288 @@
+/* ==================== COMPOSER SPEED TOGGLE & TIER SWITCHER ==================== */
+.composer-speed-popover-host {
+  position: relative;
+  z-index: 36;
+}
+.composer-speed-popover-host:empty {
+  display: none;
+}
+.speed-popover.is-composer-popover {
+  top: auto;
+  bottom: 10px;
+  right: 0;
+}
+@media (max-width: 768px) {
+  .speed-popover.is-composer-popover {
+    position: fixed;
+    top: auto;
+    right: 0;
+    left: 0;
+    bottom: 0;
+  }
+}
+
+.composer-speed-btn {
+  position: relative;
+  color: var(--muted);
+  border: 0;
+  background: transparent;
+  transition: background 150ms ease, color 150ms ease, opacity 150ms ease, transform 140ms ease;
+}
+.composer-speed-btn svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.composer-speed-btn:hover {
+  background: var(--hover);
+  color: var(--speed-bolt-ink);
+}
+.composer-speed-btn.is-open {
+  background: var(--hover);
+  color: var(--ink);
+}
+.composer-speed-btn.is-active {
+  background: transparent;
+  color: var(--speed-bolt-ink);
+}
+.composer-speed-btn.is-active svg {
+  fill: currentColor;
+  stroke: none;
+}
+.composer-speed-btn.is-active:hover,
+.composer-speed-btn.is-active.is-open {
+  background: var(--hover);
+  color: var(--speed-bolt-ink);
+}
+.composer-speed-btn.is-paused {
+  background: transparent;
+  color: var(--speed-bolt-ink);
+  opacity: 0.55;
+}
+.composer-speed-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--speed-bolt-ink);
+  box-shadow: 0 0 0 2px var(--composer-bg, var(--bg));
+  pointer-events: none;
+}
+
+.speed-tier-switch {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--hover);
+  border: 1px solid var(--line);
+}
+.speed-tier-opt {
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: calc(13px * var(--ui-font-scale, 1));
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+.speed-tier-opt svg {
+  fill: currentColor;
+  stroke: none;
+  flex: none;
+}
+.speed-tier-opt:hover:not(:disabled):not(.is-selected) {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--surface, #fff) 45%, transparent);
+}
+.speed-tier-opt.is-selected {
+  background: var(--speed-pop-bg);
+  color: var(--ink);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+}
+html.dark .speed-tier-opt.is-selected {
+  background: rgba(255, 255, 255, 0.11);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+}
+.speed-tier-opt.is-selected.is-fast {
+  background: var(--speed-pill-bg);
+  border-color: var(--speed-pill-border);
+  color: var(--speed-pill-ink);
+}
+.speed-tier-opt.is-selected.is-ultra {
+  background: linear-gradient(135deg, var(--speed-pill-bg), color-mix(in srgb, #e598c4 22%, var(--speed-pill-bg)));
+  border-color: var(--speed-pill-border);
+  color: var(--speed-pill-ink);
+}
+.speed-tier-opt:disabled {
+  opacity: 0.44;
+  cursor: not-allowed;
+}
+.speed-reason-note {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+  margin-top: -4px;
+}
+
+/* ==================== MINERAL HALO ACCELERATED SEND BUTTON (D + 1) ==================== */
+@keyframes sendSpeedSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.send-speed-halo,
+.send-speed-ring,
+.send-speed-core {
+  display: none;
+  pointer-events: none;
+}
+.composer-send-icon {
+  position: relative;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.composer-send.is-speed-active {
+  position: relative;
+  overflow: visible;
+  isolation: isolate;
+  background: transparent;
+  color: #f8f6f1;
+  border: 0;
+  box-shadow: none;
+  --send-spin-dur: 5.5s;
+}
+.composer-send.is-speed-active.is-speed-ultra {
+  --send-spin-dur: 3.6s;
+}
+.composer-send.is-speed-active:hover:not(:disabled) {
+  background: transparent;
+  opacity: 1;
+  transform: scale(1.06);
+}
+.composer-send.is-speed-active:disabled {
+  background: transparent;
+  color: #6c665c;
+}
+html.dark .composer-send.is-speed-active:disabled {
+  color: #9ea5b6;
+}
+
+.composer-send.is-speed-active > .send-speed-halo {
+  display: block;
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  z-index: 0;
+  filter: blur(5.5px);
+  opacity: 0.30;
+  transition: opacity 200ms ease;
+}
+html.dark .composer-send.is-speed-active > .send-speed-halo {
+  opacity: 0.36;
+}
+.composer-send.is-speed-active.is-speed-ultra > .send-speed-halo {
+  opacity: 0.38;
+}
+html.dark .composer-send.is-speed-active.is-speed-ultra > .send-speed-halo {
+  opacity: 0.44;
+}
+.composer-send.is-speed-active:hover:not(:disabled) > .send-speed-halo {
+  opacity: 0.48;
+}
+.composer-send.is-speed-active:disabled > .send-speed-halo {
+  opacity: 0.18;
+}
+.composer-send.is-speed-active > .send-speed-halo::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--speed-send-conic);
+  will-change: transform;
+  animation: sendSpeedSpin var(--send-spin-dur) linear infinite;
+}
+
+.composer-send.is-speed-active > .send-speed-core {
+  display: block;
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  z-index: 1;
+  background: #1f1e1b;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  transition: background 180ms ease, box-shadow 180ms ease;
+}
+html.dark .composer-send.is-speed-active > .send-speed-core {
+  background: #1a1d26;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+.composer-send.is-speed-active:disabled > .send-speed-core {
+  background: #f3efe6;
+  box-shadow: none;
+}
+html.dark .composer-send.is-speed-active:disabled > .send-speed-core {
+  background: #1c1f29;
+  box-shadow: none;
+}
+
+.composer-send.is-speed-active > .send-speed-ring {
+  display: block;
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  padding: 1.8px;
+  overflow: hidden;
+  z-index: 2;
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  transition: opacity 180ms ease;
+}
+.composer-send.is-speed-active:disabled > .send-speed-ring {
+  opacity: 0.85;
+}
+.composer-send.is-speed-active > .send-speed-ring::before {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  background: var(--speed-send-conic);
+  will-change: transform;
+  animation: sendSpeedSpin var(--send-spin-dur) linear infinite;
+}
+
+.composer-send.is-speed-active .send-fast-glyph {
+  fill: currentColor;
+  stroke: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-send.is-speed-active > .send-speed-halo::before,
+  .composer-send.is-speed-active > .send-speed-ring::before {
+    animation: none;
+  }
+}

@@ -50,6 +50,10 @@ struct ChatView: View {
         self.onJumpRoom = onJumpRoom
     }
 
+    var chatData: ChatConversationData {
+        ChatConversationData(store: store, roomID: roomID, hubFilter: hubFilter)
+    }
+
     var room: SummonRoom? { store.room(id: roomID) }
     private var draftText: Binding<String> {
         Binding(get: { store.draft(for: roomID) }, set: { store.setDraft($0, for: roomID) })
@@ -90,9 +94,7 @@ struct ChatView: View {
         }
     }
     var roomWorkState: SummonRoomWorkState? { room?.isCompanion == true ? nil : store.workStateForRoom(roomID) }
-    var roomTasks: [SummonRoomTask] { room?.isCompanion == true ? [] : store.tasksForRoom(roomID) }
-    private var activeTask: SummonRoomTask? { roomTasks.first }
-    var roomExecutions: [SummonJSONValue] { store.executionsForRoom(roomID) }
+    private var activeTask: SummonRoomTask? { chatData.roomTasks.first }
 
     private var composerAccent: Color {
         let bot = directBot ?? roomBots.first
@@ -125,55 +127,7 @@ struct ChatView: View {
             Task { await stagePhotos(picked) }
         }
         .onChange(of: store.lastFocusDetached) { _, detached in
-            guard isHub, let detached, let onJumpRoom else { return }
-            guard let targetID = detached["target_room_id"].string, !targetID.isEmpty else { return }
-            guard !store.handledFocusDetachIDs.contains(targetID) else { return }
-            let triggerID = detached["trigger_message_id"].string
-            let foldedIDs = Set(detached["folded_message_ids"].array?.compactMap(\.string) ?? [])
-            guard (triggerID != nil && !(triggerID ?? "").isEmpty) || !foldedIDs.isEmpty else { return }
-            let hasPendingHub = store.sendingRoomIDs.contains(roomID)
-                || store.pendingMessages.contains(where: { $0.roomID == roomID })
-            let draftEmpty = !hasPendingHub
-                && store.draft(for: roomID).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && files.isEmpty && replyID == nil && references.isEmpty
-            store.handledFocusDetachIDs.insert(targetID)
-            guard draftEmpty else { return }
-            let currentMsgs = store.messagesForRoom(roomID)
-            let triggerMsg = triggerID.flatMap { tid in currentMsgs.first(where: { $0.id == tid }) }
-            let signpostMsg = currentMsgs.first(where: { $0.card?["kind"].string == "focus_handoff" && $0.card?["target_room_id"].string == targetID })
-            let triggerCreatedAt = detached["trigger_created_at"].string
-                ?? signpostMsg?.card?["trigger_created_at"].string
-                ?? triggerMsg?.createdAt
-                ?? currentMsgs.last(where: { foldedIDs.contains($0.id) })?.createdAt
-            let isRemainingOwn: (SummonMessage) -> Bool = { msg in
-                msg.isOwn && (msg.foldedIntoRoomId ?? "").isEmpty && !foldedIDs.contains(msg.id) && msg.id != triggerID
-            }
-            let hasNewerOwn: Bool
-            if let tid = triggerID, let idx = currentMsgs.firstIndex(where: { $0.id == tid }) {
-                hasNewerOwn = currentMsgs.suffix(from: currentMsgs.index(after: idx)).contains(where: isRemainingOwn)
-            } else if let ts = triggerCreatedAt, !ts.isEmpty {
-                hasNewerOwn = currentMsgs.contains(where: { isRemainingOwn($0) && ($0.createdAt ?? "") > ts })
-            } else if let sp = signpostMsg, let spIdx = currentMsgs.firstIndex(where: { $0.id == sp.id }) {
-                hasNewerOwn = currentMsgs.suffix(from: currentMsgs.index(after: spIdx)).contains(where: isRemainingOwn)
-            } else {
-                hasNewerOwn = true
-            }
-            guard !hasNewerOwn else { return }
-            Task {
-                if store.room(id: targetID) == nil {
-                    await store.refresh(includeRemote: false)
-                }
-                let stillClean = !store.sendingRoomIDs.contains(roomID)
-                    && !store.pendingMessages.contains(where: { $0.roomID == roomID })
-                    && store.draft(for: roomID).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    && (store.draftAttachments[roomID]?.isEmpty ?? true)
-                    && (store.draftReplies[roomID] == nil)
-                    && (store.draftReferences[roomID]?.isEmpty ?? true)
-                if store.room(id: targetID) != nil && stillClean {
-                    store.lastFocusDetached = nil
-                    onJumpRoom(targetID)
-                }
-            }
+            handleFocusDetach(detached)
         }
         .summonSheet(isPresented: $showDetails) { NavigationStack { RoomDetailsView(roomID: roomID) } }
         .summonSheet(isPresented: $showModels) { ModelSettingsView() }
@@ -221,6 +175,58 @@ struct ChatView: View {
                 } else {
                     Text("将取消「\(task.title)」并立即结束关联的工作进程。")
                 }
+            }
+        }
+    }
+
+    private func handleFocusDetach(_ detached: SummonJSONValue?) {
+        guard isHub, let detached, let onJumpRoom else { return }
+        guard let targetID = detached["target_room_id"].string, !targetID.isEmpty else { return }
+        guard !store.handledFocusDetachIDs.contains(targetID) else { return }
+        let triggerID = detached["trigger_message_id"].string
+        let foldedIDs = Set(detached["folded_message_ids"].array?.compactMap(\.string) ?? [])
+        guard (triggerID != nil && !(triggerID ?? "").isEmpty) || !foldedIDs.isEmpty else { return }
+        let hasPendingHub = store.sendingRoomIDs.contains(roomID)
+            || store.pendingMessages.contains(where: { $0.roomID == roomID })
+        let draftEmpty = !hasPendingHub
+            && store.draft(for: roomID).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && files.isEmpty && replyID == nil && references.isEmpty
+        store.handledFocusDetachIDs.insert(targetID)
+        guard draftEmpty else { return }
+        let currentMsgs = store.messagesForRoom(roomID)
+        let triggerMsg = triggerID.flatMap { tid in currentMsgs.first(where: { $0.id == tid }) }
+        let signpostMsg = currentMsgs.first(where: { $0.card?["kind"].string == "focus_handoff" && $0.card?["target_room_id"].string == targetID })
+        let triggerCreatedAt = detached["trigger_created_at"].string
+            ?? signpostMsg?.card?["trigger_created_at"].string
+            ?? triggerMsg?.createdAt
+            ?? currentMsgs.last(where: { foldedIDs.contains($0.id) })?.createdAt
+        let isRemainingOwn: (SummonMessage) -> Bool = { msg in
+            msg.isOwn && (msg.foldedIntoRoomId ?? "").isEmpty && !foldedIDs.contains(msg.id) && msg.id != triggerID
+        }
+        let hasNewerOwn: Bool
+        if let tid = triggerID, let idx = currentMsgs.firstIndex(where: { $0.id == tid }) {
+            hasNewerOwn = currentMsgs.suffix(from: currentMsgs.index(after: idx)).contains(where: isRemainingOwn)
+        } else if let ts = triggerCreatedAt, !ts.isEmpty {
+            hasNewerOwn = currentMsgs.contains(where: { isRemainingOwn($0) && ($0.createdAt ?? "") > ts })
+        } else if let sp = signpostMsg, let spIdx = currentMsgs.firstIndex(where: { $0.id == sp.id }) {
+            hasNewerOwn = currentMsgs.suffix(from: currentMsgs.index(after: spIdx)).contains(where: isRemainingOwn)
+        } else {
+            hasNewerOwn = true
+        }
+        guard !hasNewerOwn else { return }
+        Task {
+            if store.room(id: targetID) == nil {
+                await store.refresh(includeRemote: false)
+            }
+            let stillClean = !store.sendingRoomIDs.contains(roomID)
+                && !store.pendingMessages.contains(where: { $0.roomID == roomID })
+                && store.draft(for: roomID).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && (store.draftAttachments[roomID]?.isEmpty ?? true)
+                && (store.draftReplies[roomID] == nil)
+                && (store.draftReferences[roomID]?.isEmpty ?? true)
+            if store.room(id: targetID) != nil && stillClean {
+                store.lastFocusDetached = nil
+                onJumpRoom(targetID)
             }
         }
     }
@@ -353,7 +359,7 @@ struct ChatView: View {
                 .ignoresSafeArea(edges: .bottom)
                 .allowsHitTesting(false)
             }
-            .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: activeBotItems)
+            .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: chatData.activeBotItems)
         }
     }
 
@@ -391,12 +397,12 @@ struct ChatView: View {
                             if item.isImage {
                                 StagedImageThumbView(item: item) {
                                     store.setDraftAttachments(files.filter { $0.id != item.id }, for: roomID)
-                                    store.discardStagedAttachment(item)
+                                    store.attachmentStaging.discardStagedAttachment(item)
                                 }
                             } else {
                                 draftToken(item.name, icon: "doc") {
                                     store.setDraftAttachments(files.filter { $0.id != item.id }, for: roomID)
-                                    store.discardStagedAttachment(item)
+                                    store.attachmentStaging.discardStagedAttachment(item)
                                 }
                             }
                         }
@@ -457,9 +463,9 @@ struct ChatView: View {
     @ViewBuilder
     private var messageEditor: some View {
         let anchoredTitle = store.draftTaskTitles[roomID]
-        let quotedReply = replyID.flatMap { id in messages.first { $0.id == id } }
+        let quotedReply = replyID.flatMap { id in chatData.messages.first { $0.id == id } }
         let hasInlineContext = anchoredTitle != nil || replyID != nil
-        let showDismissWait = isAwaitingReply && !hasWaitingTaskDismiss
+        let showDismissWait = chatData.isAwaitingReply && !hasWaitingTaskDismiss
         let composerExpanded = hasInlineContext || showDismissWait || composerTextOverflows
         let composerRadius: CGFloat = 24
         let canSend = !staging && store.protocolReady && !store.sendingRoomIDs.contains(roomID) && hasMessageContent
@@ -471,8 +477,8 @@ struct ChatView: View {
                 }
                 return "回复 \(store.name(for: quotedReply))…"
             }
-            if let pendingReply = unansweredOpenReply { return "回复 \(pendingReply.sender_name ?? store.name(for: pendingReply.sender_id ?? ""))…" }
-            if waitingUserTask != nil { return "输入回复以继续任务…" }
+            if let pendingReply = chatData.unansweredOpenReply { return "回复 \(pendingReply.sender_name ?? store.name(for: pendingReply.sender_id ?? ""))…" }
+            if chatData.waitingUserTask != nil { return "输入回复以继续任务…" }
             return isHub ? "随手问点什么、搜动态，或说“几天后提醒我…”" : "发消息"
         }()
         VStack(alignment: .leading, spacing: 6) {
@@ -485,7 +491,7 @@ struct ChatView: View {
         .padding(.bottom, 7)
         .glassEffect(.regular, in: .rect(cornerRadius: composerRadius))
         .overlay {
-            if isAwaitingReply {
+            if chatData.isAwaitingReply {
                 AwaitingReplyGlowOverlay(cornerRadius: composerRadius, isDark: colorScheme == .dark, reduceMotion: reduceMotion)
             }
         }
@@ -632,7 +638,7 @@ struct ChatView: View {
         Button {
             Task {
                 do {
-                    try await store.dismissAwaitingReply(roomID, messageID: unansweredOpenReply?.message_id)
+                    try await store.dismissAwaitingReply(roomID, messageID: chatData.unansweredOpenReply?.message_id)
                     localError = nil
                 } catch { localError = error.localizedDescription }
             }
@@ -681,8 +687,8 @@ struct ChatView: View {
         for url in urls {
             guard files.count < 8 else { localError = "每条消息最多添加 8 个附件。"; break }
             do {
-                let file = try await store.stageAttachment(fileURL: url)
-                if Task.isCancelled || settings.baseURL != store.settings.baseURL || settings.activeNodeID != store.activeNodeID { store.discardStagedAttachment(file); return }
+                let file = try await store.attachmentStaging.stageAttachment(fileURL: url)
+                if Task.isCancelled || settings.baseURL != store.settings.baseURL || settings.activeNodeID != store.activeNodeID { store.attachmentStaging.discardStagedAttachment(file); return }
                 store.setDraftAttachments(files + [file], for: roomID)
             } catch { localError = error.localizedDescription; break }
         }
@@ -718,7 +724,7 @@ struct ChatView: View {
                     fileName = "照片.\(type.preferredFilenameExtension ?? "jpg")"
                     mimeType = type.preferredMIMEType ?? "image/jpeg"
                 }
-                let file = try store.stageAttachment(data: uploadData, name: fileName, mimeType: mimeType)
+                let file = try store.attachmentStaging.stageAttachment(data: uploadData, name: fileName, mimeType: mimeType)
                 store.setDraftAttachments(files + [file], for: roomID)
             } catch {
                 localError = error.localizedDescription

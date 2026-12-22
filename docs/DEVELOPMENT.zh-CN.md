@@ -63,7 +63,7 @@ Tauri 并行查询本机与 GitHub 清单，Android 先查本机再查 GitHub。
 
 **以完成用户目标所需的能力和证据为准。** 工作引擎是常规执行方式。设计、实现和评审时，禁止把减少启动次数当成成功指标。主对话可以直接启动合适的引擎，已有同一任务的可续接会话时复用上下文。`pi` 适合独立处理一段上下文，`exec` 适合执行明确的命令，两者都不是派工前置步骤。保留用户指定工具、授权、停止、隐私、预算和 `pi_nesting_forbidden` 边界。
 
-已启用且获授权的工作引擎默认可以承接联网任务。无需事先验证引擎内置工具或运行搜索探针。聊天 API 与订阅按[厂商工具速查](../bundled-skills/settings/references/web-search.md)识别协议，按需确认并更新。下表每行描述独立情形，无需逐级试错。现状、拟修改的模块与实施顺序见[联网搜索系统修改方案](WEB_SEARCH.zh-CN.md)。
+已启用且获授权的工作引擎默认可以承接联网任务。无需事先验证引擎内置工具或运行搜索探针。聊天 API 与订阅按[厂商工具速查](../bundled-skills/settings/references/web-search.md)识别协议，按需确认并更新。下表每行描述独立情形，无需逐级试错。连接隔离和结果判定见[联网搜索与证据判断](WEB_SEARCH.zh-CN.md)。
 
 | 情形 | 主对话应如何处理 |
 | --- | --- |
@@ -75,6 +75,12 @@ Tauri 并行查询本机与 GitHub 清单，Android 先查本机再查 GitHub。
 **能力发现。** API 与订阅接入时自动探测，连接配置或模型变化时重新判定，使用中根据服务端工具声明、实际调用事件和明确的协议错误持续更新。按连接、接口地址、协议、模型和工具分别记录“未知”“支持”或“不支持”。临时超时或限流只影响当次可用性。让工具列表和调用说明与记录同步，不能仅凭品牌、聊天连通或一段生成文本认定支持搜索。
 
 **如何评审。** 平台提供真实能力和可用状态，由 AI 判断任务和证据是否充分。禁止用关键词、字数、步骤数或“看起来很简单”预测兜底搜索的质量。即使只问一句“附近的展会今天还开吗”，缺少原生搜索且有可联网引擎时也应直接派工。新用户尚未配置引擎且聊天模型无法联网时，才适合用基础搜索查安装文档。
+
+## 功能变化写在哪里
+
+使用指南直接写用户现在能做什么、入口在哪里、需要什么条件。涉及架构取舍时，在[设计说明](DESIGN_DECISIONS.zh-CN.md)或对应专题里写清当初遇到的问题、选择的理由、付出的代价和保留的边界。比如“为什么额度提醒不会自动关掉加速”，比一份按文件排列的改动清单更有助于理解行为。
+
+实施顺序和逐次修改可从提交历史追溯。真实案例保留日期、环境和统计口径。已知操作风险写在对应步骤旁。中英文页面同步更新，首页按主题提供入口。
 
 ## 源码与文档检查
 
@@ -102,4 +108,4 @@ Tauri 并行查询本机与 GitHub 清单，Android 先查本机再查 GitHub。
 | 角色 | [SuperBot 体系与内置角色](SUPERBOT.zh-CN.md) · [历史兼容：EggBot 角色指令](../bundled-bots/eggbot/instructions.md) |
 | 工作引擎 | [AGY](../bundled-engines/agy/guide.md) · [Claude Code](../bundled-engines/claude-code/guide.md) · [Codex](../bundled-engines/codex/guide.md) · [Grok Build](../bundled-engines/grok-build/guide.md) · [OpenCode](../bundled-engines/opencode/guide.md) |
 | 平台技能 | [群消息](../bundled-skills/chatroom/SKILL.md) · [文件与知识](../bundled-skills/host-files/SKILL.md) · [凭据](../bundled-skills/secrets/SKILL.md) · [自更新](../bundled-skills/self-update/SKILL.md) · [工作会话](../bundled-skills/sessions/SKILL.md) · [设置](../bundled-skills/settings/SKILL.md) · [唤醒](../bundled-skills/wakeups/SKILL.md) · [入站钩子](../bundled-skills/webhooks/SKILL.md) |
-| 问题跟踪 | [已知问题与待修清单](BUGS.zh-CN.md) |
+| 设计取舍 | [客户端模块边界](CLIENT_ARCHITECTURE.zh-CN.md) · [系统设计与取舍](DESIGN_DECISIONS.zh-CN.md) |

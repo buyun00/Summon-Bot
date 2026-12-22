@@ -1,8 +1,5 @@
 import SwiftUI
 
-private let botMaintenanceRoomID = SummonRoom.botMaintenanceRoomID
-private let summonHubRoomID = SummonRoom.summonHubRoomID
-
 struct HomeEntry: Identifiable {
     let key: String
     let nodeID: String
@@ -24,63 +21,9 @@ struct HomeEntry: Identifiable {
     var roomID: String { room.id }
 }
 
-extension ConversationListView {
-    var allEntries: [HomeEntry] {
-        let multiOnline = store.onlineNodes.count > 1
-        let items = store.hubNodes.isEmpty
-            ? store.rooms.filter(\.isGroup).map { ("", "", $0) }
-            : store.mixedGroupRooms
-        return items.map { (nodeID, nodeName, room) in
-            let last = room.lastMessage
-            let sameNode = nodeID.isEmpty || nodeID == store.activeNodeID
-            let workingIDs = store.isConnected && sameNode ? store.workingBotIDsForRoom(room.id) : []
-            let activeBot = store.bots.first { workingIDs.contains($0.id) }
-            let singleLine: String
-            let fullText: String
-            if let activeBot {
-                singleLine = "\(activeBot.name) · 正在处理…"
-                let raw = SummonMarkdown.stripMarkdown(last?.content ?? "", singleLine: false)
-                fullText = raw.isEmpty ? singleLine : raw
-            } else if let last {
-                let body = last.previewText
-                if let card = last.card {
-                    let source = card["source_room_name"].string ?? card["title"].string ?? (card["kind"].string == "reminder" ? "提醒" : card["kind"].string == "idea" ? "建议" : "动态")
-                    singleLine = "\(source)：\(body)"
-                } else {
-                    let sender = store.name(for: last)
-                    singleLine = "\(sender)：\(body)"
-                }
-                let raw = SummonMarkdown.stripMarkdown(last.content, singleLine: false)
-                fullText = raw.isEmpty ? singleLine : raw
-            } else {
-                singleLine = room.isHub ? "随手问 · 通知与提醒" : "开始聊天"
-                fullText = room.isHub ? "随手问点什么、搜动态，或说“几天后提醒我…”" : "还没有消息，点按开始对话。"
-            }
-            let date = last?.createdAt ?? room.updatedAt ?? room.createdAt ?? ""
-            let entryKey = multiOnline && !nodeID.isEmpty ? "room:\(nodeID):\(room.id)" : "room:\(room.id)"
-            return HomeEntry(
-                key: entryKey,
-                nodeID: nodeID,
-                nodeName: multiOnline ? nodeName : "",
-                room: room,
-                title: room.name,
-                preview: singleLine,
-                fullPreview: fullText,
-                timestamp: SummonFormat.time(last?.createdAt),
-                sortDate: date,
-                isHub: room.id == summonHubRoomID,
-                isSystem: room.id == botMaintenanceRoomID,
-                isFocus: room.isFocus,
-                isShelved: room.isShelved,
-                isArchived: room.isArchived,
-                isWorking: activeBot != nil
-            )
-        }
-        .sorted {
-            if $0.sortDate != $1.sortDate { return $0.sortDate > $1.sortDate }
-            return $0.title.localizedStandardCompare($1.title) == .orderedAscending
-        }
-    }
+@MainActor
+struct ConversationRows {
+    let store: SummonStore
 
     func hubEntryLabel(
         _ hubEntry: HomeEntry,

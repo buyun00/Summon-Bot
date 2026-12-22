@@ -119,7 +119,7 @@ struct StagedImageThumbView: View {
         .padding(.top, 5)
         .padding(.trailing, 5)
         .task(id: item.id) {
-            guard let url = store.stagedAttachmentURL(item) else { return }
+            guard let url = store.attachmentStaging.stagedAttachmentURL(item) else { return }
             let key = "staged:\(item.id)"
             if let cached = SummonImageCache.shared.image(for: key) {
                 thumb = cached

@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       selection:
-        description: Case id or scripted suite (release, proactive, background)
+        description: Case id or scripted suite (release, proactive, background, all)
         required: true
         default: release
         type: string
@@ -49,13 +49,13 @@ jobs:
         env:
           SELECTION: ${{ inputs.selection || 'release' }}
         run: |
-          if [[ "$SELECTION" == release || "$SELECTION" == proactive || "$SELECTION" == background ]]; then
+          if [[ "$SELECTION" == release || "$SELECTION" == proactive || "$SELECTION" == background || "$SELECTION" == all ]]; then
             npm run summon:replay -- --suite "$SELECTION" --mode scripted
           else
             npm run summon:replay -- --case "$SELECTION" --mode scripted
           fi
       - name: Prove a missing terminal body fails the oracle
-        if: ${{ !cancelled() && ((inputs.selection || 'release') == 'release' || inputs.selection == 'report-lookup') }}
+        if: ${{ !cancelled() && ((inputs.selection || 'release') == 'release' || inputs.selection == 'all' || inputs.selection == 'report-lookup') }}
         shell: bash
         run: |
           log="$RUNNER_TEMP/replay-negative.jsonl"

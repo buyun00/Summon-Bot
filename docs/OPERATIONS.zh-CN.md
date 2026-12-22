@@ -4,7 +4,7 @@
 
 Windows 主机由独立安装的 Tauri 桌面端运行 `%LOCALAPPDATA%/Summon Bot/summon-runtime`，业务数据默认保存在系统用户目录（可通过 `.env` 或环境变量 `SUMMON_DATA_ROOT` 覆写），本机回环地址为 `http://127.0.0.1:8787`（供桌面客户端直接加载）。远程配对的中转 Hub 地址由 `SUMMON_HUB_URL` 注入或在客户端登录页填写。
 
-> **数据目录与中转配置**：新机器直接安装 GitHub Releases 发布的 Tauri 桌面端时无需任何手动路径配置，默认保存在 Windows `%APPDATA%\Relay\data` 或 macOS `~/Library/Application Support/Relay/data`；如需指向自定义目录或预设中转 Hub，可配置 `SUMMON_DATA_ROOT` / `SUMMON_HUB_URL`（参考 [`.env.example`](../.env.example)）。[数据目录选择](../scripts/installation/desktop.mjs#L54-L60) · [默认中枢地址](../web/backend/relay-connector.mjs#L8)
+> **数据目录与中转配置**：新机器直接安装 GitHub Releases 发布的 Tauri 桌面端时无需任何手动路径配置，默认保存在 Windows `%APPDATA%\Relay\data` 或 macOS `~/Library/Application Support/Relay/data`；如需指向自定义目录或预设中转 Hub，可配置 `SUMMON_DATA_ROOT` / `SUMMON_HUB_URL`（参考 [`.env.example`](../.env.example)）。[数据目录选择](../scripts/installation/desktop.mjs) · [默认中枢地址](../web/backend/relay-connector.mjs)
 
 ## 1. 启停、状态与日志
 
@@ -45,4 +45,4 @@ Windows 构建必须使用已修复 TCP keepalive 栈越界问题（`nodejs/node
 - **共享记录。** `capabilities/chatroom/state.sqlite` 保存房间、成员、消息、附件引用、执行会话和平台对象。上传的原件和元数据位于 `capabilities/chatroom/attachments/<id>/`。
 - **Bot 独立状态**：`bots/<bot-id>/.local/state.sqlite` 保存各 Bot 的收件箱、内部对话、调用回执与处理游标。
 - **模型账本。** `usage.sqlite` 按用途记录 Summon 自身发起的模型请求，以及供应商返回的 Token 计数。
-- **当前版本无法用 `summon:history` 清理聊天历史。** 排空模块缺少 `observeStoppedNativeWriters` 导出，清理命令在启动阶段就会失败。它查找 Bot 数据库时也漏了 `.local` 目录，无法完成历史重置。
+- **重置风险。** 请勿用 `summon:history` 重置正式数据。[清理脚本](../scripts/maintenance/history.mjs)依赖[排空模块](../scripts/installation/drain.mjs)没有导出的 `observeStoppedNativeWriters`，并按 Bot 根目录查找数据库，漏掉了实际的 `.local` 路径。
