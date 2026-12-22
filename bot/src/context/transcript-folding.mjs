@@ -17,7 +17,7 @@ export function supersededGroupedFactChars(transcript, tail) {
   let chars = 0;
   for (let i = 0; i < transcript.length; i++) {
     const msg = transcript[i];
-    if (!msg?.runtime_fact) continue;
+    if (!msg?.runtime_fact || msg.static_prefix_fact || msg.origin_event_ids?.length) continue;
     const text = msg.content?.[0]?.text || '';
     const sig = runtimeFactSignature(text);
     if (sig.group && (tailGroups.has(sig.group) || lastIndexByGroup.get(sig.group) !== i)) {
@@ -45,7 +45,7 @@ export function deduplicateGroupedFacts(transcript, tail) {
   const deduped = [];
   for (let i = 0; i < transcript.length; i++) {
     const msg = transcript[i];
-    if (msg?.runtime_fact && !msg.static_prefix_fact) {
+    if (msg?.runtime_fact && !msg.static_prefix_fact && !msg.origin_event_ids?.length) {
       const sig = runtimeFactSignature(msg.content?.[0]?.text);
       if (sig.group && (tailGroups.has(sig.group) || lastIndexByGroup.get(sig.group) !== i)) {
         removed++;

@@ -17,13 +17,20 @@ function compactEmergencyTurn({ job, tail, callByModelId, finish, base }) {
   const emergencyMessages = [];
   const droppedUnits = [];
   const retainedCallIds = [];
+  const migratedByCallId = new Map();
+  const fallbackOriginIds = new Set();
   for (let u = 0; u < tightUnits.length; u++) {
     const unit = tightUnits[u];
-    if (unit.kind === 'other' && unit.messages.length === 1 && extractPriorLedgerEntries(unit.messages[0])) {
+    if (unit.messages.length === 1 && extractPriorLedgerEntries(unit.messages[0])) {
+      collectUnitOriginIds(unit, fallbackOriginIds);
       droppedUnits.push(unit);
       continue;
     }
-    if (unit.kind === 'essential' && unit.messages.length === 1 && isRedundantCallReceiptStub(unit.messages[0], coveredTightCallIds)) {
+    const redundantCallId = unit.kind === 'essential' && unit.messages.length === 1
+      ? redundantCallReceiptStubCallId(unit.messages[0], coveredTightCallIds)
+      : null;
+    if (redundantCallId) {
+      addOriginIdsForCall(migratedByCallId, redundantCallId, unit.messages[0].origin_event_ids);
       droppedUnits.push(unit);
       continue;
     }
@@ -31,20 +38,24 @@ function compactEmergencyTurn({ job, tail, callByModelId, finish, base }) {
       emergencyMessages.push(...unit.messages);
       if (unit.callIds?.length) retainedCallIds.push(...unit.callIds);
     } else {
+      collectUnitOriginIds(unit, fallbackOriginIds);
       droppedUnits.push(unit);
     }
   }
   const continuationState = buildContinuationState(job, droppedUnits, retainedCallIds);
-  const compactedPrefix = [
-    textMessage(continuationState),
-    ...emergencyMessages,
-  ];
+  const compactedPrefix = migrateOriginIdsToRetained(
+    [textMessage(continuationState), ...emergencyMessages],
+    migratedByCallId,
+    fallbackOriginIds,
+    0,
+  );
+  const migratedEmergencyMessages = compactedPrefix.slice(1);
   const privateTurn = [
     ...compactedPrefix,
     ...tail,
   ];
   return finish(
-    { transcript: emergencyMessages, compactedPrefix, privateTurn, collapsedAll: true, nextStage: 5 },
+    { transcript: migratedEmergencyMessages, compactedPrefix, privateTurn, collapsedAll: true, nextStage: 5 },
     4, 'emergency_continuation_compact', retainedCallIds, continuationState,
   );
 }
@@ -71,16 +82,23 @@ function pruneNarrativeTurn({ tail, callByModelId, stage, finish, base, preserve
     const priorLedgerEntries = [];
     const summarizedLedger = [];
     const retainedCallIds = [];
+    const migratedByCallId = new Map();
+    const fallbackOriginIds = new Set();
     for (let u = 0; u < units.length; u++) {
       const unit = units[u];
-      const priorLedger = unit.kind === 'other' && unit.messages.length === 1
+      const priorLedger = unit.messages.length === 1
         ? extractPriorLedgerEntries(unit.messages[0])
         : null;
       if (priorLedger) {
+        collectUnitOriginIds(unit, fallbackOriginIds);
         priorLedgerEntries.push(...priorLedger);
         continue;
       }
-      if (unit.kind === 'essential' && unit.messages.length === 1 && isRedundantCallReceiptStub(unit.messages[0], coveredCallIds)) {
+      const redundantCallId = unit.kind === 'essential' && unit.messages.length === 1
+        ? redundantCallReceiptStubCallId(unit.messages[0], coveredCallIds)
+        : null;
+      if (redundantCallId) {
+        addOriginIdsForCall(migratedByCallId, redundantCallId, unit.messages[0].origin_event_ids);
         continue;
       }
       const keep = unit.kind === 'essential' || unit.unfinished || keepActionUnits.has(u);
@@ -88,6 +106,7 @@ function pruneNarrativeTurn({ tail, callByModelId, stage, finish, base, preserve
         retainedMessages.push(...unit.messages);
         if (unit.callIds?.length) retainedCallIds.push(...unit.callIds);
       } else {
+        collectUnitOriginIds(unit, fallbackOriginIds);
         const entry = buildPrunedLedgerEntry(unit, callByModelId);
         if (entry) summarizedLedger.push(entry);
       }
@@ -96,11 +115,17 @@ function pruneNarrativeTurn({ tail, callByModelId, stage, finish, base, preserve
     const ledgerNotice = mergedLedger.length
       ? [textMessage({ type: 'pruned_turn_ledger', summarized_turns: mergedLedger.slice(-24) })]
       : [];
-    const compactedPrefix = [...ledgerNotice, ...retainedMessages];
+    const compactedPrefix = migrateOriginIdsToRetained(
+      [...ledgerNotice, ...retainedMessages],
+      migratedByCallId,
+      fallbackOriginIds,
+      0,
+    );
+    const migratedRetained = ledgerNotice.length ? compactedPrefix.slice(ledgerNotice.length) : compactedPrefix;
     const privateTurn = [...compactedPrefix, ...tail];
     if (summarizedLedger.length > 0 || retainedMessages.length < foldedBase.length) {
       return finish(
-        { transcript: retainedMessages, compactedPrefix, privateTurn, collapsedAll: false, nextStage: 4 },
+        { transcript: migratedRetained, compactedPrefix, privateTurn, collapsedAll: false, nextStage: 4 },
         3, 'summarize_older_keep_recent_actions', retainedCallIds,
       );
     }
@@ -188,31 +213,83 @@ function extractPriorLedgerEntries(msg) {
   }
 }
 
+function callResultFactCallId(msg) {
+  if (!msg?.runtime_fact) return null;
+  const raw = msg.content?.[0]?.text;
+  if (typeof raw !== 'string' || !raw.startsWith('{"type":"call_result"')) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed?.call_id || null;
+  } catch {
+    return null;
+  }
+}
+
 function collectRetainedCallResultIds(messages) {
   const ids = new Set();
   for (const msg of messages || []) {
-    if (!msg?.runtime_fact) continue;
-    const raw = msg.content?.[0]?.text;
-    if (typeof raw !== 'string' || !raw.startsWith('{"type":"call_result"')) continue;
-    try {
-      const parsed = JSON.parse(raw);
-      if (parsed?.call_id) ids.add(parsed.call_id);
-    } catch {}
+    const callId = callResultFactCallId(msg);
+    if (callId) ids.add(callId);
   }
   return ids;
 }
 
-function isRedundantCallReceiptStub(msg, coveredCallIds) {
-  if (!coveredCallIds?.size || !msg || msg.role !== 'user' || !Array.isArray(msg.origin_event_ids) || !msg.origin_event_ids.length) return false;
+function redundantCallReceiptStubCallId(msg, coveredCallIds) {
+  if (!coveredCallIds?.size || !msg || msg.role !== 'user' || !Array.isArray(msg.origin_event_ids) || !msg.origin_event_ids.length) return null;
   const raw = msg.content?.[0]?.text;
-  if (typeof raw !== 'string' || !raw.startsWith('{"type":"current_event"')) return false;
+  if (typeof raw !== 'string' || !raw.startsWith('{"type":"current_event"')) return null;
   try {
     const parsed = JSON.parse(raw);
     const ev = parsed?.event;
-    return Boolean(ev?.type === 'call.receipt' && ev?.see_fact === 'call_result' && ev?.call_id && coveredCallIds.has(ev.call_id));
+    return ev?.type === 'call.receipt' && ev?.see_fact === 'call_result' && ev?.call_id && coveredCallIds.has(ev.call_id)
+      ? ev.call_id
+      : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+function collectUnitOriginIds(unit, targetSet) {
+  for (const msg of unit?.messages || []) {
+    for (const id of msg?.origin_event_ids || []) targetSet.add(id);
+  }
+}
+
+function addOriginIdsForCall(byCallId, callId, originIds) {
+  if (!callId || !Array.isArray(originIds) || !originIds.length) return;
+  let bucket = byCallId.get(callId);
+  if (!bucket) {
+    bucket = new Set();
+    byCallId.set(callId, bucket);
+  }
+  for (const id of originIds) bucket.add(id);
+}
+
+function attachOriginEventIds(msg, ids) {
+  if (!msg || !ids?.size) return msg;
+  return {
+    ...msg,
+    origin_event_ids: [...new Set([...(msg.origin_event_ids || []), ...ids])],
+  };
+}
+
+function migrateOriginIdsToRetained(messages, migratedByCallId, fallbackOriginIds, fallbackTargetIndex = 0) {
+  if (!migratedByCallId.size && !fallbackOriginIds.size) return messages;
+  const result = messages.map(msg => {
+    if (!migratedByCallId.size) return msg;
+    const callId = callResultFactCallId(msg);
+    if (!callId || !migratedByCallId.has(callId)) return msg;
+    const ids = migratedByCallId.get(callId);
+    migratedByCallId.delete(callId);
+    return attachOriginEventIds(msg, ids);
+  });
+  for (const ids of migratedByCallId.values()) {
+    for (const id of ids) fallbackOriginIds.add(id);
+  }
+  if (fallbackOriginIds.size && result[fallbackTargetIndex]) {
+    result[fallbackTargetIndex] = attachOriginEventIds(result[fallbackTargetIndex], fallbackOriginIds);
+  }
+  return result;
 }
 
 export function pruneOversizedTranscript(job, transcript, tail, stageOrKeep = 0, callByModelId = null) {

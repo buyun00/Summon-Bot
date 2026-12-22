@@ -62,7 +62,7 @@ export async function prepareRequest(turn, request, compress) {
     turn.authorizedView = turn.boundary.view_revision;
     if (inbox.run(runId).view_revision !== turn.authorizedView) inbox.putRun({ id: runId, view_revision: turn.authorizedView });
     const inputs = collectRequestInputs(turn);
-    const { original, currentIds, history, callByModelId, sameRun, currentUserName } = inputs;
+    const { original, currentIds, history, callByModelId, sameRun, seen, currentUserName } = inputs;
     const { requestTools, system, tail } = buildRequestTail(turn, inputs);
     const promptTranscript = selectPromptTranscript(turn, inputs, system, tail);
     const prompt = turn.boundary.publicRoom
@@ -91,7 +91,9 @@ export async function prepareRequest(turn, request, compress) {
       original.findLast(message => message.roomCacheThroughMessageId)?.roomCacheThroughMessageId;
     turn.roomCache = cachePoint ? { current: cachePoint.content[0].text, throughMessageId: cachePoint.public_event_id,
       previous: sharedPrefix.find(message => message.public_event_id === previousCacheId)?.content[0].text } : undefined;
-    turn.modelEventIds = [...new Set(prompt.flatMap(message => message.origin_event_ids || []).filter(id => currentIds.has(id)))];
+    const promptOriginIds = prompt.flatMap(message => message.origin_event_ids || []);
+    const seenCurrentIds = [...currentIds].filter(id => seen.has(id));
+    turn.modelEventIds = [...new Set([...promptOriginIds, ...seenCurrentIds].filter(id => currentIds.has(id)))];
     turn.appendAtFetch = tail.filter(message => prompt.includes(message));
     const hasReceipt = turn.boundary.current.some(event => event?.type === 'call.receipt' || event?.type === 'work.tool');
     job.onModelStep?.({
@@ -178,7 +180,7 @@ function collectRequestInputs(turn) {
       view_revision: turn.authorizedView,
     };
   });
-  return { original, currentIds, history, callByModelId, sameRun, currentUserName, forkPublicTail, roomInputs, fresh };
+  return { original, currentIds, history, callByModelId, sameRun, seen, currentUserName, forkPublicTail, roomInputs, fresh };
 }
 
 function buildRequestTail(turn, { sameRun, currentUserName, forkPublicTail, roomInputs, fresh }) {
