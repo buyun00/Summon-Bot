@@ -2,24 +2,22 @@ English | [简体中文](SUPERBOT.zh-CN.md)
 
 # SuperBot Architecture, Built-in Roles & Peer Collaboration
 
-**The group works out what to build. One continuous engineering thread builds it. Peers can challenge the direction throughout.**
+Summon organizes the team and coordinates delivery. Specialists can take ownership and raise concerns independently. [Design decisions](DESIGN_DECISIONS.md) explains why staffing moved from EggBot to Summon while specialists retained independent judgment.
 
-A user can start with a rough feeling—Summon draws on project history, domain judgment, independent ideas, and bounded prototypes to shape it into a proposal worth building. Or a user can hand off a clear, scoped request straight to the right specialist. Earlier versions split daily chat, team staffing (a standalone EggBot), and deep discussion across separate actors or competing tracks. The current architecture unifies coordination and team management inside **Summon (SuperBot, `group-lead`)**—the same teammate talking with you—while giving every specialist independent judgment, self-owned watches, and direct objection rights.
-
-## 1. Four Core Architectural Decisions
+## 1. How the team divides work
 
 | Decision | What users experience |
 | --- | --- |
-| **Summon assumes the SuperBot role; standalone EggBot retires** | The same Summon discussing a proposal with you also organizes the discussion and manages the team. New rooms no longer inject a second coordinator, and no background actor makes private commitments behind your back. |
+| **Summon coordinates staffing** | Discuss staffing with the owner who knows the goal while directory and configuration work runs in parallel. |
 | **One core main conversation per member per room + parallel resumable work conversations** | Conversation, intent interpretation, proposals, and direction calls live in one core main conversation per member per room. Team management (`team_management`), progress tracking (`progress`), and deep research (`research`) run in parallel resumable internal work conversations without blocking each other. |
 | **Independent Bot judgment with multi-target Fast Read** | Lead-first waiting is removed. Specialists can answer directly, investigate independently, and challenge Summon. Code consolidates routine progress and heartbeats first, waking models only on changes that actually call for judgment. |
 | **One continuous ADE thread per coupled engineering effort** | Consequential AI-introduced choices surface in the room for peer scrutiny or small prototypes before broad implementation begins. Requirement changes and corrections flow back to the same work-engine (ADE) session with explicit version deltas while leaving implementation mechanics to the executor. |
 
-> Here **ADE** refers to an external work engine (such as Codex, Claude Code, Antigravity, Grok Build, or OpenCode) capable of maintaining continuity across a project. “10% → 100%” describes the distance between an initial user expression and an actionable understanding—there is no artificial completeness score or mandatory number of discussion rounds.
+> ADE here means an external work engine that can continue a project across turns, such as Codex, Claude Code, Antigravity, Grok Build or OpenCode.
 
 ---
 
-## 2. Built-in Roles, Full Specialist Management & EggBot Retirement
+## 2. Roles and specialist reuse
 
 ### 2.1 Who joins a room
 
@@ -27,19 +25,18 @@ A user can start with a rough feeling—Summon draws on project history, domain 
 | --- | --- | --- |
 | `group-lead` | **Summon (SuperBot)**, the standing lead | Communicates directly with the user, separates inquiry (`inquiry`) from execution authority (`execute`), and coordinates goals and delivery. Runs parallel `team_management` work conversations to search the directory, reuse existing specialists or create long-term roles, maintain all non-system specialists' instructions, `public_duty`, `skills/`, and `scripts/`, manage global host experience/profile, and run local work-engine maintenance in the system room. |
 | `default` | Long-lived domain specialists | Own a concrete domain over time, keeping durable craft in `public_duty` and instructions, accumulating personal skills and experience, and delivering assigned work. Retain independent watch registration (`register_watch`) and direct objection rights (`object_decision`) without needing the proposer's permission. |
-| `eggbot` (retired, legacy preserved) | Pre-existing EggBot records on upgraded hosts | Fresh installs and new rooms no longer create or auto-inject a standalone EggBot. Upgraded hosts preserve historical EggBot message attribution and archives, while team reflections and idea cards route to Summon. |
 
 Rooms can reuse the same specialist or create dedicated ones. Per-room conversation contexts remain isolated so unrelated threads never bleed together, while each member retains one coherent identity, skill set, and cross-room visibility over its own sessions. [Role definitions](../capabilities/bot-management/roles.mjs) · [Bot service](../capabilities/bot-management/service.mjs) · [Room lifecycle](../capabilities/chatroom/room-lifecycle.mjs)
 
-### 2.2 One staffing request, three expected outcomes
+### 2.2 When to create a member
 
-When a user asks to “settle on a video-production workflow we can reuse,” Summon's `team_management` follows three deterministic branches depending on existing coverage:
+A request to establish a reusable video workflow raises a staffing question. The right choice depends on existing ownership.
 
-| Branch | Existing coverage | Observable outcome |
-| --- | --- | --- |
-| G01-A | No video specialist inside or outside the room | Summon checks the team directory, creates one suitable long-term specialist role, adds them to the room, and hands off a concrete first task. |
-| G01-B | A matching specialist already exists outside the room | Summon invites that specialist under the same member ID (isolating foreign-project paths automatically) and hands off the work instead of creating a duplicate. |
-| G01-D | The video specialist in the room has explicitly taken ownership | No duplicate role or invitation; membership stays unchanged while peers remain free to raise independent design objections if needed. |
+| Existing ownership | Choice |
+| --- | --- |
+| No video specialist inside or outside the room | Summon checks the team directory, creates one suitable long-term specialist role, adds them to the room, and hands off a concrete first task. |
+| A matching specialist already exists outside the room | Summon invites that specialist under the same member ID (isolating foreign-project paths automatically) and hands off the work instead of creating a duplicate. |
+| The video specialist in the room has explicitly taken ownership | No duplicate role or invitation; membership stays unchanged while peers remain free to raise independent design objections if needed. |
 
 ### 2.3 Four-layer isolation for clean cross-project specialist reuse
 
@@ -48,7 +45,7 @@ Earlier reused specialists could accidentally carry repository paths or product 
 1. **Durable craft & long-term identity**: Role capability, methodology, and explicit user-stated long-term boundaries stay with the member.
 2. **Personal experience & skills**: Reusable workflows stored in `skills/`, `scripts/`, and `.local/memory/`. Summon can revise non-system specialists' instructions and skill files when prompted by real lessons, cross-project drift, role mismatch, or user requests.
 3. **Project-bound rules and paths**: Repository paths, attached workspaces, Room Project Playbooks (`memory/rooms/<shortKey>.md`), and `knowledge/projects/<slug>/` stay bound to their project/room and are delivered as **directory + concise summary + full readable file handle** on demand (natural-language regex stripping of specialist instruction lines is removed).
-4. **Scoped temporary focus & independent watches**: Summon can assign versioned per-room temporary focus via `manage_field(action: "set_temporary_focus")`, delivered incrementally via `state_diff` and cleared explicitly when the matter concludes—without touching other rooms where the specialist works or busting static prefix caches. Specialist-owned watches (`register_watch`) and direct objection paths (`object_decision`) are platform-protected and cannot be erased or suppressed by a convenor. [Identity assembly](../bot/src/agent/system-prompt.mjs) · [Focus, watch & objection actions](../capabilities/platform/field-actions.mjs#L61) · [Focus and watches](../capabilities/platform/field-focus.mjs) · [Objections](../capabilities/platform/field-decisions.mjs#L93)
+4. **Scoped temporary focus & independent watches**: Summon can assign versioned per-room temporary focus via `manage_field(action: "set_temporary_focus")`, delivered incrementally via `state_diff` and cleared explicitly when the matter concludes—without touching other rooms where the specialist works or busting static prefix caches. Specialist-owned watches (`register_watch`) and direct objection paths (`object_decision`) are platform-protected and cannot be erased or suppressed by a convenor. [Identity assembly](../bot/src/agent/system-prompt.mjs) · [Focus, watch & objection actions](../capabilities/platform/field-actions.mjs) · [Focus and watches](../capabilities/platform/field-focus.mjs) · [Objections](../capabilities/platform/field-decisions.mjs)
 
 ---
 
@@ -83,20 +80,17 @@ Creative discussion, routine monitoring, and active engineering can coexist in t
 | **Tasks & progress (`progress`)** | Goals, macro stages, sessions, receipts, failures, delivery versions | Merge progress, maintain the panel, answer verifiable status queries directly, spot omissions | Goal changes, consequential decisions, first assessable artifacts, persistent stalls, or disputes |
 | **Research & execution (`research` / ADE)** | Specific question, original files, dual workspaces, tools, existing session | Investigate or build within scope; return findings, evidence, and uncertainty | A premise breaks, scope must expand, or an assessable artifact arrives |
 
-### Single-source Room State Summary & need-driven read-only research
 
-- **Recoverable Room State Summary (`room_state_summary`)**: Built deterministically on each context assembly from authoritative records—members, workspaces, goals, live sessions, proposals/objections, open questions, delivery versions, temporary focus, and update-blocked dispatches—eliminating long peer-to-peer status recaps. [Room state summary](../capabilities/platform/room-state-summary.mjs) · [Unified dispatch](../bot/src/runtime/dispatch.mjs)
-- **Dynamic escalation & channel isolation inside the unified core conversation**: Harder judgment calls escalate chat reasoning depth (`elevated_deep` / `requested_effort`) right inside the member's core conversation instead of splitting into a rival public deep-chat track, and the old per-room single-bot deep lock is gone. Dedicated `team_management` and `progress` work conversations stay on standard effort, enforce per-`work_kind` `manage_field` sub-action allowlists (keeping proposals and user-decision governance in `main`), and receive sibling-channel awareness during parallel fan-out so parallel slices never duplicate each other.
-- **Empowered investigation & need-driven read-only research helper (parallel, non-blocking)**: Main conversations, internal work conversations (`research`, `progress`, `team_management`), and all auxiliary models (`fast_read`, `task_observer`, `pulse_glance`, `reflection`, `room_dreamer`, gate semantic verification) receive full read-only investigation tools through the managed `aux_investigation` channel (`aux-tool-loop.mjs`): `read`, `find`, `web_search`, real-workspace `exec` (no forced `research-scratch` cwd isolation), and read-only `open_session(access:"read")`. Research sessions bind the active goal revision, stay isolated from `TaskObserver` formal engineering progress, run in parallel without blocking `main`, and always return evidence (including lossless `findings_file` handles for oversized outputs) privately via `research.findings` rather than broadcasting publicly or spawning competing engineering threads. [Shared aux tool loop](../bot/src/runtime/aux-tool-loop.mjs) · [Deep resolver](../capabilities/models/deep-resolver.mjs) · [Per-member deep state](../bot/src/runtime/deep-track-state.mjs) · [Read-only engine helper](../bot/src/runtime/deep-engine-runner.mjs)
+### How progress and research return to main chat
 
----
+`room_state_summary` assembles members, workspaces, goals, live sessions, objections and delivery revisions from records. Research can examine originals in a real workspace or use a read-only session. Conclusions return to main chat so that the researcher and owner do not make conflicting commitments.
 
 ## 4. Independent Fast Read, Multi-Target Routing & Peer Dissent
 
 ### 4.1 Deterministic code first, model judgment only when it can change a decision
 
 1. **Code handles deterministic bookkeeping**: Routine commands, heartbeats, unchanged states, and automatic retries update activity timestamps and counters directly without invoking Fast Read or an observer model. Explicit stops reach affected executors first; direct `@`-mentions and explicit replies route straight to the addressed member. [Code-first task observer](../bot/src/runtime/task-observer.mjs) · [Execution receipts](../capabilities/platform/execution-receipts.mjs)
-2. **Multi-target routing replaces binary `quiet / main`**: Fast Read asks **“Which decision could change if this member thought once more?”** and emits a list of destinations and actions (an empty list means listen quietly):
+2. **Multi-target routing**: Fast Read asks **“Which decision could change if this member thought once more?”** and emits a list of destinations and actions (an empty list means listen quietly):
    - `record`: deterministic fact or progress update (skips model wakeup when ownership is unambiguous);
    - `wake`: start or resume the responsible core or work conversation;
    - `hint`: inject new source text or evidence into work already in progress without disrupting it;
@@ -111,7 +105,8 @@ Creative discussion, routine monitoring, and active engineering can coexist in t
 
 ### 4.2 Catching proposals that look sound but deserve scrutiny
 
-- Lead-first waiting is gone, along with old prompt rules telling Bots to stay silent whenever someone else already owns the task. Specialists register explicit watches (`register_watch`) describing what change they are waiting for and what question they will evaluate when it arrives.
+
+- Members read independently. A new piece of decisive evidence can warrant intervention even when another member owns the work.
 - Even when Summon presents a coherent plan, any specialist can think independently, post concerns and alternatives directly to the room, and bind an objection (`object_decision`) to the live goal without the proposer's approval.
 - Discussions stop naturally: agreements, known progress, and repeated logs never trigger all-member review loops. Without new evidence, conversations wait for the next real artifact, scheduled check, or user input. [Fast-read routing](../bot/src/runtime/fast-read.mjs) · [Multi-target decisions](../bot/src/runtime/fast-read-decision.mjs) · [Delivery guards](../capabilities/platform/delivery-guards.mjs)
 
@@ -136,19 +131,11 @@ Fast Read cannot block a single main-conversation turn from proposing an idea an
 - **In-band revision sync**: The platform tracks each session's last delivered `goal_revision` and room `stop_epoch`. When redirecting via `send_input` or resuming a native session, the runtime explicitly delivers requirement deltas, original user references, active constraints, and revoked choices. Explicit stops interrupt promptly and report real engine state. [Input delta sync](../capabilities/platform/execution-input.mjs) · [Resumed engine launch](../capabilities/services/exec-launch.mjs)
 - **Delivery separated from user adoption**: Step completion, delivered artifact versions, and explicit user adoption are tracked separately, and `TaskObserver` can no longer unilaterally close a user goal. Rejecting a delivered version attaches the user's feedback and rejection reason to that version and reopens affected choices so future runs recall what failed and why. [Task updates & reopening](../capabilities/platform/task-update.mjs) · [Delivery results](../capabilities/platform/cognition-results.mjs) · [Work case archive](../capabilities/platform/cognition-work-cases.mjs)
 
----
+## 6. Preserving evidence in long conversations
 
-## 6. Runtime Reliability & Memory Foundation
+Context windows are finite. Assembly needs to keep current instructions, corrections, stops and pending actions together with their receipts. A tool result on its own may lose the revision of the brief it answered. Oversized material needs a readable path to the full source.
 
-The SuperBot architecture rests on concrete runtime reliability mechanisms built to eliminate “apparent amnesia” and silent state loss:
-
-- **Wire-accurate estimation & action-preserving context pruning**: Token estimation follows actual provider request structure, and context trimming preserves the current user request, latest corrections/stops, unfinished operations, and complete recent assistant tool-call/result groups as atomic units (saving minimal continuation state when even the latest group overflows, never looping blindly on blank context). [Estimation & projection](../bot/src/context/projection.mjs) · [Action-preserving room history](../bot/src/context/transcript-pruning.mjs#L218)
-- **Read-time image facts vs live reload status**: Separately records what version was read at the time versus whether the file can be reloaded now—so overwritten, oversized, or removed files never masquerade as past read failures. [Read-time image facts](../bot/src/agent/model-images.mjs)
-- **Periodic reflection checkpoints & duplicate send/launch guards**: Consecutive main-turn `exec` calls, multi-step `pi` turns, and same-version repeat `read` calls replace hard cutoffs with blunt reflection checkpoints (allowing continuation when the AI judges it necessary); `read` cache keys include `lines` and only reuse cached output when both stored and live versions are trustworthy and settled; message deduplication uses exact text + target debouncing (fuzzy similarity suppression removed) and cancel transactions commit synchronously so stale receipts cannot resurrect stopped tasks. [Tool invocation & checkpoints](../bot/src/agent/tool-invocation.mjs) · [Synchronous cancel transaction](../capabilities/platform/tool-execution.mjs) · [Startup recovery](../capabilities/platform/platform-startup.mjs)
-- **Zero language dependence & lossless original-intent preservation**: All natural-language wordlists, regexes, and length thresholds for routing, gating, nudges, or urgency are removed; origin resolution relies purely on structured identity, references, and reply links. User messages, decisions, objections, and engine/tool outputs are never silently truncated—oversized payloads spill losslessly to `capabilities/tool-spills/` with exact paths, char counts, and line counts. [Origin resolution](../capabilities/platform/cognition-origin.mjs)
-- **Full local history access & end-to-end reasoning audit**: Local AI history scanning removes bounded 2M+6M head/tail slicing and keyword sampling, exposing complete session files and bidirectional user/assistant turns, while `usage.sqlite` audits `requested_effort`, `policy_effort`, `sent_effort`, `reasoning_status`, `turn_kind`, and `prune_stage` on every call. [Local history scanner](../capabilities/platform/local-history-scanner.mjs) · [Turn extraction](../capabilities/platform/history-turns.mjs#L33) · [Usage & effort audit](../bot/src/agent/usage.mjs)
-
----
+An image reviewed yesterday may have been replaced today. Tracking the version seen and its current availability helps explain a past decision without treating old observations as fresh evidence. Model accounting likewise distinguishes requested reasoning effort from provider receipts.
 
 ## Further Reading
 

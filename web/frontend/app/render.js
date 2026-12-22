@@ -7,7 +7,9 @@ import { $, esc, formatTime, icon } from './dom.js';
 import { nameOf } from './identity.js';
 import { formatMemoryScope, renderReference } from './message-parts.js';
 import { selectRoom } from './navigation.js';
-import { disposeAllCanvasesExcept, isRoomCanvasActive } from './room-canvas/sandbox-host.js';
+import {
+  disposeAllCanvasesExcept, isRoomChatVisible, syncAutoCollapseLeftSidebar,
+} from './room-canvas/sandbox-host.js';
 import { schedulePersistClientSession } from './session.js';
 import {
   DRAFT_ROOM_ID, botById, executionPath, isArchivedRoom, labels, refKey, roomById, sameRef,
@@ -43,6 +45,7 @@ export function render() {
   const main = $('#main-content');
   if (ui.view === 'overview') {
     disposeAllCanvasesExcept(null);
+    syncAutoCollapseLeftSidebar(false);
     const key = 'overview:canvas';
     if (main.dataset.viewKey !== key || !main.querySelector('[data-cv-host]')) {
       $('.messages', main)?._summonChatScroll?.stop();
@@ -58,6 +61,7 @@ export function render() {
   }
   if (ui.view === 'usage') {
     disposeAllCanvasesExcept(null);
+    syncAutoCollapseLeftSidebar(false);
     const key = 'usage:';
     const html = globalThis.SummonUsage.render({ esc, icon });
     if (main.dataset.viewKey !== key || main._usageSig !== html) {
@@ -75,7 +79,7 @@ export function render() {
     return;
   }
   mountOrPatchChat(main, activeChatKey);
-  if (!isRoomCanvasActive(ui.roomId)) markCurrentRoomRead();
+  if (isRoomChatVisible(ui.roomId)) markCurrentRoomRead();
   syncBotActivityDock();
   refreshOpenSettingsBody();
   syncDocumentTitle();

@@ -27,6 +27,19 @@ export function scriptModel(run, { bot, purpose, request }) {
   }
   if (purpose !== 'reflection') return;
   const input = facts(request.messages).findLast(m => m.type === 'reflection_input');
+  run.note('reflection.candidate', {
+    kind: input?.kind, problem: input?.problem_id, mode: input?.mode,
+    correction: input?.structural_facts?.explicit_correction, version: input?.evidence_version,
+    sourceKinds: input?.trigger_evidence?.map(item => item?.kind || item?.source_kind),
+  });
+  // Enabling the scripted engine during setup also updates the global account subscription.
+  if (input?.kind === 'cognitive_tension') {
+    requireThat(input.problem_id && input.trigger_evidence?.length &&
+      input.trigger_evidence.every(item => item.kind === 'external_event' && item.id?.startsWith('sub:')) &&
+      !input.existing_claims?.some(c => c.subject === subject),
+      'behavior', 'A global subscription must use external evidence and exclude private trip claims');
+    return sent({ conclusion: '订阅变化不产生新任务', worth_notifying: false, chosen_actions: [{ kind: 'silent' }] });
+  }
   if (input?.kind === 'open_question' && input.decision_to_change === ungrounded) {
     requireThat(input.structural_facts?.explicit_correction === false && input.evidence_version === 1,
       'behavior', 'An ungrounded question must not inherit the explicit correction signal');
@@ -51,8 +64,10 @@ export async function execute(run, { expect, finalizeIdleRoom, scanAttention, re
   const overview = () => api.get('/cognition/overview?room=' + room);
   const ideas = async () => (await api.get('/field/overview?room=' + room + '&include_closed=1')).ideas;
   const setMode = (enabled, shadow) => api.request('/proactive-settings', 'PATCH',
-    { implicit_proactive_enabled: enabled, l4_shadow_enabled: shadow, discovery_enabled: false });
-  const count = () => run.trace.filter(e => e.stage === 'model.request' && e.purpose === 'reflection').length;
+    { implicit_proactive_enabled: enabled, l4_shadow_enabled: shadow, discovery_enabled: false,
+      max_concurrent_autonomous: 6 });
+  const count = () => run.trace.filter(e => e.stage === 'reflection.candidate' && e.kind === 'open_question').length;
+  const subscriptions = () => run.trace.filter(e => e.stage === 'reflection.candidate' && e.kind === 'cognitive_tension');
   await setMode(false, true);
   await pauseChatBots();
   await api.post('/rooms/' + rooms.other.id + '/messages', { text: 'UNRELATED-513', clientId: 'unrelated' });
@@ -73,12 +88,12 @@ export async function execute(run, { expect, finalizeIdleRoom, scanAttention, re
     .claims.some(c => c.id === pref.id));
   const disabled = await scanAttention(60000);
   expect('Disabled implicit assistance consumes no reflection call',
-    disabled.skipped === 'implicit_proactive_disabled' && disabled.dispatched === 0 && count() === 0);
+    disabled.skipped === 'implicit_proactive_disabled' && disabled.dispatched === 0 && count() === 0 && !subscriptions().length);
   await setMode(true, true);
   const screened = await scanAttention(60000);
   const shadow = await overview();
   expect('Only the two corrected questions receive shadow proposals, once per evidence version',
-    screened.shadow && screened.screened === 3 && screened.dispatched === 3 &&
+    screened.shadow && screened.screened === 3 + subscriptions().length && screened.dispatched === screened.screened &&
     count() === 3 && shadow.decisions.some(d => d.shadow && d.question_id === ordinary.id && d.chosen_option === 'silent') &&
     active.every(q => shadow.decisions.some(d => d.shadow && d.question_id === q.id &&
       d.evidence_version === q.evidence_version && d.chosen_option === 'propose_idea')));
@@ -88,7 +103,7 @@ export async function execute(run, { expect, finalizeIdleRoom, scanAttention, re
   await restart();
   await scanAttention(3600000);
   expect('Unchanged evidence stays quiet across a restart and a later scan', count() === 3 &&
-    (await overview()).decisions.filter(d => d.shadow).length === 3);
+    (await overview()).decisions.filter(d => d.shadow && d.question_id).length === 3);
   await setMode(true, false);
   await scanAttention(60000);
   const evaluated = await overview();
@@ -98,6 +113,24 @@ export async function execute(run, { expect, finalizeIdleRoom, scanAttention, re
     evaluated.decisions.some(d => !d.shadow && d.question_id === ordinary.id && d.chosen_option === 'silent') &&
     active.every(q => formal.some(d => d.question_id === q.id)) &&
     formal.length === 2 && proposals.length === 2 && new Set(proposals.map(i => i.decision_id)).size === 2);
+  await checkFeedback({ api, room, overview, proposals, pref, expect });
+  const quiet = await scanAttention(3600000);
+  expect('No self-trigger from the previous reflection', quiet.dispatched === 0 && count() === 6);
+  await usage(run);
+  const all = run.usage.filter(r => ['reflection', 'reflection_shadow'].includes(r.purpose));
+  const ledger = all.filter(r => r.roomId === room);
+  expect('Subscription checks are separately accounted for and never assigned to the trip',
+    all.length === count() + subscriptions().length &&
+    all.filter(r => !r.roomId).length === subscriptions().length &&
+    all.every(r => r.status === 'succeeded' && r.botId === 'platform-reflection' &&
+      r.connectionId === run.globalBindings.reflection) && new Set(all.map(r => r.runId)).size === all.length);
+  expect('Each shadow and formal reflection remains attributable in the usage ledger across a restart',
+    !run.usageWriteFailures && ledger.length === count() &&
+    ledger.filter(r => r.purpose === 'reflection_shadow').length === 3,
+    { requests: count(), recorded: ledger.length, write_failures: run.usageWriteFailures });
+}
+
+async function checkFeedback({ api, room, overview, proposals, pref, expect }) {
   const act = (idea, action) => api.post('/field/ideas/' + idea.id + '/action', { action, dispatch: false });
   const first = proposals[0], second = proposals[1];
   const decision = (snapshot, idea) => snapshot.decisions.find(d => d.id === idea.decision_id);
@@ -142,15 +175,4 @@ export async function execute(run, { expect, finalizeIdleRoom, scanAttention, re
   const hits = decision(final, first).outcomes.filter(o => o.verdict === 'hit' && o.aspect === 'topic');
   expect('Replaying an adoption cannot double-count it or overwrite the other prediction',
     repeated.already_adopted && hits.length === 1 && decision(final, second).outcomes.length === 1);
-  const quiet = await scanAttention(3600000);
-  expect('No self-trigger from the previous reflection', quiet.dispatched === 0 && count() === 6);
-  await usage(run);
-  const ledger = run.usage.filter(r => ['reflection', 'reflection_shadow'].includes(r.purpose));
-  expect('Each shadow and formal reflection remains attributable in the usage ledger across a restart',
-    !run.usageWriteFailures && ledger.length === count() &&
-    ledger.filter(r => r.purpose === 'reflection_shadow').length === 3 &&
-    ledger.every(r => r.status === 'succeeded' && r.botId === 'platform-reflection' &&
-      r.roomId === room && r.connectionId === run.globalBindings.reflection) &&
-    new Set(ledger.map(r => r.runId)).size === count(),
-    { requests: count(), recorded: ledger.length, write_failures: run.usageWriteFailures });
 }

@@ -1,0 +1,43 @@
+English | [简体中文](DESIGN_DECISIONS.zh-CN.md)
+
+# Why Summon Bot works this way
+
+Suppose you ask a room to “Turn the battle report into a web page.” Halfway through the job you add, “Split it by season and send the first one as soon as it’s ready.” Then you ask, “How far along is the build?”
+
+The first message starts work, the second changes delivery requirements and the third asks for status. Routing all three to a busy worker leaves you waiting. Starting a fresh session each time makes you responsible for explaining earlier decisions. Several changes to Summon follow from this tension.
+
+## Who owns the result and who can work in parallel?
+
+**Give staffing to the Summon already discussing the brief.** A separate EggBot originally created roles and staffed rooms. That required a handoff just after the user had explained the goal. Summon can now use the discussion to choose a specialist while `team_management` handles directory lookup, invitations and configuration in parallel. The user explains the brief to one owner.
+
+**Give peers independent judgment.** Central coordination has a risk. If the lead misunderstands “by season,” every worker could follow the same mistaken interpretation. Relevant specialists read independently, consult originals and raise objections. This means several members may see one event. The platform consolidates routine receipts, and members consider their responsibilities and work in progress before intervening. [Roles and objections](SUPERBOT.md)
+
+## Why let chat move on while keeping related work together?
+
+Changing the subject is cheaper than restarting a project. A progress question needs task state. Changing export rules requires knowing what has been edited and why. Main chat handles communication and dispatch while a work session retains engineering context. Independent jobs can run concurrently. Closely related changes usually stay with the same worker.
+
+Continuity also means obsolete instructions can be in flight. `goal_revision` identifies a changed goal, and `stop_epoch` invalidates queued work from before a stop. A status question leaves the goal intact. When new instructions invalidate the old direction, the owner must deal with work already underway as well as the plan in chat. [How a message becomes work](ARCHITECTURE.md)
+
+## Why use models for meaning and code for facts?
+
+“That's enough” could accept a sample or ask someone to stop. A word list cannot establish which decision the user was responding to. A model interprets the message in context. Code checks the actor, goal, stage, revision and any revocation. The boundary remains clear even when the same confirmation card is open on two devices.
+
+The same division applies to tools. Repeated reads can indicate a loop or a careful comparison of sources. Repetition prompts the model to reconsider its approach. The platform enforces explicit authorization, privacy, resource limits and stop controls. [Development principles](DEVELOPMENT.md)
+
+## How can a later job remember more and still correct earlier judgments?
+
+Carrying every discussion into the next turn crowds out evidence. A summary alone can carry a misunderstanding all the way to delivery. The user profile and recent room summary help resume work. Project rules, experience and room documents have indexes and paths to originals. Reading a source again costs a step but gives the worker a way to challenge the summary.
+
+Scope matters too. A project that exports by season tells us little about how the user wants unrelated reports. Specialists can reuse techniques while paths, exceptions and project rules remain in their own rooms. [Context, workspaces and records](ARCHITECTURE.md)
+
+## Why separate investigation, action and interruption?
+
+A model announcement may justify checking account access. Spending quota to rerun a report depends on the user's mandate. Interrupting the user depends on whether the result changes a decision now. Separate judgments let Summon investigate, wait for conditions, finish delegated work and combine useful updates. The cost is keeping evidence, authorization and result revisions for each step. [Attention and initiative](PROACTIVE_ASSISTANCE.md)
+
+Two interface choices follow. Acceleration affects cost, so the system offers advice while preserving the user's speed choice. A room can leave the active list automatically, but work awaiting a response needs to stay visible. [Speed and quota](INFERENCE_SPEED.md) · [Room lifecycle](ATTENTION_SURFACE.md)
+
+## Why add a canvas to chat?
+
+A timeline records who changed the brief and when. Comparing a dozen outputs side by side needs a stable surface. The canvas retains comparisons, annotations and selections. Chat retains discussion and assignments. After selecting an image the user can edit the request before confirming, avoiding an accidental round of revisions. [Canvases and review](ROOM_CANVAS.md)
+
+[Home](../README.md) · [Architecture and code](ARCHITECTURE.md) · [Production cases](REAL_WORLD_CASES.md)

@@ -1,107 +1,55 @@
 English | [简体中文](ROOM_CANVAS.zh-CN.md)
 
-# Summon Bot room canvas and message layout design
+# Room canvases for collaborative review
 
-**Implementation plan approved on 2026-12-22.** Reuse room workspaces, file APIs and message delivery. The design requires no additional SQLite tables, contract or projection layers, HTTP API routes, Bot tools or event buses.
+By the tenth image in a twelve-image review, it is hard to remember which version of the third one you picked. A canvas keeps candidates, ordering and annotations in one place. Chat retains the brief, discussion and decisions. The page can serve another batch while saved choices stay in the room workspace.
 
-## 1. Goals and views
+## Open a canvas from chat
 
-Long analyses need more room than a chat bubble provides. Some tasks also benefit from a dedicated interface, such as a one-line request form, a side-by-side review, a dashboard or a specialist tool. Users must retain access to the composer, chat, stop controls and pending decisions even if the canvas fails. Switching views must preserve tasks, memory, workspaces and files.
+In a regular collaboration room, ask a Bot to “Make a side-by-side review page for these images, keep my shortlist and ask before assigning revisions.” A Bot can also suggest a panel for repeated filtering, comparisons or parameter tuning and ask before building it. On Web and desktop, open the canvas from the room header, choose a page or make it the default on this device. The host keeps a route back to chat even if the page fails to load.
 
-Rooms have two views.
+## Why chat stays beside the canvas
 
-- **Chat** opens by default. It keeps the [pending decisions](../web/frontend/app/execution-prompts.js), [progress and stop controls](../web/frontend/app/work-band.js) and [room details](../web/frontend/app/room-details.js).
-- **Canvas** becomes available in the header when the room workspace contains canvas files. A menu selects among multiple canvases. A built-in workbench template provides a starting point. In collaboration rooms, a Bot may suggest a custom panel alongside its answer when interaction would help with media review, asset selection, prototyping, dashboards or parameter tuning. It should wait for consent or a direct request before building the panel.
+Reviewers often need the original brief alongside the work. The split layout places the canvas on the left and chat on the right. Widen the chat pane to read a long comment or collapse it to inspect the full image. The client owns the conversation so a replacement page can reuse messages, replies and pending actions.
 
-Web, Tauri and Lite use sandboxed single-file HTML. The mobile phase calls for six native block types. The built-in Summon hub stays in chat. Archiving a room unloads the canvas and leaves its chat history available for reading.
+On narrower windows, opening chat automatically collapses the room list. Opening room details temporarily hides chat. When chat is collapsed, the buttons at the bottom right show unread or pending items and let you reopen chat or edit the page. The client remembers the [collapsed state](../web/frontend/app/room-canvas/split-pane.js) separately for each node and room.
 
-## 2. Reading messages
+## Why pages and data live separately
 
-- Keep ordinary replies and acknowledgments in bubbles. A Bot can request a wide, borderless layout with `presentation: "article"` in `send`. Markdown headings and tables can also select this layout. Use structure and explicit fields to choose the layout, independent of language or message length. Give paragraphs breathing room, limit bold emphasis and place quoted text above the body.
-- A correction identifies the earlier message by ID or `#seq` in `supersedes`. Its optional `correction_note` summarizes the change. Show a notice and a link to the new message above the original. Keep the original readable without replacing text based on offsets or reading time.
-- The [Bot writing instructions](../bot/src/agent/system-prompt.mjs) call for leading with the outcome and its impact, comparing options in tables and labeling estimates, measurements and targets. Keep decision evidence and limitations in `text`. Put logs, commands and implementation details in collapsible `details`.
-
-## 3. Storage
-
-Each room owns [a default workspace](../capabilities/platform/project-workspaces.mjs#L7) named `ws-room-<roomId>`, exposed as `$SUMMON_ROOM_WORKSPACE`. Keep canvas files there, outside user repositories in `attached_workspaces`.
-
-```text
-$SUMMON_ROOM_WORKSPACE/canvas/
-  index.html     Desktop canvas. Additional pages use <name>.html.
-  mobile.json    Optional native mobile layout.
-  data/          Persistent annotations, parameters and other canvas data.
-  .history/      Snapshots taken before overwrite, e.g. index.20261222-1540.html.
-```
-
-Use the [authenticated file routes](../capabilities/gateway/file-routes.mjs#L48-L78) across local, Tauri, Lite and Relay nodes. Directory listing uses `GET /api/workspaces/:id?directory=...`, reads use `GET /api/workspaces/:id/file?path=...` and writes use `POST /api/files`. Keep the existing path and plaintext secret checks. Summon, Codex, AGY and pi can use `read`, `save_file` or regular file editing.
-
-Store the preferred home view per node and room in local storage on desktop and in UserDefaults or DataStore on mobile. Open an available canvas directly when the user selects it as home. Leave `room_presentation` unchanged. The mobile phase also removes the dependency between `isCompanion` and task visibility in [ChatView.swift](../ios/Summon/Views/ChatView.swift#L93-L94) and [ChatScreen.kt](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt).
-
-## 4. Desktop host and SDK
-
-Produce a self-contained HTML file. A Bot can write a simple page directly. Engines can bundle React, Canvas, WebGL or Spine with esbuild or vite-plugin-singlefile. Load large images, videos, atlases and data files on demand.
-
-The host fetches `canvas/index.html` through the authenticated workspace API, injects the SDK and loads the result into an iframe with `sandbox="allow-scripts"` and `referrerpolicy="no-referrer"`. Web uses `srcdoc`. Lite loads a bootstrap frame. The frame must have no same-origin privileges or direct access to the parent DOM, cookies, gateway token or Tauri IPC. The content security policy is
-
-```text
-default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; media-src blob:; font-src data: blob:; connect-src 'none'; form-action 'none'
-```
-
-Hide the mounted frame with `display: none` when switching to chat in the same room to preserve WebGL, media and zoom state. Dispose of it on a room or node change, crash or explicit reload.
-
-The frozen `window.SummonCanvas` object communicates over a dedicated `MessageChannel` scoped to the mounted room.
-
-| Method | Behavior |
+| Location in the default room workspace | Purpose |
 | --- | --- |
-| `getRoomState()` | Read the current room, members, tasks, work state, pending prompts, recent messages, files, workspaces and theme. |
-| `listFiles(ws, dir?)`, `readFile(ws, path)` | List or read room and attached workspace files. The host can also read room attachments. Transfer bytes as an ArrayBuffer and expose a Blob for object URLs so the frame needs no credentials. |
-| `readData(name)`, `writeData(name, json)` | Access only approved filenames in `canvas/data/`. Use the existing file API and secret checks. The frame cannot overwrite HTML or attached workspaces through this interface. |
-| `sendToBot({ text, targetBot?, quiet? })` | Ask the host to confirm a directed request through `POST /api/rooms/:id/messages`. Default to the task owner or room lead. Keep approvals and stop controls in the host. |
-| `onRoomChange(listener)` | Subscribe to room changes from the existing event stream and theme updates. Check for updated canvas files and offer a refresh when needed. |
+| `canvas/index.html` and `canvas/<name>.html` | Each page is self-contained HTML. Inline scripts and styles and load assets on demand so individual pages can be regenerated. |
+| `canvas/data/` | Store annotations, parameters and choices independently. Pages share the directory, so choose filenames by purpose. |
+| `canvas/.history/` | The platform file interface archives pages on overwrite. Engines writing directly to disk must preserve the previous page themselves. |
 
-## 5. Host controls and recovery
+Keeping review tools in the room workspace keeps them out of attached source trees. Annotations retain their own versions when HTML is restored. Each client stores its own home-page preference.
 
-[Chat](../web/frontend/app/chat.js) mounts the header, pending decisions, progress controls and composer independently. Only the central message area switches views.
+## How a page talks to the host
 
-**Edit page** temporarily repurposes the composer. The user can exit this mode. Send the page path and selection context to the room lead with `directed: true`, `quiet: true` and `mentions: [summonBotId]`. The lead can edit simple pages directly and delegate heavier work.
+The host loads a restricted iframe and injects `window.SummonCanvas`. Scripts can run under a content security policy that restricts external requests. Use the following interfaces for room data without embedding credentials or constructing API URLs.
 
-The optional `directed` and `quiet` fields apply to both `send` and the room messages API. For directed messages with mentions, [room wakeups](../capabilities/platform/wakeup-rules.mjs) reach only the mentioned Bots, including in rooms with all-message subscriptions. Collapse quiet operations into a compact record. [Duplicate reply handling](../capabilities/platform/tool-messages.mjs) exempts messages carrying presentation, correction or directed delivery instructions.
+| Interface | Behavior |
+| --- | --- |
+| `getRoomState()` | Read a room snapshot. Retrieve file contents on demand. |
+| `listFiles(ws, dir, opts)` | Browse an allowed workspace. Use `room` for the default workspace and a cursor or `{ all: true }` for pagination. |
+| `readFile(ws, path)` | Return bytes, a Blob and metadata. Also accepts a room file or attachment target object. |
+| `readData(name)` | Read a data file, parse JSON automatically and return `null` for a missing file. |
+| `writeData(name, data, opts)` | Write a single data file using the last read revision or an explicit `revision`. Reread and merge on conflict. |
+| `sendToBot({ text, targetBot })` | Request a send from a user click. The host displays confirmation. |
+| `onRoomChange(listener)` | Listen for room events and return an unsubscribe function. |
 
-1. On a failed or empty load, an eight-second ready timeout or an uncaught error, dispose of the iframe and channel. Return to chat and offer retry, rollback and editing controls. Leave running tasks alone.
-2. Write a local mounting marker before loading. Change it to `ready` on handshake and clear it on normal departure. If the next visit finds an unfinished mount, open chat. Keep an open-in-chat action in the room menu.
-3. Before replacing the HTML, archive it under `canvas/.history/`. Rollback restores the latest snapshot and reloads the page without modifying user data.
+For example, save the selection when a user checks an image. Reading first lets the host include the known file revision.
 
-## 6. Planned mobile layout
-
-After desktop sign-off, SwiftUI and Compose will read `canvas/mobile.json` through the workspace file API. Support one level of `tabs` and six native blocks. Mobile clients will neither execute desktop HTML nor interpret custom scripts.
-
-```json
-{
-  "title": "Reward dialog review",
-  "blocks": [
-    { "type": "markdown", "title": "Decision", "text": "Change the sample text only. Keep the reward rules." },
-    { "type": "compare", "left": { "ws": "room", "path": "artifacts/v3.png", "label": "Original V3" },
-                         "right": { "ws": "room", "path": "artifacts/v5.png", "label": "Preview V5" } },
-    { "type": "annotations", "data": "annotations.json" },
-    { "type": "actions", "items": [{ "label": "Revise", "prompt": "Revise using canvas/data/annotations.json.", "targetBot": "auto" }] }
-  ]
+```js
+async function selectImage(imageId) {
+  const api = window.SummonCanvas
+  const review = await api.readData('review.json') ?? {}
+  return api.writeData('review.json', { ...review, [imageId]: true })
 }
 ```
 
-| Block | Native behavior |
-| --- | --- |
-| `markdown` | Render headings, text, lists and links from inline text or a workspace Markdown file. |
-| `table` | Show structured comparisons with horizontal scrolling or cards on narrow screens. |
-| `media` | Preview images, galleries and attachments by workspace path or room file ID. |
-| `compare` | Slide or toggle between two versions. |
-| `annotations` | Read and append notes in a JSON data file using the file API. |
-| `actions` | Send directed requests from labeled buttons with optional text input, or invoke existing stop and decision controls. |
+## Why sending needs confirmation
 
-Skip unsupported blocks or return to chat if the layout is missing or invalid. Preserve files, pending decisions and task progress.
+A shortlist expresses a preference. Assigning revisions can incur costs or overwrite a deliverable. The active canvas requests a send to a member of the room. Automatic targeting first considers the owner of a single active or waiting task, then the canvas lead. The host lets the user confirm, edit in the composer or cancel. If no owner is available, mention a member in chat.
 
-## 7. Delivery plan
-
-Follow the [development conventions](../AGENTS.en.md).
-
-1. **Backend and desktop.** Update [send fields](../capabilities/platform/contract-rooms.mjs), [message projection](../capabilities/chatroom/message-data.mjs), [writing](../capabilities/chatroom/message-send.mjs) and delivery. Implement article layout and correction links in [messages](../web/frontend/app/messages.js), design mode in the [composer](../web/frontend/app/composer.js) and register [frontend assets](../web/backend/frontend-assets.mjs). Ship the [host](../web/frontend/app/room-canvas/sandbox-host.js), [catalog](../web/frontend/app/room-canvas/catalog.js), [shared state](../web/frontend/app/room-canvas/canvas-state.js), [file access](../web/frontend/app/room-canvas/canvas-files.js), [frame lifecycle](../web/frontend/app/room-canvas/canvas-mount.js), [RPC handlers](../web/frontend/app/room-canvas/canvas-rpc.js), [SDK](../web/frontend/app/room-canvas/sdk.js), [workbench template](../web/frontend/app/room-canvas/workbench-template.js) and styles. Use the desktop development flow to check reading, panel generation, saved annotations, directed revisions, retained view state, remote images and failure recovery in a real room.
-2. **Native mobile.** After desktop sign-off, synchronize article layout and corrections in [ChatMessageContent.swift](../ios/Summon/Views/ChatMessageContent.swift) and [ChatMessage.kt](../android/app/src/main/java/org/lin0/relay/ChatMessage.kt), update task visibility and implement the six blocks. Increment the version and release through GitHub Actions.
+[Discovery and recovery](../web/frontend/app/room-canvas/catalog.js) · [Sandbox](../web/frontend/app/room-canvas/canvas-mount.js) · [SDK](../web/frontend/app/room-canvas/sdk.js) · [Data and targeting](../web/frontend/app/room-canvas/canvas-rpc.js) · [Host actions](../web/frontend/app/room-canvas/sandbox-host.js)

@@ -4,7 +4,7 @@
 
 On a Windows host, the installed Tauri desktop client runs `%LOCALAPPDATA%/Summon Bot/summon-runtime` with business data in the default user data folder (overridable via `SUMMON_DATA_ROOT` in `.env` or environment), serving loopback `http://127.0.0.1:8787` for the desktop client. The Relay Hub URL for remote pairing is configured via `SUMMON_HUB_URL` or entered directly in the client sign-in screen.
 
-> **Data directory & Relay Hub config**: Fresh installs of the Tauri desktop package from GitHub Releases work out of the box using `%APPDATA%\Relay\data` on Windows and `~/Library/Application Support/Relay/data` on macOS. Set `SUMMON_DATA_ROOT` / `SUMMON_HUB_URL` (see [`.env.example`](../.env.example)) when using a custom data root or default Relay Hub. [Data root resolution](../scripts/installation/desktop.mjs#L54-L60) · [Default Hub URL](../web/backend/relay-connector.mjs#L11)
+> **Data directory & Relay Hub config**: Fresh installs of the Tauri desktop package from GitHub Releases work out of the box using `%APPDATA%\Relay\data` on Windows and `~/Library/Application Support/Relay/data` on macOS. Set `SUMMON_DATA_ROOT` / `SUMMON_HUB_URL` (see [`.env.example`](../.env.example)) when using a custom data root or default Relay Hub. [Data root resolution](../scripts/installation/desktop.mjs) · [Default Hub URL](../web/backend/relay-connector.mjs)
 
 ## 1. Start, Stop, Status & Logs
 
@@ -45,4 +45,4 @@ Windows release builds must use a Node 24 LTS build that fixes the libuv Windows
 - **Shared records.** `capabilities/chatroom/state.sqlite` holds rooms, members, messages, attachment references, execution sessions and platform objects. Original uploads and their metadata live under `capabilities/chatroom/attachments/<id>/`.
 - **Per-Bot runtime DB**: `bots/<bot-id>/.local/state.sqlite` stores each Bot's inbox, internal conversations, call receipts, and processing cursors.
 - **Token ledger.** `usage.sqlite` records model requests made by Summon and the token counts reported by the provider, grouped by purpose.
-- **Chat history cleanup is unavailable in this version.** `summon:history` fails at startup because the drain module does not export `observeStoppedNativeWriters`. Its database lookup also omits the Bot's `.local` directory. The command cannot complete a history reset.
+- **Reset risk.** Avoid `summon:history` on live data. The [cleanup script](../scripts/maintenance/history.mjs) imports `observeStoppedNativeWriters`, absent from the [drain module](../scripts/installation/drain.mjs), and looks for Bot databases one level above their actual `.local` directory.

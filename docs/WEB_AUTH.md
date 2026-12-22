@@ -2,7 +2,7 @@
 
 # Web & App Access Authentication
 
-`web/backend/auth.mjs` authenticates the host's business APIs, SSE streams, attachment downloads and static assets, including on localhost. Before instance-session authentication, the Web server handles origin-checked local release feeds (`/api/releases`), instance probes (`/auth/instance`), keyed inbound webhooks (`/api/webhooks/*/ingest`, `/h/*`), and published game bundle files with their own scoped tickets. [Host routing](../web/backend/server.mjs#L96-L120)
+`web/backend/auth.mjs` authenticates the host's business APIs, SSE streams, attachment downloads and static assets, including on localhost. Before instance-session authentication, the Web server handles origin-checked local release feeds (`/api/releases`), instance probes (`/auth/instance`), keyed inbound webhooks (`/api/webhooks/*/ingest`, `/h/*`), and published game bundle files with their own scoped tickets. [Host routing](../web/backend/server.mjs)
 
 ## 1. Access Token (`web.accessToken`)
 

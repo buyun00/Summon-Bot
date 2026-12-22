@@ -218,6 +218,7 @@ contract('bot-aux-split', 'bot/src/runtime/fast-read.mjs', 'bot/src/runtime/room
 contract('bot-provider', 'bot/src/agent/provider.mjs');
 contract('native-room-transitions', iosViews + 'ChatView.swift', 'ios/Summon/Store/SummonStore.swift', androidDir + 'DetailsScreens.kt');
 contract('platform-resource-queries', 'capabilities/platform/platform.mjs', 'capabilities/platform/tasks.mjs');
+contract('web-canvas-split', 'web/frontend/app/room-canvas/sandbox-host.js', 'web/frontend/app/room-canvas/split-pane.js');
 contract('web-lite-boundaries', 'desktop-lite/frontend/build.mjs', 'web/frontend/app/markdown.js', 'web/backend/relay-connector.mjs');
 contract('bot-runtime', 'bot/src/runtime/bot.mjs');
 contract('bot-runtime-behavior', 'bot/src/runtime/bot.mjs', 'bot/src/runtime/session-input.mjs');
@@ -367,7 +368,10 @@ export function changedFiles(opt, caseTargets) {
   if (opt.files) files.push(...opt.files.split(',').map(s => s.trim()).filter(Boolean));
   return { source, files: [...new Set(files)].sort().map(path => {
     const norm = path.replaceAll('\\','/').replace(/^\.\//, '');
-    const ids = caseTargets.get(norm);
+    // The coverage catalog supplies the case-to-target mapping for every procedure.
+    const ids = norm === 'tools/replay/coverage.json'
+      ? new Set([...caseTargets.values()].flatMap(targets => [...targets]))
+      : caseTargets.get(norm);
     if (ids?.size) return { path, status: 'candidates', targets: [...ids].sort(), source: 'coverage' };
     if (/^bundled-engines\/[^/]+\/guide\.md$/.test(norm))
       return { path, status: 'candidates', targets: ['01.06'] };

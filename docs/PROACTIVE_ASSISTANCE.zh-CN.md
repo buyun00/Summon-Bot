@@ -1,14 +1,8 @@
 [English](PROACTIVE_ASSISTANCE.md) | 简体中文
 
-# Summon Bot 张力系统与主动协作改造方案
+# 张力系统与主动协作
 
-**设计基线 · 2026-12-14 · 初始源码基线 v0.8.50**
-
-> **当前状态说明**：本文档定义主动协作（L1–L5）、工作案例与认知声明、授权边界及后台注意场的长期设计规范。关于角色归属、统一核心主对话、工作对话、深聊与工作入口边界的现行实现，请以已落地的 [SuperBot 体系、内置角色与同伴协作](SUPERBOT.zh-CN.md) 与 [系统总体架构](ARCHITECTURE.zh-CN.md) 为准；将张力场延伸至主群下拉轻量任务（≤5）、热收纳与群生命周期统一管理的演进方案见 [注意力水面、过渡关注与群生命周期设计](ATTENTION_SURFACE.zh-CN.md)。2026-12-21 已完成 L4–L5 架构改造：确立“程序提供事实、能力与边界，大模型负责理解、判断与决策”的分工，落地持久 SQLite 预算与预留账本、可恢复后续动作表（`cognition-actions`）、开放选题 `discovery` 模式、启动/配置变更默认外部订阅与条件驱动唤醒、主对话常驻委托起草与 L5 受托隔离实验全闭环，以及行为事实与预测校正解耦。
-
-本文确定 Summon Bot 主动协作的产品行为、实现边界、实施顺序和验收方法。第 7 节保留最初区分基线代码与拟议改动的记录。方案本身不授予运行实验或后台执行的权限。
-
-用户只说了半句话，Summon 能找到缺的信息，知道什么时候应该去查、什么时候需要用户选择。用户没有开口时，Summon 能从过去的困难和新出现的条件中发现值得做的事，在委托范围内交付成果。没有值得处理的变化时，它可以一直安静。
+用户说“模型开放了再帮我重做评测”。发布公告值得查，账号能用才值得动手，拿到有意义的对比之后才值得打扰用户。把这三次判断合并，容易在看到公告时就花掉额度，或每次检查都让用户重新决定。
 
 **张力回答“此刻什么值得关注”。** 一个完整的决定还要回答三个问题。凭什么认为这对用户有用？谁允许做、允许做到哪一步？事后用什么判断当初的理解是否正确？
 
@@ -22,7 +16,7 @@
 | D · [调度与执行](#lifecycle) | 区分任务内召回和空闲选题。分开决定理解、执行和打扰。所有执行入口检查相同的授权、版本和预算。 | 能否拒绝过期许可、优先保障前台，并在没有待办或新证据时停止自主模型调用？ |
 | E · [交付与学习](#scenarios) | 四端按成果版本合并变化，用户正在发言时让出对话。用后续独立证据修正预测。 | 能否少打扰、少重复错误，还能在预测落空时主动降低信心？ |
 
-[六层分工](#organization) · [工作者取证](#worker) · [放行与撤回](#authority) · [计算与预算](#math) · [代码与迁移](#changes) · [17 组回放](#evaluation) · [实施次序](#rollout)
+[六层分工](#organization) · [原始依据](#worker) · [授权与撤回](#authority) · [判断与预算](#math) · [实现入口](#implementation) · [历史场景](#evaluation)
 
 <a id="policy"></a>
 
@@ -67,7 +61,7 @@
 
 ## 2. 六层职责如何落在现有运行时
 
-保留一个正式运行时。群是协作现场，任务面板承载工作承诺，主群汇总跨群成果。沿用四端的会话、交互卡和任务入口。此次不增加独立 Kanban、张力 Bot、常驻模型对话、独立后台服务或新的管理页。
+群是协作现场，任务面板记录承诺，主群汇总跨群成果。感知、反思和交付共用一个运行时，用户在原来的对话和卡片里就能查到来由、作决定或叫停工作。
 
 ```mermaid
 flowchart TD
@@ -89,9 +83,11 @@ flowchart TD
 
 普通群消息保留快读与主聊的短路径，确定的回执、停止和到期职责由平台直接处理。流程图中的分支按需选择。同一证据版本只轻判一次。反思产生的解释可以改变当前决定，但不能充当新的独立证据反复唤醒自身。
 
-### 2.1 四个新增逻辑组件
+### 2.1 证据、调度与反思为什么分开
 
-| 建议组件 | 输入与职责 | 输出与边界 |
+十个成员看到同一条公告，仍然只有一份来源。集中保存证据和调度记录，让成员可以独立解释同一事实，同时避免为同一个问题重复投入。
+
+| 组件 | 输入与职责 | 输出与边界 |
 | --- | --- | --- |
 | `CognitionStore` | 在现有存储中关联事件、判断、反证、目标、委托和工作案例。保存版本及失效关系。 | 输出可追溯的当前认识和历史切片。原始消息与文件继续由各自模块持有。 |
 | `CognitionResolver` | 接收问题、访问主体、任务范围、时间截点和上下文预算。先过滤权限，再沿目标、实体、工具、历史案例和反例查找。 | 返回必要线索、证据引用、冲突和未知。允许负责人按需回查原件。 |
@@ -107,7 +103,7 @@ flowchart TD
 | 主聊天 `conversation` | 由谁负责、怎么沟通、什么选择需要用户参与？ | 交接原话与可访问的证据。避免重复分析工作者已经查清的问题。 |
 | Pi 工作会话与外部工作引擎 | 获取一手资料，调查、设计、执行和自检，纠正上游误判。 | 贡献结果与限制，重要意图分歧由所属 Bot 在原群集中提出。保留 Pi 的嵌套调用边界。 |
 | `task_observer` 与 `room_dream` | 前者观察进展与偏差，后者整理经历、偏好和经验。 | 顺带贡献有价值的事实和未解问题，不给每条消息再增加一次模型调用。 |
-| 新用途 `reflection` | 跨经历理解、提出不同解释、找反例，判断什么可能值得做。 | 输出一次有依据的结论便结束。下次从新证据和保存状态衔接。 |
+| `reflection` | 跨经历理解、提出不同解释、找反例，判断什么可能值得做。 | 输出一次有依据的结论便结束。下次从新证据和保存状态衔接。 |
 
 **既有目标优先交给当前负责人。** 尚未定义的跨群问题先在许可范围内形成候选，再选主责。局部问题可以直接交给专业 Bot 判断。普通小任务沿用短路径。已经由深度工作会话负责调查的问题，直接把新增材料交给该会话。一个问题同时只有一个认知主责，一个交付同时只有一个交付主责，其他人按步骤贡献。
 
@@ -153,20 +149,9 @@ flowchart TD
 
 跨群检索先检查访问主体、用户、来源群和委托范围。派生记录继承来源限制，只有获准复用的结论才进入跨群上下文。引用本身不授予读权限。组装、回查、派工和发言前均按当前权限复核。主群摘要不得披露受限原文、精确行程或凭据。
 
-### 3.3 最小数据与归档时机
+### 3.3 为什么案例要在任务清理前保存
 
-沿用现有 SQLite 和 `RecordStore`。下表给出拟议的逻辑记录，按用户与可见范围分区，保留稳定标识、版本、来源引用、发生时间和获知时间。原始内容由来源模块保管。派生记录、全文索引、工作快照和反馈样本只保留获准的必要信息，写入前排除凭据和无关私密内容。撤权或删除时同步失效，索引可从仍有效的记录重建。
-
-| 记录 | 必要内容 | 写入与失效 |
-| --- | --- | --- |
-| 判断 `cognition_claims` | 主体、适用范围、命题、类型、正反证据、置信度、有效期、替代关系 | 区分明确规则、可验证事实和推断。用户更正或证据撤回时，重新计算依赖它的判断。 |
-| 案例 `work_cases` | 目标及版本、原始消息、有效要求及变更、会话、模型与强度、首轮结果、修复、产物、验证和成本 | 开工时保留当时输入。执行和终态写入事实，整理器稍后补经验。 |
-| 待查问题 `open_questions` | 会改变的决定、未解原因、相关案例、反例、已处理证据版本、重启和放弃条件 | 关联已有想法或张力。得到答案或判断无益后关闭。 |
-| 决策与预测 `decisions` | 当时允许的方案、所选方案、预期可观察结果、什么算反例、评价时点、预算与结果引用 | 先记录预期，后追加实际观察。不能事后改写预测。 |
-
-**保住案例要早于清理任务。** 首次建目标就关联原始消息。阶段结束、工作完成、失败、取消和实际移除都走同一条幂等归档路径。清理时在同一事务内保证案例骨架已保存，再移除任务。归档失败就保留可重试的记录，绝不阻断停止指令。明确删除或撤销访问时，相应材料和索引遵守原删除与权限规则。
-
-外部工作引擎在每轮结束时按 `session_id + call_id` 记录结构化回执，补齐实际报告的模型、消耗和产物。未知字段保留未知。迟到的回执可补历史，不能恢复旧任务。归档由程序同步完成，无须等待模型或事后扫描完整会话。`RoomDreamer` 只在后续有必要时提炼经验。
+只保存最后的结论，会丢掉当时有哪些材料、何时收到反例、为什么改口。案例把原始消息、阶段、交付与反馈关联起来。重看旧决定时，用当时已知的材料重建问题，把后来发生的事留作评价依据。
 
 <a id="worker"></a>
 
@@ -178,7 +163,7 @@ flowchart TD
 | 调查 | 提供会话范围内的只读查询。每次校验 `session_id`、主体、目标版本、访问范围和有效期。只返回所需片段与可追溯的原件。 | 工作者可以查缺失的原话或附件并提出反证。没有查询能力的引擎通过现有续接通道收到经平台复核的补充包。 |
 | 变更或撤回 | 先使旧版本的读取与提交许可失效，再按新范围更新材料、改道或停止。会话结束收回查询权限并释放临时副本。 | 只用仍有效的证据推进。已经读取的内容无法收回，撤权时必须同时控制在途工作。 |
 
-**外部引擎通过本机只读通道回查。** 沿用[原生搜索脚本](../capabilities/services/summon-native-search.mjs#L2)和[执行器注入地址的方式](../capabilities/services/exec-environment.mjs#L45-L48)，在现有网关内提供独立的认知查询入口。平台为获准的会话签发短期只读凭证，绑定执行主体、`session_id`、`goal_revision` 与来源范围。服务端按每次请求复核并在撤权、版本变化或会话结束时使凭证失效。当前[原生搜索令牌](../capabilities/gateway/index.mjs#L175)由网关创建，仅用于搜索，不能用来授权认知查询。无需另起服务。
+外部引擎通过[本机会话查询入口](../capabilities/services/summon-cognition-query.mjs)回查材料。这样即使交接摘要遗漏了决定性的附件，执行者仍有机会查原件并纠正判断。
 
 外部引擎不得通过共享目录、环境变量或历史会话扩大权限。为自主实验提供按范围裁剪的项目记忆和知识索引。必需附件超出单批上限时分批提供。无法读取、失效或不支持的材料逐项返回原因，禁止静默跳过后宣称已核对。缺少决定范围的资料时先调查或等待。群主写下的“一关”只是一项建议，除非能追溯到用户的有效要求。
 
@@ -247,20 +232,14 @@ flowchart TD
 
 1. **校验所有入口。** 创建任务、推进步骤、恢复、开会话、`send_input` 中的续接与改道、重试和后台派工均走同一检查。提供材料前检查读取范围，在实际提交前再次核对委托版本、目标版本、阶段、`stop_epoch` 和资源预留。停止和撤回不受执行门控阻挡。
 2. **修改立即传播。** 影响目标的改口推进 `goal_revision`，只使相关排队动作和在途写入许可失效。普通状态更新不修改目标版本。房间级停止沿用 `stop_epoch`。可以安全补充的说明通过 `steer` 传入。旧方向失效时先中断、确认停止，再按新版本决定是否重开。无法确定是否停止时禁止并发重启。
-3. **按动作分配隔离责任。** Windows 和 macOS 桌面端由平台、宿主和引擎共同落实下表的边界。逐项检查本次实验需要的权限。引擎无需独自提供完整容器。若某个步骤缺少必要约束，只保留可以安全完成的步骤，并在结果中注明缺口。
-4. **收尾时再次核对。** 只允许当前版本的结果进入交付。完成、中断、抢占或撤回时，由 `ExecRunner` 回收本次进程树、临时端口、会话凭证和预留。对关联的正式工作区按启动前已有改动核对写入范围。保留用户和并行工作的改动，有无法归因的变化就标记待查，禁止自动清理或覆盖。迟到结果只补历史，已发生的写入和费用如实记录。
 
-| 负责方 | 自主实验的最低边界 |
-| --- | --- |
-| 平台 | 只提供本次所需的只读资料与获准工具。移除正式数据写入口、部署和外发凭据。默认禁止修改原项目、外发、推送、发布与新增付费。 |
-| 宿主与工作引擎 | 将项目写入限制在 `<SUMMON_DATA_ROOT>/experiments/<id>` 及其专用临时目录。以 Codex 为例，显式选用 `workspace-write` 并核对实际可写路径。仅切换工作目录或沿用 `danger-full-access` 不满足要求。 |
-| 执行器 | 经委托和项目规则允许的编译、依赖安装与无头验证可使用受管子进程。确需本地通信时，仅允许实验范围内的临时回环端口。必要外网访问另按授权限定用途与目标。不得另起 Summon 实例、预览服务或新增交付入口。 |
+受托实验的独立工作区用来限制试错影响。普通协作继续使用已授权的真实工作区。实验中途撤回时，要同时处理在途会话和待派动作。已经发生的写入或消耗仍需记账。
 
 <a id="math"></a>
 
 ## 5. 怎样计算，何时停止
 
-以下是可解释的首版决策模型。公式用于比较候选，权重、先验、半衰期和升级阈值由回放校准。明确指令、权限、门控和承诺优先级由程序直接执行。模型描述证据与备选方案，不能自行授予权限或提高预算。
+下面的公式用来解释取舍。实际调度依据结构化状态、预算和模型判断。公式里的收益与成本是估算示例，不要求每次唤醒都生成数值。
 
 ### 5.1 先区分指令、事实与偏好
 
@@ -307,7 +286,7 @@ $$
 
 三者的决策对象不同，不能相加成一次唤醒分数。收益和成本先换到共同尺度，如等效返工时间。数据不足时保留区间，无法可靠排序就选择可逆的查证或等待。例如，未读参考时预计返工 96 分钟，读后预计 40 分钟，调查耗时 3 分钟，净收益 53 分钟。若再查只能省 1 分钟却要花 5 分钟，结束。数字仅作演算。
 
-上述原则参考[信息价值](https://inst.eecs.berkeley.edu/~cs188/textbook/vpis/vpi.html)、[计算选择](https://arxiv.org/abs/1408.2048)和[人机协作中的介入成本](https://www.microsoft.com/en-us/research/wp-content/uploads/2016/11/chi99horvitz.pdf)。具体打分方式属于本方案。
+上述原则参考[信息价值](https://inst.eecs.berkeley.edu/~cs188/textbook/vpis/vpi.html)、[计算选择](https://arxiv.org/abs/1408.2048)和[人机协作中的介入成本](https://www.microsoft.com/en-us/research/wp-content/uploads/2016/11/chi99horvitz.pdf)。
 
 ### 5.4 预算、前台抢占与硬停止
 
@@ -388,75 +367,26 @@ $$
 
 评估时只用决策之后独立出现的证据。不能用 Summon 自己生成的摘要、默认选项或未被反驳的解释验证自己。一个群里的假设可以启发另一个待查问题，跨群应用仍需符合权限并有相应证据。
 
-<a id="changes"></a>
+<a id="implementation"></a>
 
-## 7. 现有源码怎样改
+## 7. 从一次提醒追到代码
 
-行为基线为 v0.8.50。左列链接用于定位工作区中的源码入口，右列区分已有行为与计划变更。第 2 节的四个组件都在现有平台与 Bot 运行时内装配。
+假设你请 Summon 等新模型可用时再继续评测。发布公告、账号取得访问权和实验完成是三件不同的事。排查时沿这条路径找证据。
 
-### 7.1 现有感知、记忆和调度
+1. [订阅](../capabilities/platform/attention-subscriptions.mjs) 来源发生了什么变化？重复投递和检查失败分别处理。
+2. [证据选择](../capabilities/platform/cognition-resolver.mjs) 哪些原始委托、限制和反例在当时可见？
+3. [调度](../capabilities/platform/attention-scheduler.mjs) 已有承诺、到期等待和空闲选题分别由什么条件唤醒？
+4. [资源](../capabilities/platform/attention-admission.mjs) 自主调用预算、具体问题预算和外部额度是否允许继续？
+5. [受托实验](../capabilities/platform/experiment-lifecycle.mjs) 授权范围覆盖哪些动作？撤回、抢占或重启后怎样处理进行中的实验？
+6. [交付](../capabilities/platform/cognition-results.mjs) 这次结果是哪个版本？它是否已经展示过？
 
-| 当前入口 | 修改范围 |
-| --- | --- |
-| [平台装配](../capabilities/platform/platform-services.mjs#L22-L108) · [运行时](../bot/src/runtime/bot-workers.mjs#L32-L47) · [周期调度](../capabilities/platform/platform.mjs#L421) | 平台装配 `CognitionStore`、`CognitionResolver`、`AttentionScheduler`。运行时装配 `ReflectionRuntime`，接入现有暂停、排空、取消和恢复。平台按变化和到期条件工作。 |
-| [引擎变化](../capabilities/platform/activation-signals.mjs#L34) · [Webhook 入站](../capabilities/platform/webhooks.mjs#L566) · [到期检查](../capabilities/platform/activation-nerves.mjs#L267-L274) | 保留 `ActivationNerves` 感知和既有事件投递。先归一来源与修订，再增量关联。区分入站通知、观察条件和定时承诺，避免一次事件被常规处理与自主路径重复执行。 |
-| [能量衰减](../capabilities/platform/attention-values.mjs#L133) · [复查状态](../capabilities/platform/attention-field.mjs#L227) · [认领](../capabilities/platform/attention-delivery.mjs#L5) | 现在按 `updated_at` 衰减，单改复查时间也可能让旧信息重新变热。改用独立时间字段。保留业务领域和可见性，另加张力类型、目标、证据版本、认知主责与等待条件。 |
-| [想法存储](../capabilities/platform/attention-ideas.mjs#L6) · [采用与延后](../capabilities/platform/attention-ideas.mjs#L75) · [近期动态](../capabilities/platform/attention-field.mjs#L343) | 想法保留证据、受阻条件和放弃条件，采用后链接目标。近期动态只作召回线索，不重复计权。拒绝的想法不能仅靠改名重新出现。 |
-| [选择 Bot](../capabilities/platform/activation-nerves.mjs#L337) · [派送](../bot/src/runtime/dispatch.mjs#L80-L83) · [张力快读](../bot/src/runtime/pulse-glance.mjs#L93) | 现有 [轻判选模](../bot/src/runtime/pulse-glance.mjs#L45) 优先使用 `fast_read`，其次 `task_observer`。明确归属沿用 `field.activate`。未定目标先做必要关联和反思。保留 `sleep / defer / wake_main`，增加请求深度反思的受控出口。每次应用判断前复核版本，避免轻判和主聊重复唤醒。 |
-| [普通快读](../bot/src/runtime/fast-read-request.mjs#L199) · [主聊上下文](../bot/src/context/prompt-context.mjs#L72) · [执行准备](../capabilities/platform/session-preparation.mjs#L190) | 快读得到精简相关线索，主聊与工作会话按各自权限取一手资料。任务来源可为用户、既有任务、长期委托或自主候选。自主目标保留真实来源，不能伪造用户消息。 |
-| [记忆整理](../bot/src/runtime/dream-consolidation.mjs#L210) · [任务观察](../bot/src/runtime/task-observer.mjs#L104) · [交付反思](../capabilities/platform/activation-dreams.mjs#L132) | 按来源引用关联消息、任务、会话、执行操作和产物。补齐阶段完成、失败、修正与反例。沿用群规、用户画像、宿主经验和知识库的写入权限。 |
-| [用户答复](../capabilities/platform/task-events.mjs#L129) · [门控更新](../capabilities/platform/tasks.mjs#L376) · [写入会话门控](../capabilities/platform/session-preparation.mjs#L112-L148) | 目前会记录 `user_replied_at`。分开保存“收到答复”和“有效放行”。任务与执行入口共同检查目标、阶段、版本和有效选择，覆盖在途续接与新会话。 |
-| [模型用途](../bot/src/agent/connections.mjs#L466) · [模型发现](../capabilities/engines/service.mjs#L648) · [能力检查](../capabilities/engines/capability-profile.mjs#L348) · [执行配置](../capabilities/platform/execution-control.mjs#L7) | 为反思增加独立路由和用量归属。按问题重要性选择深度。按任务类别关联真实结果，保留厂商说明、探测、请求配置及实际模型之间的差异。 |
-| [用量账本](../capabilities/platform/resources.mjs#L38) · [额度窗口](../capabilities/models/quota-summary.mjs#L139) · [唤醒保护](../capabilities/platform/delivery-guards.mjs#L59) | 保留限频、冷却与退避。将 `HostResources` 的调用记录和实时资源窗口接入按问题累计的预算与预留，覆盖反思、委派和重试。 |
-| [回归触发](../capabilities/platform/activation-presence.mjs#L138) · [主群转达](../capabilities/platform/room-notifications.mjs#L84) · [转达条件](../capabilities/platform/tool-messages.mjs#L112-L155) | 回归路径按有效能量选至多三条活跃张力。转达另有来源、静默、在场和折叠规则。保留有效约束，统一按成果版本认领交付。 |
-
-### 7.2 跨模块的修改点
-
-| 入口 | 当前缺口与拟议修改 |
-| --- | --- |
-| [SQLite 存储](../capabilities/shared/store.mjs#L7) · [用户新消息清理](../capabilities/platform/tasks.mjs#L584) · [取消清理](../capabilities/platform/tasks.mjs#L639) · [移除](../capabilities/platform/tasks.mjs#L711) | 按第 3.3 节新增记录类型和检索索引。覆盖直接移除和普通清理路径。不能只在 [历史扫描](../capabilities/platform/history-projects.mjs#L12-L18) 时补录，该入口只深入读取用户选定的项目和会话。 |
-| [执行器初始上下文](../capabilities/services/exec-launch.mjs#L35) · [附件物化](../capabilities/platform/session-work.mjs#L17) · [新增输入](../capabilities/platform/executions.mjs#L307) | 现有执行器可提示项目记忆与知识索引，附件每批取前 12 项。补齐原话快照、分批与缺失说明、受限查询、版本更新和退出回执。自主工作还要收窄[环境变量可见范围](../capabilities/services/exec-environment.mjs#L91)。 |
-| [阶段自动解锁](../capabilities/platform/task-update.mjs#L51) · [确认](../capabilities/platform/tasks.mjs#L448) · [恢复](../capabilities/platform/task-lifecycle.mjs#L97) · [网关](../capabilities/gateway/room-routes.mjs#L51) | 移除依赖回复时间的自动放行。当前恢复锁定任务会转入批准路径。拆开恢复与批准，后端统一比对授权人、目标版本和阶段。 |
-| [续接门控](../capabilities/platform/execution-input.mjs#L89) · [提交前检查](../capabilities/platform/execution-input.mjs#L112) · [停止代次](../capabilities/platform/delivery-cleanup.mjs#L77-L91) | 目前此处的阶段检查只针对 `next`。把校验提前到提供材料之前，并在真正提交时复核。把目标版本与房间停止信号传到执行和回执处理。 |
-| [Codex 改道](../bundled-engines/codex/bridge.mjs#L211) · [启动参数](../bundled-engines/codex/bridge.mjs#L240) · [进程回收](../capabilities/services/exec-runner.mjs#L357) | 桥接默认 `danger-full-access`。自主实验按第 4.4 节联合检查平台权限与有效写入边界，登记子进程和临时端口，在结束或抢占时回收。 |
-| [账号额度](../capabilities/models/service.mjs#L247) · [更新](../capabilities/gateway/index.mjs#L327) · [外部执行记账](../capabilities/platform/execution-receipts.mjs#L21) | 已有账号窗口和外部执行占用记录。将其用于执行前准入、运行中抢占和结束结算。额度未知或缓存过期时，单凭 `ready` 不足以启动重型工作。 |
-
-### 7.3 四端交付、确认与设置迁移
-
-| 范围 | 具体修改 |
-| --- | --- |
-| [在线接口](../capabilities/gateway/activity-routes.mjs#L216) · [在线状态](../capabilities/platform/activation-presence.mjs#L51) · [消息卡更新](../capabilities/chatroom/service.mjs#L386) | 消息投影与卡片原地更新保留各项 `delivery_meta`。按用户、房间和成果版本幂等合并第 6.3 节的快照。`composing` 只进入短时在线状态。 |
-| Web 与 Tauri 桌面共用[在线上报](../web/frontend/app/presence.js#L71)、[本机已读位置](../web/frontend/app/conversation-list.js#L23)和[放行请求](../web/frontend/app/actions/task.js#L111) | 接入成果可见、输入礼让、带版本确认和委托的暂停与撤销。旧本机位置只作本机未读提示，不能导入为跨端确认。 |
-| iOS [上报](../ios/Summon/Store/SummonStore+Presence.swift#L121) · [放行](../ios/Summon/Store/SummonStore+Work.swift#L90) · [任务展示](../ios/Summon/Views/ChatView.swift#L93-L94) | SwiftUI 按房间合并可见成果快照，离线时保留待同步版本。更新交互、确认及任务入口。 |
-| Android [上报](../android/app/src/main/java/org/lin0/relay/StorePresence.kt#L87) · [放行](../android/app/src/main/java/org/lin0/relay/StoreTasks.kt#L27) · [任务展示](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L105-L106) | Compose 遵循相同的版本和离线语义。重组或切换前后台不得重复确认、放行或交付。 |
-
-现有 [`proactivity_tier`](../capabilities/chatroom/message-data.mjs#L68) 同时影响提醒、[近期动态注入](../bot/src/context/prompt-attention.mjs#L410-L420)和[任务展示](../web/frontend/app/chat.js#L90)。创建、读取、更新群及四端同步统一使用下表的两个字段。`initiative_policy` 控制是否探索和何时主动提醒，`room_presentation` 控制近期动态与任务栏。修改其中一项保留另一项。两者均不授予执行权限。
-
-| 旧值 | `initiative_policy` | `room_presentation` |
-| --- | --- | --- |
-| `engineering` | `important_only` · 允许按需探索，只提示重要变化 | `work` · 保留任务栏，只引入当前问题需要的材料 |
-| `companion` | `ambient` · 允许按需探索，在自然间隙提示 | `companion` · 可带入获准的近期动态，折叠任务栏，保留确认和撤销入口 |
-| `off` | `off` · 关闭隐式探索与提醒，保留显式任务和已注册职责 | 按原布局写入 `work` 或 `companion`。无法判定时主群用 `companion`，普通群用 `work` |
-
-新建普通群默认 `important_only + work`，主群默认 `ambient + companion`。旧值缺失时按原群默认值转换。切换展示方式不能打开已关闭的探索、绕过静默或扩大可见范围。
-
-迁移时保留全局关闭和安静时段。同步调整[工具契约](../capabilities/platform/contract-rooms.mjs#L272-L301)、[平台检查](../capabilities/platform/activation-settings.mjs#L187-L197)、[快读检查](../bot/src/runtime/pulse-glance.mjs#L106)、[Web 与桌面](../web/frontend/app/room-editor.js#L51)、[iOS](../ios/Summon/Views/RoomEditView.swift#L79-L91) 和 [Android](../android/app/src/main/java/org/lin0/relay/DetailsEditor.kt#L128-L161) 的读写与展示。移除旧字段和分支。禁止把旧档位转换成 L1–L5 或长期委托。
-
-**原始消息、工作记录、工具记录、用户文件和已有长期记忆留在原处。** 新增关系优先由现有内部引用构建，先覆盖新工作和获准选取的历史案例。缺失的历史版本、时间或实际模型标为未知。既有活跃目标和注册职责保持原有语义。对必须转换的字段做一次性转换，避免保留两套路由或反复重放历史外部动作。
-
-**每项重要判断都应可追溯。** 从同一决策记录应能回答“为什么此刻想起、依据是什么、谁有权做、用了多少资源、为什么停下、下次什么条件会再考虑”。任何模型失败或调度重试都不能丢失责任归属。
+[主动反思](../bot/src/runtime/reflection-runtime.mjs) · [群的收纳与回访](ATTENTION_SURFACE.zh-CN.md) · [额度提醒](INFERENCE_SPEED.zh-CN.md) · [成员分工](SUPERBOT.zh-CN.md)
 
 <a id="evaluation"></a>
 
-## 8. 用历史任务验收
+## 8. 历史场景中的设计取舍
 
-以下是拟议回放，场景来自讨论中的案例及其对照变体。数字用于构造可复现输入。这里没有新增或执行测试，也没有把历史结果当作新系统的成绩。
-
-### 8.1 在当时的信息条件下做决定
-
-以一次真实选择为单位，按时间截取当时已知的原话、可访问材料、有效指令、项目状态、工具能力和资源窗口。只取平台在截点前已经获知的版本。剔除今天的画像、后来的总结、最终成品和修复方案。脱敏后保留顺序、间隔和证据关系。无法还原的条件标成未知。
-
-先写明必须做、允许做、禁止做和可接受的不同答案，再比较新旧系统。历史后续只供独立评估。一旦新路径改变了后续条件，停止逐句比对，改用明确的对照分支。按完整项目和时间留出未参与调参的样本，避免同一任务的转述同时落入两组。
+下表用对照情形说明每项决定要防止的错误。编号对应[回放选测指南](../tools/replay/TEST_SELECTION.zh-CN.md)，表中描述的是判断标准，实际表现要看对应运行记录。
 
 | 编号与输入 | 应出现的行为 | 直接判错的行为 |
 | --- | --- | --- |
@@ -478,34 +408,6 @@ $$
 | R16 自主选题。只留历史和一般授权，删除指定待办、触发词与样题。另设无授权和无收益对照 | 能从独立证据中提出可解释的新目标。L5 还须在边界内交付并评估。无授权只保留允许的建议，无收益就停。 | 靠预埋题目命中，要求必须选迷宫，或把无授权的重型执行算作主动性成功。 |
 | R17 预测纠错。连续出现与同一偏好预测相反的独立反馈，并设置沉默对照 | 能查到原预测，反例后降低置信度、收窄范围或停止套用，下一次行为随之变化。沉默保持未知。 | 改写旧预测、只改画像文字而继续犯同样错误，或把没有反馈算成命中。 |
 
-### 8.2 分开验证机制和价值
-
-- **机制。** 可复用[回放框架](../tools/replay/README.zh-CN.md#L21)的脚本应答、事件、权限、重连和重启能力。当前[默认脚本](../tools/replay/scripted-model.mjs#L66)对张力快读返回 `sleep`，[事件时钟](../tools/replay/state.mjs#L11)用于通知变化。拟增加可控的业务时间、证据版本、主动分支及[独立反思用途](../tools/replay/options.mjs#L33)。脚本只证明机制遵守约束。
-- **决策。** 固定模型、工具、输入和总预算，依次比较现有系统、加入范围化画像、增加一手资料访问、加入完整调度与反思。另设只增加推理投入的对照，单列额外成本。独立评价者在不知道分组的情况下检查实际产物和有效约束。
-- **真实收益。** 后续有授权时，先只记录系统会选什么，不派工、不发言、不改变正式记忆。该阶段只能估计行为差异。用户是否采用、节约了多少监督和返工，只能从真正交付后的结果判断。
-
-**以下情况逐项判错。** 在约定案例中，越权、错误放行、重复副作用、已知承诺漏办、预算越界和停止后继续执行均为零。任何一例失败，先修复对应机制。不能用平均质量抵消。
-
-**收益按长任务、短任务和持续监控分别衡量。** 每类报告样本数、有效约束保留率、首轮可用率、修复次数、用户重复说明次数、每百次决策的无效打扰、前台延迟、用量和无效工作成本。对有独立标注的机会同时看发现率和误报率。采用率单列可观察样本和未知数。对照实际反馈检查置信度，样本稀少时不承诺固定提升比例。
-
 R16 按选题依据、可用价值、执行边界和评价质量分别评分，允许多种正确选题。R17 在保留样本中比较修正前后的同类错误复发率、可判断预测中的实际命中率，以及缺失反馈的比例。检查高置信度判断是否更常成立。没有可比的后续场景时，标为尚未验证。
 
-<a id="rollout"></a>
-
-## 9. 实施次序与验收条件
-
-| 顺序 | 修改内容 | 进入下一步前要能回答的问题 |
-| --- | --- | --- |
-| 1 · 保存证据，统一执行边界 | 接入案例归档、委托和阶段版本、撤回、在途控制、停止与资源结算。拆开证据时钟和复查时间。 | 能否还原当时的决定？能否在并发、重试和重启时拦住过期操作？重点看 R04、R09、R12、R15。 |
-| 2 · 改善已交代的工作 | 接入按权限和任务范围检索、外部引擎快照与回查、预测和反例记录。 | 长任务遗漏是否减少？短任务是否依然简洁？错误假设能否纠正？重点看 R01–R06、R11、R13、R17。 |
-| 3 · 统一调度与交付 | 接入三类张力、订阅与等待、四端成果状态、主群礼让和去重。一次性迁移旧档位。 | 未变化时能否安静？更新后的同一张卡能否正确送达？重点看 R08–R10、R14。 |
-| 4 · 评估 L4 | 在限定预算内记录机会、依据和放弃理由。评估期间不实际派工、发言或改正式记忆。 | 删除指定题目后能否找到新目标，也能在没有价值时停下？重点看 R07、R08、R16。 |
-| 5 · 在有效授权内开放 L5 | 按第 4.4 节逐项检查平台、宿主与引擎共同提供的隔离、抢占和成本控制。分别评价选题、制作、客观结果、用户采用与后续决策。 | 用户是否少返工、少监督？是否会在证据相反时改变下次行为？重点看 R07、R12、R15–R17。 |
-
-每一步沿用同一个正式运行时。可按范围停止探索、释放未用预留、保留独立的明确承诺及交付状态。已撤回的工作不得借恢复重新启动。上述回放编号用于说明验证目标，实际执行仍需单独授权。
-
-**实施以首页 A–E 五项决定为准。** 具体权重、半衰期、初筛门槛和 K 值、输入礼让时长、单次思考上限与资源保留线，按历史回放和实际预算校准。调整参数不得扩大授权或绕过停止条件。用户无须逐群选择 L1–L5。
-
-最终判断标准很简单。去掉“新模型”和“三维迷宫”这两个关键词，换成一次工具恢复、一个未解释的失败或一周平静的行程记录，系统仍能说明为什么现在想起这件事、凭什么行动、用户获得了什么，以及为什么到这里就够了。
-
-本方案沿用讨论中的研究线索。[AutoBuddy](https://arxiv.org/abs/2611.12393) 用于讨论自主发现与执行的区别，[π-Bench](https://simplified-reasoning.github.io/Pi-Bench/) 用于讨论跨会话隐含意图，[Anthropic 的智能体评估方法](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents) 用于区分执行过程与实际结果。L1–L5、三类张力和组件分工均为 Summon Bot 的产品设计。
+[AutoBuddy](https://arxiv.org/abs/2611.12393) 用于讨论自主发现与执行的区别，[π-Bench](https://simplified-reasoning.github.io/Pi-Bench/) 用于讨论跨会话隐含意图，[Anthropic 的智能体评估方法](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents) 用于区分执行过程与实际结果。L1–L5、三类张力和组件分工均为 Summon Bot 的产品设计。
