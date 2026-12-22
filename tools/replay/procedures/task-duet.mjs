@@ -28,12 +28,19 @@ export async function execute({ api, rooms, bots, opt }, { expect, pauseChatBots
     waiting.status === 'waiting' && waiting.waiting_reason === '等待原始清样' && waiting.steps[0].note === '待考 A' &&
     done.status === 'completed' && done.steps[0].note === '定稿 B-27' && done.live_summary.includes('B-27') &&
     waiting.origin_message_id === ask.message.id && done.origin_message_id === change.message.id);
-  await update(first, { action: 'stop' });
+  const receipt = await update(first, { action: 'stop' });
   const terminal = await tasks();
   const stopped = terminal.find(t => t.id === first.id);
   const delivered = terminal.find(t => t.id === second.id);
-  expect('06.06 panel attributes the stop to the user and the completed milestone only to the finished task',
-    stopped?.status === 'stopped' && stopped.updated_by?.id === 'user' && !stopped.alert &&
-    !stopped.milestones.some(m => m.kind === 'done') && delivered?.status === 'completed' &&
-    delivered.milestones.some(m => m.kind === 'done' && m.text.includes('编排目录')), { stopped: stopped?.id, completed: delivered?.id });
+  expect('06.06 the user stop removes only the waiting task from the receipt and refreshed panel',
+    receipt.room_id === rooms.desk.id && receipt.cancelled_task_ids?.length === 1 &&
+    receipt.cancelled_task_ids[0] === first.id && !stopped && !waiting.alert &&
+    !waiting.milestones.some(m => m.kind === 'done') &&
+    receipt.work_state.tasks.every(t => t.id !== first.id) &&
+    receipt.work_state.tasks.some(t => t.id === second.id && t.status === 'completed'),
+    { cancelled: receipt.cancelled_task_ids, remaining: terminal.map(t => t.id) });
+  expect('06.06 completion stays attributed to the original task with its own milestone',
+    delivered?.status === 'completed' && delivered.updated_by?.id === 'user' &&
+    delivered.revision === done.revision && delivered.owner_bot_id === bots.lead &&
+    delivered.milestones.some(m => m.kind === 'done' && m.text.includes('编排目录')), { completed: delivered?.id });
 }

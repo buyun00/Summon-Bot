@@ -3,6 +3,8 @@ import { dreamInput } from '../scripted-background.mjs';
 import { usageRows } from '../observe.mjs';
 import { requireThat } from '../scenarios.mjs';
 
+const knowledgePath = 'projects/register/replay-catalogue.md';
+
 export function scriptEngine(run, { start, input, startCall }) {
   if (start) {
     run.observedCall = start.callId;
@@ -32,26 +34,38 @@ export function scriptModel(run, { bot, purpose, request }) {
   }
   if (purpose === 'room_dream') {
     const payload = dreamInput(request);
-    requireThat(payload, 'behavior', 'Room dream request lacks room and history');
+    if (!payload) {
+      const input = userText.map(text => {
+        try { return JSON.parse(text); } catch { return null; }
+      }).findLast(item => item?.room?.short_id && Array.isArray(item.recent_messages));
+      const code = input?.room_living_memory?.match(/起始藏品号 (ARCH-\d+)/u)?.[1];
+      requireThat(code && code === run.dreamInput?.code && input.room.id === run.rooms.desk.id &&
+        input.trigger === 'digest_flagged_rules' && !JSON.stringify(input).includes('OTHER-774'),
+        'behavior', 'Consolidation must use the same room and read the identifier from its saved digest');
+      run.note('dream.consolidate', { room: input.room.short_id, code });
+      return { text: JSON.stringify({ knowledge_updates: [
+        { path: knowledgePath, summary: '校对后的藏品号', content: '归档依据 ' + code },
+      ] }) };
+    }
     const old = payload.new_messages.join('\n');
     const code = old.match(/起始藏品号 (ARCH-\d+)/u)?.[1];
     requireThat(code, 'behavior', 'The original catalogue identifier is missing from the room dream input');
     run.dreamInput = { room: payload.room.short_id, trigger: payload.trigger, code, count: payload.new_messages.length,
       includesTail: old.includes('TAIL-519'), includesOther: old.includes('OTHER-774') };
     run.note('dream.input', run.dreamInput);
-    return { text: JSON.stringify({ memory_ops: [{ op: 'add', section: 'open_loops', text: '起始藏品号 ' + code }], host_profile_append: [],
-      knowledge_updates: [{ path: 'replay-catalogue.md', summary: '校对后的藏品号', content: '归档依据 ' + code }] }) };
+    return { text: JSON.stringify({ memory_ops: [{ op: 'add', section: 'open_loops', text: '起始藏品号 ' + code }],
+      needs_consolidate: true }) };
   }
 }
 
-async function ledger(run, { expect, until }, purpose, actor, sessionId) {
+async function ledger(run, { expect, until }, purpose, actor, ...sessionIds) {
   const room = run.rooms.desk.id;
   const rows = await until('background usage commits the selected synthetic request', async () => {
     const found = (await usageRows(run.api)).filter(r => !run.baseline.has(r.id) && r.purpose === purpose);
-    return found.some(r => r.sessionId === sessionId && r.status === 'succeeded') && found;
+    return sessionIds.every(id => found.some(r => r.sessionId === id && r.status === 'succeeded')) && found;
   });
   expect('Every request for ' + purpose + ' belongs to its own actor, room, session and scripted connection',
-    rows.every(r => r.botId === actor && r.roomId === room && r.sessionId === sessionId &&
+    rows.every(r => r.botId === actor && r.roomId === room && sessionIds.includes(r.sessionId) &&
       r.connectionId === run.globalBindings[purpose] && r.runId) && run.liveAttempts === 0,
     { purpose, requests: rows.map(({ id, botId, roomId, sessionId, runId, connectionId, status }) =>
       ({ id, botId, roomId, sessionId, runId, connectionId, status })), providerAttempts: run.liveAttempts });
@@ -84,17 +98,24 @@ async function observeTask(run, controls) {
 
 async function observeDream(run, controls) {
   const { api, rooms } = run, { expect, until, http } = controls;
+  await api.request('/proactive-settings', 'PATCH', { implicit_proactive_enabled: false });
   await controls.pauseChatBots();
   const post = (room, clientId, text) => api.post('/rooms/' + room.id + '/messages', { clientId, text });
   await post(rooms.other, 'neighbor', '邻室盘点号 OTHER-774');
   // Keep a 15-message tail. One prefix must exceed the busy watermark yet fit one dream batch.
-  const page = '这是一页已校对的合成馆藏记录。'.repeat(1040).slice(0, 15000);
+  const page = '这是一页已校对的合成馆藏记录。'.repeat(800);
   for (let i = 0; i < 16; i++) {
     await post(rooms.desk, 'catalogue-' + i, (i === 0 ? '起始藏品号 ARCH-208。' : '') + '编目页 ' + i + '\n' + page);
   }
   for (let i = 0; i < 15; i++) await post(rooms.desk, 'recent-' + i, '近期校样 TAIL-519，第 ' + i + ' 页。');
+  const digest = await controls.scanAttention(60_000);
+  expect('Busy history dispatches a digest before the archive can be published',
+    digest.dreams === 1 && run.dreamInput?.count === 16 && !(run.trace.some(e => e.stage === 'dream.consolidate')));
+  const consolidated = await controls.scanAttention(180_000);
+  expect('Only a later quiet checkpoint dispatches the requested project consolidation',
+    consolidated.dreams === 1 && run.trace.filter(e => e.stage === 'dream.consolidate').length === 1);
   const record = await until('room dream publishes a document based on its actual historical input', async () => {
-    const res = await http('GET', '/knowledge/file?path=replay-catalogue.md');
+    const res = await http('GET', '/knowledge/file?path=' + encodeURIComponent(knowledgePath));
     return res.status === 200 && res.body;
   });
   const seen = run.dreamInput;
@@ -102,8 +123,9 @@ async function observeDream(run, controls) {
     seen?.room?.length >= 8 && rooms.desk.id.replaceAll('-', '').startsWith(seen.room) &&
     seen.trigger === 'busy_watermark' && seen.code === 'ARCH-208' &&
     seen.count > 0 && !seen.includesTail && !seen.includesOther && record.content.includes('归档依据 ARCH-208'),
-    { ...seen, knowledgePath: 'replay-catalogue.md' });
-  await ledger(run, controls, 'room_dream', 'platform-dreamer', 'room-dream:' + rooms.desk.id);
+    { ...seen, knowledgePath });
+  await ledger(run, controls, 'room_dream', 'platform-dreamer',
+    'room-dream:digest:' + rooms.desk.id, 'room-dream:consolidate:' + rooms.desk.id);
 }
 
 export async function execute(run, controls) {

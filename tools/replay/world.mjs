@@ -26,8 +26,7 @@ export async function prepare(run, root, server) {
       baseUrl: server.base + '/' + alias + '/' + purpose + '/v1', allowNoKey: true, reasoning: false, maxTokens: 4096 });
     return id;
   };
-  for (const purpose of [...purposes, 'task_observer']) routing[purpose] = { connection_id: script('global', purpose), model: 'script-model', thinking_level: null };
-  script('global', 'room_dream');
+  for (const purpose of [...purposes, 'task_observer', 'room_dream']) routing[purpose] = { connection_id: script('global', purpose), model: 'script-model', thinking_level: null };
   script('global', 'gate');
   const live = run.opt.mode === 'live-bot';
   if (live) {
@@ -36,7 +35,7 @@ export async function prepare(run, root, server) {
     connections.push({ id: run.opt.connection, kind: 'api', name: run.opt.connection, provider: 'openai-compatible', api: 'openai-completions',
       ...provider });
     if (run.opt.bot === 'global') {
-      const role = run.live('global', 'reflection') ? 'reflection' : 'task_observer';
+      const role = run.opt.purposes[0];
       routing[role] = { connection_id: run.opt.connection, model: provider.model, thinking_level: null };
     }
     await ownedFile(join(config, 'model-credentials.json'), JSON.stringify({ [run.opt.connection]: { type: 'api_key', key: process.env.SUMMON_REPLAY_KEY } }));
