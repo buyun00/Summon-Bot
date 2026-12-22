@@ -4,7 +4,7 @@ import {
   viewModeByRoom,
 } from './canvas-state.js';
 import { roomById, activeNodeId, ui, isSummonHubRoom, isArchivedRoom, newClientId } from '../state.js';
-import { writeBootSentinel, isRoomCanvasActive } from './catalog.js';
+import { writeBootSentinel, writeSessionView, isRoomCanvasActive } from './catalog.js';
 import { render } from '../commands.js';
 import { esc, $ } from '../dom.js';
 import { roomWorkspaceIdOf, fetchWorkspaceRaw } from './canvas-files.js';
@@ -102,6 +102,7 @@ function handleCanvasFailure(room, nodeId, file, reason, gen = null) {
   const currentMount = activeMounts.get(key);
   if (gen != null && currentMount && currentMount.gen !== gen) return;
   disposeRoomCanvas(room.id, nodeId);
+  writeSessionView(room.id, { mode: 'chat', file }, nodeId);
   viewModeByRoom.set(key, {
     mode: 'chat',
     file,

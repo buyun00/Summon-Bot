@@ -176,7 +176,9 @@ impl Bridge {
 
     async fn handle(&self, request: Request<Incoming>) -> Reply {
         let path = request.uri().path();
-        let mut reply = if !self.authorized(&request) {
+        let mut reply = if is_canvas_frame_request(&request) {
+            self.canvas_frame()
+        } else if !self.authorized(&request) {
             error(StatusCode::FORBIDDEN, "forbidden", "仅允许 Lite 窗口访问")
         } else if !valid_path(path) {
             error(StatusCode::BAD_REQUEST, "invalid_path", "路径无效")
@@ -259,26 +261,6 @@ impl Bridge {
                 .body(full(index))
                 .ok();
         }
-        if path == "/__canvas_frame" {
-            const CANVAS_FRAME_HTML: &str = "<!doctype html><html><head><meta charset=\"utf-8\"></head><body><script>\
-window.addEventListener('message',function onBoot(ev){\
-if(!ev.data||typeof ev.data.summonCanvasHtml!=='string')return;\
-window.removeEventListener('message',onBoot);\
-document.open();document.write(ev.data.summonCanvasHtml);document.close();\
-});\
-if(window.parent)window.parent.postMessage({summonCanvasFrameReady:true},'*');\
-</script></body></html>";
-            const CANVAS_FRAME_CSP: &str = "sandbox allow-scripts; default-src 'none'; \
-script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline' blob:; \
-img-src data: blob:; media-src blob:; font-src data: blob:; connect-src 'none'; \
-form-action 'none'; frame-ancestors 'self'";
-            return Response::builder()
-                .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-                .header("x-frame-options", "SAMEORIGIN")
-                .header("content-security-policy", CANVAS_FRAME_CSP)
-                .body(full(CANVAS_FRAME_HTML))
-                .ok();
-        }
         if path.starts_with("/api/") || path.contains('%') {
             return None;
         }
@@ -299,6 +281,51 @@ form-action 'none'; frame-ancestors 'self'";
             .body(full(bytes.into_owned()))
             .ok()
     }
+
+    fn canvas_frame(&self) -> Reply {
+        const CANVAS_FRAME_HTML: &str = "<!doctype html><html><head><meta charset=\"utf-8\"></head><body><script>\
+window.addEventListener('message',function onBoot(ev){\
+if(ev.origin!=='http://127.0.0.1:43871'||ev.source!==window.parent)return;\
+if(!ev.data||typeof ev.data.summonCanvasHtml!=='string')return;\
+window.removeEventListener('message',onBoot);\
+document.open();document.write(ev.data.summonCanvasHtml);document.close();\
+});\
+if(window.parent)window.parent.postMessage({summonCanvasFrameReady:true},'http://127.0.0.1:43871');\
+</script></body></html>";
+        const CANVAS_FRAME_CSP: &str = "sandbox allow-scripts; default-src 'none'; \
+script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline' blob:; \
+img-src data: blob:; media-src blob:; font-src data: blob:; connect-src 'none'; \
+form-action 'none'; frame-ancestors 'self'";
+        Response::builder()
+            .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+            .header("x-frame-options", "SAMEORIGIN")
+            .header("content-security-policy", CANVAS_FRAME_CSP)
+            .body(full(CANVAS_FRAME_HTML))
+            .unwrap()
+    }
+}
+
+// Sandboxed iframes without allow-same-origin have an opaque origin, so WebView2 / WKWebView
+// omit SameSite=Strict session cookies when loading /__canvas_frame. This route only serves
+// an inert static bootstrap locked down by sandbox CSP and frame-ancestors 'self'.
+fn is_canvas_frame_request(request: &Request<Incoming>) -> bool {
+    let headers = request.headers();
+    let uri = request.uri();
+    *request.method() == Method::GET
+        && uri.scheme().is_none()
+        && uri.authority().is_none()
+        && uri.path() == "/__canvas_frame"
+        && uri.query().is_none()
+        && headers.get_all(header::HOST).iter().count() == 1
+        && headers[header::HOST] == ADDRESS
+        && !headers.contains_key(header::UPGRADE)
+        && headers.get_all(header::ORIGIN).iter().all(|v| v == ORIGIN)
+        && headers
+            .get("sec-fetch-dest")
+            .map_or(true, |v| v == "iframe")
+        && headers
+            .get("sec-fetch-mode")
+            .map_or(true, |v| v == "navigate")
 }
 
 async fn open_message_link(request: &Request<Incoming>) -> Reply {

@@ -34,6 +34,41 @@ export async function listAllWorkspaceDir(workspaceId, directory = '.', nodeId =
   return { directory: cleanDir, items, next_cursor: cursor };
 }
 
+const EXT_MIME_MAP = {
+  svg: 'image/svg+xml',
+  pdf: 'application/pdf',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  avif: 'image/avif',
+  bmp: 'image/bmp',
+  csv: 'text/csv; charset=utf-8',
+  md: 'text/markdown; charset=utf-8',
+  txt: 'text/plain; charset=utf-8',
+  json: 'application/json; charset=utf-8',
+  html: 'text/html; charset=utf-8',
+  htm: 'text/html; charset=utf-8',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  m4a: 'audio/mp4',
+};
+
+function inferMimeType(headerMime, nameOrPath = '', explicitMime = '') {
+  const cleanHeader = String(headerMime || '').trim();
+  const baseHeader = cleanHeader.split(';')[0].trim().toLowerCase();
+  if (cleanHeader && baseHeader && baseHeader !== 'application/octet-stream') return cleanHeader;
+  if (explicitMime && String(explicitMime).trim()) return String(explicitMime).trim();
+  const match = String(nameOrPath || '').match(/\.([A-Za-z0-9]{1,8})$/);
+  const ext = match ? match[1].toLowerCase() : '';
+  return EXT_MIME_MAP[ext] || cleanHeader || 'application/octet-stream';
+}
+
 export async function fetchWorkspaceRaw(workspaceId, relPath, nodeId = activeNodeId(), { preview = false, signal = null } = {}) {
   const apiRel = `/api/workspaces/${encodeURIComponent(workspaceId)}/file?path=${encodeURIComponent(relPath)}${preview ? '&preview=1' : ''}`;
   const url = window.SummonHub?.apiPath?.(apiRel, nodeId) || apiRel;
@@ -45,7 +80,7 @@ export async function fetchWorkspaceRaw(workspaceId, relPath, nodeId = activeNod
   if (!res.ok) {
     throw Object.assign(new Error(`读取文件失败（${res.status}）`), { status: res.status });
   }
-  const mimeType = res.headers.get('content-type') || 'application/octet-stream';
+  const mimeType = inferMimeType(res.headers.get('content-type'), relPath);
   const revRaw = res.headers.get('x-summon-revision');
   const revision = revRaw && Number.isFinite(Number(revRaw)) ? Number(revRaw) : null;
   const bytes = await res.arrayBuffer();
@@ -101,8 +136,7 @@ export async function fetchRoomFileOrAttachmentRaw(room, params, nodeId = active
     const url = window.SummonHub?.apiPath?.(apiRel, nodeId) || apiRel;
     const res = await fetch(url, { method: 'GET', headers: { 'X-Summon-Protocol': String(protocolVersion) } });
     if (!res.ok) throw Object.assign(new Error(`读取群文件失败（${res.status}）`), { status: res.status });
-    const headerMime = res.headers.get('content-type') || 'application/octet-stream';
-    const mimeType = headerMime === 'application/octet-stream' && matchedAtt?.mimeType ? matchedAtt.mimeType : headerMime;
+    const mimeType = inferMimeType(res.headers.get('content-type'), matchedAtt?.name || '', matchedAtt?.mimeType || '');
     const bytes = await res.arrayBuffer();
     return { id, kind: 'file', mimeType, size: bytes.byteLength, bytes };
   }
@@ -119,8 +153,7 @@ export async function fetchRoomFileOrAttachmentRaw(room, params, nodeId = active
       res = await fetch(fallbackUrl, { method: 'GET', headers: { 'X-Summon-Protocol': String(protocolVersion) } });
     }
     if (!res.ok) throw Object.assign(new Error(`读取附件失败（${res.status}）`), { status: res.status });
-    const headerMime = res.headers.get('content-type') || 'application/octet-stream';
-    const mimeType = headerMime === 'application/octet-stream' && matchedAtt.mimeType ? matchedAtt.mimeType : headerMime;
+    const mimeType = inferMimeType(res.headers.get('content-type'), matchedAtt?.name || '', matchedAtt?.mimeType || '');
     const bytes = await res.arrayBuffer();
     return { id, kind: 'attachment', mimeType, size: bytes.byteLength, bytes };
   }

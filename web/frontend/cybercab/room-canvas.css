@@ -195,7 +195,7 @@ html.dark .canvas-mode-btn.is-active {
   display: none;
 }
 .room-canvas-notice-host:not(:empty) ~ .conversation-split .messages {
-  padding-top: 8px;
+  padding-top: 8px !important;
 }
 .conversation.is-canvas-split .room-canvas-notice-host:not(:empty) ~ .conversation-split {
   padding-top: 0;
@@ -284,19 +284,19 @@ html.dark .conversation.is-canvas-split .chat-pane {
 
 /* Compact, crisp side-column typography inside split chat pane */
 .conversation.is-canvas-split .chat-pane .messages {
-  padding: 12px 14px 12px;
+  padding: 12px 14px 12px !important;
 }
 .conversation.is-canvas-split .chat-pane .chat-message {
-  margin: 0 0 16px;
-  gap: 8px;
+  margin: 0 0 16px !important;
+  gap: 8px !important;
 }
 .conversation.is-canvas-split .chat-pane .chat-message.continuation {
-  margin-top: -10px;
+  margin-top: -10px !important;
 }
 .conversation.is-canvas-split .chat-pane .bubble-column,
 .conversation.is-canvas-split .chat-pane .chat-message.in-group .bubble-column,
 .conversation.is-canvas-split .chat-pane .chat-message.outgoing .bubble-column {
-  max-width: 92%;
+  max-width: 92% !important;
 }
 .conversation.is-canvas-split .chat-pane .message-avatar-button,
 .conversation.is-canvas-split .chat-pane .message-avatar-spacer {
@@ -310,7 +310,7 @@ html.dark .conversation.is-canvas-split .chat-pane {
   height: 30px !important;
 }
 .conversation.is-canvas-split .chat-pane .composer-wrap {
-  padding: 4px 12px 12px;
+  padding: 4px 12px 12px !important;
 }
 .conversation.is-canvas-split .chat-pane .composer-shell-wrap {
   max-width: none;

@@ -12,7 +12,7 @@ import {
 } from './canvas-state.js';
 import {
   getRoomCanvasCatalog, isRoomCanvasActive, probeRoomCanvas, getRoomCanvasViewState, resolveDefaultCanvasFile,
-  historyForFile, readHomePref, writeHomePref,
+  historyForFile, readHomePref, writeHomePref, writeSessionView,
 } from './catalog.js';
 import { esc, icon, $ } from '../dom.js';
 import { roomFilesCache, roomWorkspaceIdOf, fetchWorkspaceRaw } from './canvas-files.js';
@@ -110,7 +110,7 @@ export function patchRoomCanvasStage(refs, room) {
   }
   const key = cacheKeyOf(room.id, nodeId);
   const catalog = getRoomCanvasCatalog(room.id, nodeId);
-  if ((!catalog.checkedAt || refs._probedCanvasKey !== key) && !catalog.loading) {
+  if (ui.protocolReady && ((!catalog.checkedAt && !catalog.failedAt) || refs._probedCanvasKey !== key) && !catalog.loading) {
     refs._probedCanvasKey = key;
     void probeRoomCanvas(room, { force: false, nodeId });
   }
@@ -293,7 +293,9 @@ export function restoreCanvasPrefillDraft(roomId) {
 export async function openRoomChatOnly(roomId, nodeId = activeNodeId()) {
   const key = cacheKeyOf(roomId, nodeId);
   disposeRoomCanvas(roomId, nodeId);
-  viewModeByRoom.set(key, { mode: 'chat', file: 'index.html' });
+  const next = { mode: 'chat', file: 'index.html' };
+  viewModeByRoom.set(key, next);
+  writeSessionView(roomId, next, nodeId);
   await selectRoom(roomId, nodeId);
 }
 
@@ -308,7 +310,9 @@ export const canvasActions = {
     const key = cacheKeyOf(room.id);
     clearPendingCanvasSend(key, '已切回群聊');
     const prev = getRoomCanvasViewState(room.id);
-    viewModeByRoom.set(key, { ...prev, mode: 'chat' });
+    const next = { ...prev, mode: 'chat' };
+    viewModeByRoom.set(key, next);
+    writeSessionView(room.id, next);
     ui.menu = null;
     render();
   },
@@ -319,11 +323,13 @@ export const canvasActions = {
     const prev = getRoomCanvasViewState(room.id);
     const file = resolveDefaultCanvasFile(catalog, element?.dataset?.file || prev.file);
     const key = cacheKeyOf(room.id);
-    viewModeByRoom.set(key, {
+    const next = {
       mode: 'canvas',
       file,
       ...(prev.updateAvailable && prev.updateAvailable.file === file ? { updateAvailable: prev.updateAvailable } : {}),
-    });
+    };
+    viewModeByRoom.set(key, next);
+    writeSessionView(room.id, next);
     ui.menu = null;
     render();
   },
@@ -333,7 +339,9 @@ export const canvasActions = {
     const file = element?.dataset?.file || 'index.html';
     const key = cacheKeyOf(room.id);
     disposeRoomCanvas(room.id);
-    viewModeByRoom.set(key, { mode: 'canvas', file });
+    const next = { mode: 'canvas', file };
+    viewModeByRoom.set(key, next);
+    writeSessionView(room.id, next);
     ui.menu = null;
     render();
   },
@@ -343,7 +351,9 @@ export const canvasActions = {
     const prev = getRoomCanvasViewState(room.id);
     const file = prev.file || 'index.html';
     disposeRoomCanvas(room.id);
-    viewModeByRoom.set(cacheKeyOf(room.id), { mode: 'canvas', file });
+    const next = { mode: 'canvas', file };
+    viewModeByRoom.set(cacheKeyOf(room.id), next);
+    writeSessionView(room.id, next);
     ui.menu = null;
     render();
   },
@@ -456,7 +466,9 @@ export const canvasActions = {
     if (!room || isArchivedRoom(room)) return;
     const prev = getRoomCanvasViewState(room.id);
     disposeRoomCanvas(room.id);
-    viewModeByRoom.set(cacheKeyOf(room.id), { mode: 'canvas', file: prev.file || 'index.html' });
+    const next = { mode: 'canvas', file: prev.file || 'index.html' };
+    viewModeByRoom.set(cacheKeyOf(room.id), next);
+    writeSessionView(room.id, next);
     render();
   },
   'canvas-dismiss-notice'() {
@@ -536,7 +548,9 @@ export const canvasActions = {
       const liveRoom = roomById(roomId) || room;
       await probeRoomCanvas(liveRoom, { force: true, nodeId });
       disposeRoomCanvas(roomId, nodeId);
-      viewModeByRoom.set(cacheKeyOf(roomId, nodeId), { mode: 'canvas', file: 'index.html' });
+      const next = { mode: 'canvas', file: 'index.html' };
+      viewModeByRoom.set(cacheKeyOf(roomId, nodeId), next);
+      writeSessionView(roomId, next, nodeId);
       toast('已套用内置工作台模板，可随时点「改页面」定制');
       if (ui.roomId === roomId && activeNodeId() === nodeId) render();
     } catch (err) {
@@ -570,7 +584,9 @@ export const canvasActions = {
       const liveRoom = roomById(roomId) || room;
       await probeRoomCanvas(liveRoom, { force: true, nodeId });
       disposeRoomCanvas(roomId, nodeId);
-      viewModeByRoom.set(cacheKeyOf(roomId, nodeId), { mode: 'canvas', file: targetFile });
+      const next = { mode: 'canvas', file: targetFile };
+      viewModeByRoom.set(cacheKeyOf(roomId, nodeId), next);
+      writeSessionView(roomId, next, nodeId);
       toast(`已将 ${targetFile} 回滚至 ${latestBackup.name}`);
       if (ui.roomId === roomId && activeNodeId() === nodeId) render();
     } catch (err) {
