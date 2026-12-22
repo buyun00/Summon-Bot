@@ -281,7 +281,13 @@ export class ModelProvider {
             ?? event?.delta?.usage?.speed
             ?? null;
           if (typeof reportedTier === 'string' && reportedTier.trim()) {
-            record.reportedSpeed = reportedTier.trim().toLowerCase();
+            const rawTier = reportedTier.trim().toLowerCase();
+            const sentTier = String(record.sentSpeed || activeSpeed?.wireValue || '').trim().toLowerCase();
+            record.rawReportedSpeed = rawTier;
+            // ChatGPT/Codex subscription backend always echoes service_tier:"default" even when honoring priority/flex.
+            record.reportedSpeed = (codex && rawTier === 'default' && (sentTier === 'priority' || sentTier === 'flex'))
+              ? sentTier
+              : rawTier;
           }
         };
         const maxTokens = Number.isSafeInteger(options.maxTokens) && options.maxTokens > 0
@@ -305,6 +311,7 @@ export class ModelProvider {
           requestedSpeed: activeSpeed?.requestedSpeed || null,
           sentSpeed: null,
           reportedSpeed: null,
+          rawReportedSpeed: null,
           speedReason: null,
           api: model.api, contextWindow: model.contextWindow, requestedOutputTokens: maxTokens ?? null,
           messageCount: context.messages?.length || 0, toolCount: customToolCount, maxOutputTokens: null };
@@ -335,6 +342,7 @@ export class ModelProvider {
               requestedSpeed: activeSpeed.requestedSpeed,
               sentWireValue: record.sentSpeed || activeSpeed.wireValue || null,
               reportedWireValue: record.reportedSpeed || null,
+              rawReportedWireValue: record.rawReportedSpeed || null,
               httpStatus: record.httpStatus || null,
               errorText: safeErr,
             });

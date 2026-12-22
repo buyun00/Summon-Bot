@@ -83,13 +83,33 @@ export function renderChatMessage(message, timeline, grouped, isGroup, previous 
   const msgRoom = roomById(roomId);
   const inlineMentionIds = new Set(extractMentionsFromText(msgRoom, message.content || '', []));
   const topMentions = mentions.filter(id => !inlineMentionIds.has(id));
+  const formattedContent = message.content ? formatBubbleContent(message.content, msgRoom) : '';
+  const hasStructuredMarkdown = Boolean(formattedContent && /class="md-h\b|<table\b|<hr\b/i.test(formattedContent));
+  const isArticle = !own && !platform && !message.quiet && (message.presentation === 'article' || (message.presentation !== 'bubble' && hasStructuredMarkdown));
+  const supersededInfo = ctx?.supersededBy?.get(message.id) || null;
+  const supersededBanner = supersededInfo
+    ? `<div class="msg-superseded-banner" role="note"><span><strong>已由 ${esc(supersededInfo.senderName)} 更正</strong>${supersededInfo.note ? `：${esc(supersededInfo.note)}` : ''}</span><button type="button" class="msg-correction-jump" data-action="jump-to-prompt-msg" data-msg-id="${esc(supersededInfo.messageId)}">查看新版</button></div>`
+    : '';
+  const supersedesBadge = message.supersedes
+    ? `<div class="msg-supersedes-badge" role="note"><span>${message.correctionNote ? `更正：${esc(message.correctionNote)}` : '更正了早先消息'}</span><button type="button" class="msg-correction-jump" data-action="jump-to-prompt-msg" data-msg-id="${esc(message.supersedes)}">定位旧消息</button></div>`
+    : '';
+  if (message.quiet && !message.prompt) {
+    const quietLabel = own ? '画布 / 页面调整指令' : `${senderLabel} · 页面操作记录`;
+    const quietPreview = messagePreview(message).slice(0, 72);
+    return `<article data-message-id="${esc(message.id)}" data-motion-key="message:${esc(message.clientId || message.id)}"
+        class="chat-message ${own ? 'outgoing' : 'incoming'} is-quiet-op">
+      <div class="bubble-column"><div class="message-bubble"><details class="quiet-op-details">
+        <summary><span>${esc(quietLabel)}</span>${quietPreview ? `<span>· ${esc(quietPreview)}</span>` : ''}</summary>
+        <div class="quiet-op-body">${formattedContent ? `<div class="message-content">${formattedContent}</div>` : ''}${detailsHtml}${renderMessageImageGallery(images)}${renderMessageAttachments(fileAttachments)}${nonImageRefs.length ? `<div class="reference-list">${nonImageRefs.map(ref => renderReference(ref)).join('')}</div>` : ''}</div>
+      </details></div>${renderDelivery(message)}</div></article>`;
+  }
   return `<article data-message-id="${esc(message.id)}" data-motion-key="message:${esc(message.clientId || message.id)}"
-      class="chat-message ${own ? 'outgoing' : 'incoming'} ${isGroup ? 'in-group' : 'direct-message'} ${grouped ? 'continuation' : ''} ${platform ? 'system-message' : ''}"
+      class="chat-message ${own ? 'outgoing' : 'incoming'} ${isGroup ? 'in-group' : 'direct-message'} ${grouped ? 'continuation' : ''} ${platform ? 'system-message' : ''} ${isArticle ? 'is-article' : ''} ${supersededInfo ? 'is-superseded' : ''}"
       style="--member-color:${own || platform ? 'var(--accent)' : esc(botAvatar(sender).color)}">
     ${avatarSlot}
-    <div class="bubble-column">${identity}<div class="message-bubble" tabindex="0">${reply}
+    <div class="bubble-column">${identity}<div class="message-bubble" tabindex="0">${supersededBanner}${supersedesBadge}${reply}
       ${topMentions.length ? `<div class="bubble-target">${topMentions.map(id => id === 'user' ? `<span>@${esc(ownerName())}</span>` : botMention(id)).join('')}</div>` : ''}
-      ${message.content ? `<div class="message-content">${formatBubbleContent(message.content, msgRoom)}</div>` : ''}
+      ${formattedContent ? `<div class="message-content">${formattedContent}</div>` : ''}
       ${detailsHtml}
       ${promptHtml}
       ${renderMessageImageGallery(images)}

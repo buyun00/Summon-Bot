@@ -47,7 +47,7 @@ export class RoomPrompts {
     let latestUserSeq = 0;
     for (const msg of recentMessages) {
       if (msg.senderId === 'user') {
-        if ((msg.sequence || 0) > latestUserSeq) latestUserSeq = msg.sequence || 0;
+        if (!msg.canvasDesign && (msg.sequence || 0) > latestUserSeq) latestUserSeq = msg.sequence || 0;
         const pid = msg.promptResponse?.prompt_message_id;
         if (pid) answeredIds.add(pid);
       }
@@ -195,7 +195,7 @@ export class RoomPrompts {
       const messages = rows.map(r => rowMessage(r, userName)).filter(Boolean);
       let latestUserSeq = 0;
       for (const msg of messages) {
-        if (msg.senderId === 'user' && (msg.sequence || 0) > latestUserSeq) {
+        if (msg.senderId === 'user' && !msg.canvasDesign && (msg.sequence || 0) > latestUserSeq) {
           latestUserSeq = msg.sequence || 0;
         }
       }

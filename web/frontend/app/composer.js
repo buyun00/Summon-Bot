@@ -213,6 +213,26 @@ export function selectedMentions(room) {
 
 function composerQuotes(room, selectedReply, anchoredTask) {
   const inlineQuoteItems = [];
+  const canvasDesign = ui.canvasDesignModeByRoom?.[composerKey(room.id)] || null;
+  const canvasPrefill = ui.canvasPrefillByRoom?.[composerKey(room.id)] || null;
+  if (canvasDesign) {
+    const recipient = canvasDesign.leadId ? `@${nameOf(canvasDesign.leadId)}` : '主对话';
+    inlineQuoteItems.push(`<div class="composer-inline-quote is-canvas-design">
+      <div class="composer-quote-body">
+        <span class="task-anchor-badge">改页面</span>
+        <span class="composer-quote-text">调整画布（canvas/${esc(canvasDesign.file || 'index.html')}）· 定向交给 ${esc(recipient)}，不刷群聊流</span>
+      </div>
+      <button type="button" class="icon-button composer-quote-close" data-action="canvas-design-cancel" aria-label="退出改页面模式">${icon('close', 14)}</button>
+    </div>`);
+  } else if (canvasPrefill) {
+    inlineQuoteItems.push(`<div class="composer-inline-quote is-canvas-design">
+      <div class="composer-quote-body">
+        <span class="task-anchor-badge">画布指令</span>
+        <span class="composer-quote-text">定向发给 @${esc(canvasPrefill.targetName || nameOf(canvasPrefill.targetBotId))}（不串用原草稿）</span>
+      </div>
+      <button type="button" class="icon-button composer-quote-close" data-action="canvas-prefill-cancel" aria-label="取消画布预填并恢复原草稿">${icon('close', 14)}</button>
+    </div>`);
+  }
   if (anchoredTask) {
     inlineQuoteItems.push(`<div class="composer-inline-quote is-task">
       <div class="composer-quote-body">
@@ -283,8 +303,14 @@ function composerReplyState(room, selectedReply, work) {
   const dismissWaitingBtn = awaitingReplyGlow && Boolean(topPendingReply || hasTaskWaitingUser)
     ? `<button type="button" class="composer-dismiss-wait" data-action="dismiss-awaiting-reply" ${ui.dismissingRooms.has(composerKey(ui.roomId)) ? 'disabled' : ''} ${topPendingReply ? `data-msg-id="${esc(topPendingReply.message.id)}"` : ''} title="关闭等待回复（告诉 Bot 不用等）" aria-label="关闭等待回复"><span>不回复</span>${icon('close', 13)}</button>`
     : '';
-  const composerPlaceholder = isSummonHubRoom(room) && ui.hubCrossReply
-    ? `直接回复到「${ui.hubCrossReply.roomName}」…`
+  const canvasDesign = ui.canvasDesignModeByRoom?.[composerKey(room.id)] || null;
+  const canvasPrefill = ui.canvasPrefillByRoom?.[composerKey(room.id)] || null;
+  const composerPlaceholder = canvasDesign
+    ? `说说想怎么调整画布 ${canvasDesign.file || 'index.html'} 的布局、数据或交互…`
+    : canvasPrefill
+      ? `编辑后定向发送给 ${canvasPrefill.targetName || '负责伙伴'}…`
+      : isSummonHubRoom(room) && ui.hubCrossReply
+        ? `直接回复到「${ui.hubCrossReply.roomName}」…`
     : isSummonHubRoom(room) && ui.draftIdeaTweak
       ? '说说想怎么调整这条建议…'
       : selectedReply

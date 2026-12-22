@@ -10,6 +10,8 @@ function readMessageContent(input, actor, room, readMessage, redact) {
   if (typeof content !== 'string' || content.length > 16000) fail('消息正文须为不超过 16000 个字符的文本');
   let details = input.details === undefined || input.details === null ? '' : input.details;
   if (typeof details !== 'string' || details.length > 64000) fail('技术明细须为不超过 64000 个字符的文本');
+  let correctionNoteRaw = input.correction_note === undefined || input.correction_note === null ? '' : input.correction_note;
+  if (typeof correctionNoteRaw !== 'string' || correctionNoteRaw.length > 16000) fail('更正说明须为不超过 16000 个字符的文本');
   const prompt = normalizePrompt(input.prompt);
   const promptRes = normalizePromptResponse(input.prompt_response, room, readMessage);
   if (actor === 'user') {
@@ -20,7 +22,7 @@ function readMessageContent(input, actor, room, readMessage, redact) {
           : detectPlaintextSecret(sample, { strict: true }))
         : null
     );
-    let hit = checkSecret(content);
+    let hit = checkSecret(content) || checkSecret(correctionNoteRaw);
     if (!hit && promptRes?.value?.answers) {
       for (const ans of promptRes.value.answers) {
         if (!ans?.redacted && typeof ans?.custom_text === 'string' && ans.custom_text) {
@@ -39,9 +41,11 @@ function readMessageContent(input, actor, room, readMessage, redact) {
     const scrub = s => (typeof redact?.string === 'function' ? redact.string(s) : redactText(s));
     if (content) content = scrub(content);
     if (details) details = scrub(details);
+    if (correctionNoteRaw) correctionNoteRaw = scrub(correctionNoteRaw);
   }
   const trimmedDetails = details.trim();
-  return { content, trimmedDetails, prompt, promptRes };
+  const correctionNote = correctionNoteRaw.trim() || null;
+  return { content, trimmedDetails, correctionNote, prompt, promptRes };
 }
 
 export class MessageWriter {
@@ -58,7 +62,7 @@ export class MessageWriter {
   }
 
   prepare({ input, actor, room, userName, id, card }) {
-    const { content, trimmedDetails, prompt, promptRes } = readMessageContent(
+    const { content, trimmedDetails, correctionNote, prompt, promptRes } = readMessageContent(
       input, actor, room, msgId => rowMessage(this.messageRow.get(msgId), userName), this.redact,
     );
     const rawMentions = list(input.mentions, '@成员').map(member => identity(member).id);
@@ -85,12 +89,24 @@ export class MessageWriter {
     const forSessionId = input.for_session_id ? identifier(input.for_session_id, '关联会话 ID') : null;
     const [originRef] = input.origin_message_id === undefined ? [] : references([input.origin_message_id], '关联原消息', 'event');
     const originMessageId = originRef?.id ?? parent?.originMessageId ?? (parent?.senderId === 'user' ? parent.id : null);
+    const presentation = input.presentation === 'article' || input.presentation === 'bubble' ? input.presentation : null;
+    const [supersedesRef] = input.supersedes === undefined || input.supersedes === null ? [] : references([input.supersedes], '更正目标', 'event');
+    let supersedes = null;
+    if (supersedesRef) {
+      const targetMsg = rowMessage(this.messageRow.get(supersedesRef.id), userName);
+      if (targetMsg?.roomId !== id) fail('更正对象必须是同一会话的消息');
+      supersedes = targetMsg.id;
+    }
+    const directed = input.directed === true;
+    const quiet = input.quiet === true;
+    const canvasDesign = input.canvas_design === true;
     const internalOnly = !content.trim() && Boolean(trimmedDetails) && !attachments.length && !prompt && !promptRes && !card;
-    const taskId = input.task_id ? identifier(input.task_id, '关联任务 ID') : (parent?.taskId ?? null);
+    const taskId = canvasDesign ? null : (input.task_id ? identifier(input.task_id, '关联任务 ID') : (parent?.taskId ?? null));
     const awaitingReply = !internalOnly && (input.awaiting_reply === true || Boolean(prompt));
     return {
       content, trimmedDetails, prompt, promptRes, mentions, parent, refs, attachments,
       forSessionId, originMessageId, internalOnly, taskId, awaitingReply,
+      presentation, supersedes, correctionNote, directed, quiet, canvasDesign,
     };
   }
 
@@ -100,6 +116,7 @@ export class MessageWriter {
     const {
       internalOnly, originMessageId, trimmedDetails, mentions, parent, forSessionId,
       prompt, promptRes, awaitingReply, content, attachments, refs,
+      presentation, supersedes, correctionNote, directed, quiet, canvasDesign,
     } = draft;
     let { taskId } = draft;
     if (actor !== 'user' && actor !== 'system') {
@@ -128,6 +145,12 @@ export class MessageWriter {
       ...(forSessionId ? { forSessionId } : {}),
       ...(originMessageId ? { originMessageId } : {}),
       ...(taskId ? { taskId } : {}),
+      ...(presentation ? { presentation } : {}),
+      ...(supersedes ? { supersedes } : {}),
+      ...(correctionNote ? { correctionNote } : {}),
+      ...(directed ? { directed: true } : {}),
+      ...(quiet ? { quiet: true } : {}),
+      ...(canvasDesign ? { canvasDesign: true } : {}),
       ...(options.webhookNotify !== undefined ? { webhookNotify: Boolean(options.webhookNotify) } : {}),
       ...(options.webhookName ? { webhookName: options.webhookName } : {}),
       ...(card ? { card } : {}),

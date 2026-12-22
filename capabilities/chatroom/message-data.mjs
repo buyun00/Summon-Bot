@@ -226,7 +226,8 @@ export function rowMessage(row, userName) {
   const message = JSON.parse(row.data);
   const { id, roomId, senderId, senderName, content, details, createdAt, clientId, replyTo, replyAuthorId, callId,
     forSessionId, originMessageId, taskId, awaitingReply, prompt, promptResponse, promptAnswer, card, excludeFromContext,
-    roomKickoff, handoffSourceRoomId, detachedFromMessageId, foldedIntoRoomId } = message;
+    roomKickoff, handoffSourceRoomId, detachedFromMessageId, foldedIntoRoomId,
+    presentation, supersedes, correctionNote, directed, quiet, canvasDesign } = message;
   const author = message.author ?? message.source ?? identity(senderId);
   const resolvedSenderName = senderId === 'user'
     ? (typeof userName === 'string' && userName.trim() ? userName.trim() : '用户')
@@ -247,6 +248,12 @@ export function rowMessage(row, userName) {
     ...(forSessionId ? { forSessionId } : {}),
     ...(originMessageId ? { originMessageId } : {}),
     ...(taskId ? { taskId } : {}),
+    ...(presentation ? { presentation } : {}),
+    ...(supersedes ? { supersedes } : {}),
+    ...(correctionNote ? { correctionNote } : {}),
+    ...(directed ? { directed: true } : {}),
+    ...(quiet ? { quiet: true } : {}),
+    ...(canvasDesign ? { canvasDesign: true } : {}),
     ...(awaitingReply ? { awaitingReply: true } : {}),
     ...(prompt ? { prompt } : {}),
     ...(promptResponse ? { promptResponse } : {}),
@@ -267,6 +274,12 @@ export function messageEvent(message) {
     ...(message.forSessionId ? { for_session_id: message.forSessionId } : {}),
     ...(message.originMessageId ? { origin_message_id: message.originMessageId } : {}),
     ...(message.taskId ? { task_id: message.taskId } : {}),
+    ...(message.presentation ? { presentation: message.presentation } : {}),
+    ...(message.supersedes ? { supersedes: message.supersedes } : {}),
+    ...(message.correctionNote ? { correction_note: message.correctionNote } : {}),
+    ...(message.directed ? { directed: true } : {}),
+    ...(message.quiet ? { quiet: true } : {}),
+    ...(message.canvasDesign ? { canvas_design: true } : {}),
     ...(message.awaitingReply ? { awaiting_reply: true } : {}),
     ...(message.roomKickoff ? { room_kickoff: true } : {}),
     ...(message.handoffSourceRoomId ? { handoff_source_room_id: message.handoffSourceRoomId } : {}),

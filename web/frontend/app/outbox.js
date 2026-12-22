@@ -105,7 +105,9 @@ export async function sendLocalMessage(entry, scrollToEnd = false) {
     if (isShelvedRoom(roomById(entry.roomId))) {
       scheduleRefresh(120);
     }
-    markRepliedTasks(entry);
+    if (!entry.payload?.canvas_design && !message.canvasDesign) {
+      markRepliedTasks(entry);
+    }
     const targetBotId = preferredWorkingBotId(entry.roomId, receipt.deliveries, message.mentions);
     if (targetBotId) {
       ui.optimisticRoomWork[entry.roomId] = { botId: targetBotId, sentMessageId: message.id, startedAt: Date.now() };

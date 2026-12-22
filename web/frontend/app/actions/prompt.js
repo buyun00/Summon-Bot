@@ -1,7 +1,8 @@
-import { render } from '../commands.js';
+import { render, toast } from '../commands.js';
 import { $ } from '../dom.js';
 import { isExecPromptSecret, skipExecPromptCard, submitExecPromptCard } from '../execution-prompts.js';
 import { getPromptDraft, openSecretPromptModal, resolvePromptTarget, skipPromptCard, submitPromptCard } from '../prompts.js';
+import { loadOlderMessages } from '../room-data.js';
 import { ui } from '../state.js';
 
 export const promptActions = {
@@ -69,14 +70,23 @@ export const promptActions = {
     }
     return render();
   },
-  'jump-to-prompt-msg'({ element }) {
+  async 'jump-to-prompt-msg'({ element }) {
     const msgId = element.dataset.msgId;
     if (!msgId) return;
-    const anchor = $('.messages [data-message-id="' + CSS.escape(msgId) + '"]');
+    const findAnchor = () => $('.messages [data-message-id="' + CSS.escape(msgId) + '"]');
+    let anchor = findAnchor();
+    if (!anchor && ui.historyCursor) {
+      for (let attempt = 0; attempt < 2 && !anchor && ui.historyCursor; attempt++) {
+        try { await loadOlderMessages(); } catch { break; }
+        anchor = findAnchor();
+      }
+    }
     if (anchor) {
       anchor.scrollIntoView({ block: 'center', behavior: 'smooth' });
       anchor.classList.add('is-flash-highlight');
       setTimeout(() => anchor.classList.remove('is-flash-highlight'), 1400);
+    } else {
+      toast(ui.historyCursor ? '目标消息在更早历史中，请继续点击「更早的消息」加载' : '未在当前群历史中找到该消息');
     }
     return;
   },

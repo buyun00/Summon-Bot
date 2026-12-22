@@ -141,10 +141,53 @@ export class ToolArguments {
     }
     const targetRoomId = typeof args.to === 'string' ? args.to : args.to?.id;
     if (args.reply_to != null) args.reply_to = this.handles.resolve(args.reply_to, 'event', context, { roomId: targetRoomId });
+    if (args.supersedes != null) args.supersedes = this.handles.resolve(args.supersedes, 'event', context, { roomId: targetRoomId });
     if (args.origin_message_id != null) args.origin_message_id = this.handles.resolve(args.origin_message_id, 'event', context, { roomId: targetRoomId });
     if (args.task_id != null) args.task_id = this.handles.resolve(args.task_id, 'task', context, { roomId: targetRoomId });
     if (Array.isArray(args.mentions)) {
       args.mentions = args.mentions.map(item => (typeof item === 'string' ? this.handles.resolve(item, 'bot', context) : item));
+    }
+    if (Array.isArray(args.attachments)) {
+      args.attachments = args.attachments.map(rawItem => {
+        let item = rawItem;
+        if (typeof item === 'string') {
+          const trimmed = item.trim();
+          if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+            try {
+              const parsed = JSON.parse(trimmed);
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) item = parsed;
+            } catch {}
+          }
+        }
+        if (item && typeof item === 'object' && !Array.isArray(item)) {
+          const rawSrc = item.source && typeof item.source === 'object' && !Array.isArray(item.source) ? item.source : null;
+          const isWsObj = rawSrc?.kind === 'workspace'
+            || item.kind === 'workspace_file'
+            || (item.kind === 'workspace' && typeof item.path === 'string')
+            || (typeof item.workspace === 'string' && typeof item.path === 'string')
+            || (typeof item.workspace_id === 'string' && typeof item.path === 'string');
+          if (isWsObj) {
+            const wsHandle = rawSrc?.id ?? item.workspace_id ?? item.workspace ?? item.id ?? 'room';
+            const relPath = typeof item.path === 'string' ? item.path.trim() : '';
+            if (wsHandle && relPath) {
+              const resolvedWs = this.handles.resolve(wsHandle, 'workspace', context, { roomId: targetRoomId });
+              const cleanName = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : '';
+              return {
+                source: { kind: 'workspace', id: typeof resolvedWs === 'string' ? resolvedWs : resolvedWs.id },
+                path: relPath,
+                ...(cleanName ? { name: cleanName } : {}),
+              };
+            }
+          }
+          if (item.kind === 'file' && typeof item.id === 'string') {
+            return { kind: 'file', id: this.handles.resolve(item.id, 'file', context, { roomId: targetRoomId }) };
+          }
+        }
+        if (typeof item === 'string' && item.trim()) {
+          return this.handles.resolve(item, 'file', context, { roomId: targetRoomId });
+        }
+        return item;
+      });
     }
     if (Array.isArray(args.references)) {
       args.references = args.references.map(item => (

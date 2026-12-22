@@ -11,9 +11,10 @@ import {
   supersededGroupedFactChars,
 } from '../context/room-history.mjs';
 
-const SUPERSEDED_FACT_COMPACT_THRESHOLD_CHARS = 24_000;
+const COLD_SUPERSEDED_FACT_COMPACT_THRESHOLD_CHARS = 24_000;
+const HOT_SUPERSEDED_FACT_COMPACT_THRESHOLD_CHARS = 96_000;
 const LONG_IDLE_COMPACT_MS = 30 * 60_000;
-const COMPACT_HIGH_WATERMARK_RATIO = 0.65;
+const COMPACT_HIGH_WATERMARK_RATIO = 0.85;
 
 export function buildSystemMessage(base, sectionArgs) {
   const { shared, identity } = buildSystemSections(sectionArgs);
@@ -67,6 +68,20 @@ export async function prepareRequest(turn, request, compress) {
     const prompt = turn.boundary.publicRoom
       ? await fitRoomHistory(job, compress, system, promptTranscript, tail, inputBudget, turn.boundary, turn.calibrationRatio, currentUserName, callByModelId)
       : await engine.fit(job, compress, system, history, promptTranscript, tail, inputBudget, turn.boundary, turn.calibrationRatio, callByModelId);
+    // Freeze & persist any transcript-level compaction (Stages 0..4, including pruned_turn_ledger) at sameRun.length
+    // so subsequent turns stay strictly append-only and keep server-side Prompt Cache hot until the next ceiling hit.
+    if (isRoomConversation && Array.isArray(job.lastCompactedTranscript)) {
+      const runStartCount = inbox.run(runId)?.start_count ?? 1;
+      turn.compactPlan = {
+        prefixLen: sameRun.length,
+        fingerprint: transcriptSliceFingerprint(sameRun, sameRun.length),
+        authorizedView: turn.authorizedView,
+        prefixMessages: job.lastCompactedTranscript,
+        resumeStartCount: Math.max(turn.resumeCompactCheckedForStart, runStartCount),
+        persisted: false,
+      };
+      job.lastCompactedTranscript = null;
+    }
     turn.lastRawEstimate = contextTokens(prompt, 1);
     turn.lastPruneMeta = job.lastPruneMeta || null;
     check();
@@ -255,7 +270,10 @@ function selectPromptTranscript(turn, { sameRun, currentUserName, callByModelId 
     const runStartCount = inbox.run(runId)?.start_count ?? 1;
     const needsResumeCompact = runStartCount > 1 && turn.resumeCompactCheckedForStart < runStartCount;
     const activeSuffix = planValid ? sameRun.slice(turn.compactPlan.prefixLen) : sameRun;
-    const needsBloatCompact = !needsResumeCompact && supersededGroupedFactChars(activeSuffix, tail) >= SUPERSEDED_FACT_COMPACT_THRESHOLD_CHARS;
+    const bloatThreshold = isLongIdle
+      ? COLD_SUPERSEDED_FACT_COMPACT_THRESHOLD_CHARS
+      : HOT_SUPERSEDED_FACT_COMPACT_THRESHOLD_CHARS;
+    const needsBloatCompact = !needsResumeCompact && supersededGroupedFactChars(activeSuffix, tail) >= bloatThreshold;
     if ((isHighWatermark || isLongIdle) && (needsResumeCompact || needsBloatCompact)) {
       if (needsResumeCompact) turn.resumeCompactCheckedForStart = runStartCount;
       const compacted = compactResumedTranscript(currentEffectiveTranscript, tail, { callByModelId, keepRecentReads: 3 });

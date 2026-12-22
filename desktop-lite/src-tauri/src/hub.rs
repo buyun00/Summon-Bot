@@ -48,6 +48,7 @@ const RESPONSE_HEADERS: &[&str] = &[
     "last-modified",
     "retry-after",
     "x-summon-protocol",
+    "x-summon-revision",
 ];
 
 fn node_api(path: &str) -> Option<&str> {

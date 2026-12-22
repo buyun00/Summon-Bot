@@ -9,8 +9,31 @@ export function buildTimelineCtx(timeline) {
   const byId = new Map();
   const promptAnswers = new Map();
   const latestMentionByBot = new Map();
+  const supersededBy = new Map();
   for (const item of timeline || []) {
     if (item?.id) byId.set(item.id, item);
+    if (!item?._delivery && item?.supersedes) {
+      supersededBy.set(item.supersedes, {
+        messageId: item.id,
+        senderId: item.senderId,
+        senderName: item.senderName || nameOf(item.senderId),
+        note: item.correctionNote || '',
+      });
+    }
+  }
+  // Follow chained corrections (A -> B -> C) so jumping to the newer version lands on the latest effective message.
+  for (const [oldId, initial] of [...supersededBy.entries()]) {
+    let cur = initial;
+    const visited = new Set([oldId, cur.messageId]);
+    while (supersededBy.has(cur.messageId)) {
+      const next = supersededBy.get(cur.messageId);
+      if (!next || visited.has(next.messageId)) break;
+      visited.add(next.messageId);
+      cur = next;
+    }
+    if (cur !== initial) supersededBy.set(oldId, cur);
+  }
+  for (const item of timeline || []) {
     if (!item?._delivery && item?.promptResponse?.prompt_message_id && (item.promptResponse.skipped || item.promptResponse.answers?.length)) {
       const pid = item.promptResponse.prompt_message_id;
       if (!promptAnswers.has(pid)) {
@@ -34,7 +57,7 @@ export function buildTimelineCtx(timeline) {
     ...(ui.roomActivities || []).filter(a => a.phase && a.phase !== 'fast_read').map(a => a.bot_id),
     ...(ui.roomExecutions || []).filter(e => LIVE_EXEC_STATUSES.has(e.status)).map(e => e.execution_actor?.id || e.bot_id),
   ].filter(Boolean));
-  return { byId, promptAnswers, latestMentionByBot, activeBots };
+  return { byId, promptAnswers, latestMentionByBot, supersededBy, activeBots };
 }
 
 export function findPromptAnswer(message, timeline, ctx = null) {

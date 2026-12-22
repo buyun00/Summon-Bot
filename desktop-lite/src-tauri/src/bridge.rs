@@ -216,7 +216,9 @@ impl Bridge {
             "x-content-type-options",
             HeaderValue::from_static("nosniff"),
         );
-        headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
+        headers
+            .entry("x-frame-options")
+            .or_insert(HeaderValue::from_static("DENY"));
         headers.insert("referrer-policy", HeaderValue::from_static("same-origin"));
         headers.insert(
             "cross-origin-resource-policy",
@@ -239,7 +241,7 @@ impl Bridge {
             let policy = format!(
                 "default-src 'none'; script-src 'self' 'nonce-{nonce}'; script-src-attr 'none'; \
                  style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; \
-                 font-src 'self' data:; connect-src 'self'; worker-src 'none'; frame-src 'none'; \
+                 font-src 'self' data:; connect-src 'self'; worker-src 'none'; frame-src 'self'; \
                  frame-ancestors 'none'; form-action 'none'; object-src 'none'; base-uri 'none'"
             );
             // Replace the one-use native value with a host-only session cookie before
@@ -255,6 +257,26 @@ impl Bridge {
                 .header(header::SET_COOKIE, cookie)
                 .header("content-security-policy", policy)
                 .body(full(index))
+                .ok();
+        }
+        if path == "/__canvas_frame" {
+            const CANVAS_FRAME_HTML: &str = "<!doctype html><html><head><meta charset=\"utf-8\"></head><body><script>\
+window.addEventListener('message',function onBoot(ev){\
+if(!ev.data||typeof ev.data.summonCanvasHtml!=='string')return;\
+window.removeEventListener('message',onBoot);\
+document.open();document.write(ev.data.summonCanvasHtml);document.close();\
+});\
+if(window.parent)window.parent.postMessage({summonCanvasFrameReady:true},'*');\
+</script></body></html>";
+            const CANVAS_FRAME_CSP: &str = "sandbox allow-scripts; default-src 'none'; \
+script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline' blob:; \
+img-src data: blob:; media-src blob:; font-src data: blob:; connect-src 'none'; \
+form-action 'none'; frame-ancestors 'self'";
+            return Response::builder()
+                .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+                .header("x-frame-options", "SAMEORIGIN")
+                .header("content-security-policy", CANVAS_FRAME_CSP)
+                .body(full(CANVAS_FRAME_HTML))
                 .ok();
         }
         if path.starts_with("/api/") || path.contains('%') {

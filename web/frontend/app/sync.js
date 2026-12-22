@@ -11,6 +11,7 @@ import {
   loadRoomDetails, loadRoomMemory, loadRoomMessages, loadSummonDetail, projectRoomSnapshot,
   requestSyncedSnapshot, restoreRoomMessages,
 } from './room-data.js';
+import { notifyRoomCanvasEvent } from './room-canvas/sandbox-host.js';
 import { homeOrg, persistClientSession, saveHomeOrg } from './session.js';
 import { renderModelsView } from './settings.js';
 import {
@@ -233,7 +234,13 @@ export function syncActiveView(change) {
     void handleFocusDetached(change);
     return;
   }
-  if (!change?.roomId || change.roomId === ui.roomId) scheduleRoomRead();
+  if (!change?.roomId || change.roomId === ui.roomId) {
+    scheduleRoomRead();
+    const evType = change?.type || 'message';
+    if (ui.roomId && ['message', 'room', 'execution', 'file', 'change', 'state'].includes(evType)) {
+      notifyRoomCanvasEvent(ui.roomId, evType, change || null);
+    }
+  }
   scheduleRefresh(change?.roomId ? 1500 : 350);
 }
 
@@ -438,7 +445,7 @@ async function handshake() {
       }
     };
     stream.onmessage = onStream;
-    for (const type of ['change', 'state', 'message', 'room', 'room_memory', 'inference_speed', 'models.usage', 'focus_detached', 'delivery', 'execution', 'onboarding', 'workspace', 'engine', 'user_profile', 'host_profile', 'host_experience', 'ui_preferences', 'field', 'proactive_settings']) stream.addEventListener(type, onStream);
+    for (const type of ['change', 'state', 'message', 'room', 'file', 'room_memory', 'inference_speed', 'models.usage', 'focus_detached', 'delivery', 'execution', 'onboarding', 'workspace', 'engine', 'user_profile', 'host_profile', 'host_experience', 'ui_preferences', 'field', 'proactive_settings']) stream.addEventListener(type, onStream);
     stream.onerror = () => { ui.streamConnected = false; scheduleRefresh(); };
   }
   return true;

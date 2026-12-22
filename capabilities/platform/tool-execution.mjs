@@ -101,7 +101,52 @@ function write(changes, name, args, context, call, workspaceFile, postCommit = n
     changes.calls.bind(call.id, { target: { kind: 'room', id } });
     return changes.getRoom().configureRoom(id, { ...args, add_members: members(args.add_members), remove_members: members(args.remove_members) }, actor.id);
   }
-  if (name === 'send') return changes.messages.send(args, context, call);
+  if (name === 'send') {
+    let sendArgs = args;
+    if (Array.isArray(workspaceFile?.sendAttachments) && workspaceFile.sendAttachments.length) {
+      const targetRoomId = idOf(args.to, 'room');
+      const roomSpace = { kind: 'room', id: targetRoomId };
+      const filesSvc = changes.getFiles();
+      const existingByPath = new Map(
+        (filesSvc._cachedMetadata?.().bySpace?.get(`room:${targetRoomId}`) || []).map(f => [f.path, f]),
+      );
+      const usedPaths = new Set();
+      const disambiguatePath = (basePath, sourcePath, explicitName) => {
+        const splitExt = p => {
+          const slash = p.lastIndexOf('/');
+          const dot = p.lastIndexOf('.');
+          return dot > slash + 1 ? [p.slice(0, dot), p.slice(dot)] : [p, ''];
+        };
+        const cleanRel = String(sourcePath || '').replace(/[\\:\p{Cc}]/gu, '_').split('/').filter(part => part && part !== '.' && part !== '..').join('/');
+        // Explicit name updates an existing room file if not already used in this message batch.
+        if (explicitName && !usedPaths.has(basePath)) return basePath;
+        if (!usedPaths.has(basePath) && !existingByPath.has(basePath)) return basePath;
+        if (cleanRel && !usedPaths.has(cleanRel) && !existingByPath.has(cleanRel)) return cleanRel;
+        const seed = (!explicitName && cleanRel) ? cleanRel : basePath;
+        const [stem, ext] = splitExt(seed);
+        for (let n = 2; n < 1000; n++) {
+          const candidate = `${stem}-${n}${ext}`;
+          if (!usedPaths.has(candidate) && !existingByPath.has(candidate)) return candidate;
+        }
+        return `${stem}-${Date.now()}${ext}`;
+      };
+      const nextAttachments = [...(args.attachments || [])];
+      for (const item of workspaceFile.sendAttachments) {
+        const resolvedPath = disambiguatePath(item.saveArgs.path, item.sourcePath, item.explicitName);
+        usedPaths.add(resolvedPath);
+        const existing = item.explicitName ? existingByPath.get(resolvedPath) : null;
+        const savePayload = existing
+          ? { ...item.saveArgs, path: resolvedPath, space: roomSpace, revision: existing.revision }
+          : { ...item.saveArgs, path: resolvedPath, space: roomSpace };
+        const saved = filesSvc.save(savePayload, context, `${call.id}:att:${item.index}`, item.collected);
+        existingByPath.set(saved.path, saved);
+        changes.emit('file', saved.ref);
+        nextAttachments[item.index] = saved.ref;
+      }
+      sendArgs = { ...args, attachments: nextAttachments };
+    }
+    return changes.messages.send(sendArgs, context, call);
+  }
   if (name === 'save_file') {
     const file = changes.getFiles().save(args, context, call.id, workspaceFile);
     changes.calls.bind(call.id, { target: file.ref });
@@ -378,6 +423,42 @@ export class ToolExecutor {
             await changes.models.ensureBotModelVision(binding);
           }
           if (name === 'create_bot') return createBot(changes, args, context, record, trackedActivity);
+          break;
+        }
+        case 'send': {
+          if (Array.isArray(args.attachments) && args.attachments.some(att => att && typeof att === 'object' && att.source?.kind === 'workspace')) {
+            const targetRoomId = idOf(args.to, 'room');
+            const roomSpace = { kind: 'room', id: targetRoomId };
+            const wsItems = [];
+            const basenameCounts = new Map();
+            for (let index = 0; index < args.attachments.length; index++) {
+              const att = args.attachments[index];
+              if (!att || typeof att !== 'object' || att.source?.kind !== 'workspace') continue;
+              const explicitName = typeof att.name === 'string' && Boolean(att.name.trim());
+              const base = (explicitName ? att.name.trim() : att.path.split('/').filter(Boolean).pop() || 'attachment')
+                .replace(/[\\:\p{Cc}]/gu, '_');
+              const safeBase = base.split('/').filter(part => part && part !== '.' && part !== '..').join('/') || 'attachment';
+              if (!explicitName) basenameCounts.set(safeBase, (basenameCounts.get(safeBase) || 0) + 1);
+              wsItems.push({ index, att, explicitName, safeBase });
+            }
+            const sendAttachments = [];
+            for (const { index, att, explicitName, safeBase } of wsItems) {
+              const useRelPath = !explicitName && (basenameCounts.get(safeBase) || 0) > 1;
+              const rawPath = useRelPath
+                ? String(att.path || '').replace(/[\\:\p{Cc}]/gu, '_').split('/').filter(part => part && part !== '.' && part !== '..').join('/') || safeBase
+                : safeBase;
+              const saveArgs = {
+                space: roomSpace,
+                path: rawPath,
+                content_or_source: { source: att.source, path: att.path },
+              };
+              const read = fileWrites.collectWorkspaceSource(saveArgs, context);
+              const collected = await read.pending;
+              fileWrites.verifyWorkspaceSource(read, collected, saveArgs, context);
+              sendAttachments.push({ index, saveArgs, collected, sourcePath: att.path, explicitName });
+            }
+            workspaceFile = { sendAttachments };
+          }
           break;
         }
         case 'save_file': {

@@ -282,6 +282,7 @@ export class Files {
         'Content-Disposition': `${disposition}; filename="file"; filename*=UTF-8''${encodedName}`,
         'Cache-Control': preview && ['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext) ? 'private, max-age=300' : 'private, no-store',
         'X-Content-Type-Options': 'nosniff',
+        'X-Summon-Revision': String(Math.round(info.mtimeMs * 1000)),
         'Content-Security-Policy': csp,
         'Referrer-Policy': 'no-referrer',
       },
@@ -308,7 +309,14 @@ export class Files {
         const info = await stat(checked);
         if (!info.isDirectory() && !info.isFile()) continue;
         if (items.length === limit) { more = true; break; }
-        items.push({ name, path, kind: info.isDirectory() ? 'directory' : 'file', read: info.isDirectory() ? { ref, directory: path } : { ref, path } });
+        items.push({
+          name,
+          path,
+          kind: info.isDirectory() ? 'directory' : 'file',
+          mtime_ms: Math.round(info.mtimeMs),
+          size: info.isFile() ? info.size : 0,
+          read: info.isDirectory() ? { ref, directory: path } : { ref, path },
+        });
       } catch (error) {
         if (error.status === 400 || error.status === 403 || ['ENOENT', 'EACCES', 'EPERM', 'ENOTDIR'].includes(error.code)) continue;
         throw error;
@@ -338,6 +346,18 @@ export class Files {
       const before = lstatSync(target, { throwIfNoEntry: false });
       if (before && !before.isFile()) reject('file_write_forbidden', 'Select a regular project file', 403);
       if (args.revision !== undefined) assertRevision(before ? Math.round(before.mtimeMs * 1000) : null, args.revision);
+      const canvasMatch = before ? path.match(/^canvas\/([^/]+)\.html?$/i) : null;
+      if (canvasMatch) {
+        const prevBytes = readFileSync(target);
+        const historyDir = join(parent, '.history');
+        const histStat = lstatSync(historyDir, { throwIfNoEntry: false });
+        if (histStat && !histStat.isDirectory()) reject('file_write_forbidden', 'canvas/.history must be a directory', 403);
+        mkdirSync(historyDir, { recursive: true });
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        const backupPath = join(historyDir, `${canvasMatch[1]}.${stamp}-${randomUUID().slice(0, 6)}.html`);
+        const bfd = openSync(backupPath, 'wx', 0o600);
+        try { writeFileSync(bfd, prevBytes); } finally { closeSync(bfd); }
+      }
       const temporary = join(parent, '.summon-' + randomUUID() + '.tmp');
       const fd = openSync(temporary, 'wx', before?.mode ?? 0o600);
       let committed = false;

@@ -134,7 +134,12 @@ export function collectRoomPendingActions(room) {
   const structured = [];
   const pending = room.pending_prompt;
   const openReply = pending?.kind === 'reply' ? { type: 'reply', kind: 'reply', message: {
-    id: pending.message_id, senderId: pending.sender_id, senderName: pending.sender_name,
+    id: pending.message_id,
+    senderId: pending.sender_id,
+    senderName: pending.sender_name,
+    title: pending.title || '',
+    content: pending.content || pending.preview || '',
+    preview: pending.preview || '',
   } } : null;
   for (let i = timeline.length - 1; i >= 0; i--) {
     const msg = timeline[i];

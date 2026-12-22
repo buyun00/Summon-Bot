@@ -343,26 +343,73 @@ function segmentTranscriptUnits(messages) {
 
 const ACTION_RECEIPT_TOOLS = new Set(['send', 'open_session', 'send_input', 'stop_session', 'update_task', 'save_file']);
 
-function foldOversizedToolAndCallResults(messages, keepRecentGroups = 4, callByModelId = null, { threshold = 1200, maxPreview = 520, forceAll = false } = {}) {
-  const units = segmentTranscriptUnits(messages);
-  const toolGroupIndices = [];
-  const callFactIndices = [];
-  for (let u = 0; u < units.length; u++) {
-    if (units[u].kind === 'tool_group') toolGroupIndices.push(u);
-    else if (units[u].messages[0]?.runtime_fact && units[u].messages[0]?.content?.[0]?.text?.startsWith('{"type":"call_result"')) {
-      callFactIndices.push(u);
+function transcriptUnitKey(unit) {
+  if (!unit) return null;
+  if (unit.kind === 'tool_group') {
+    if (Array.isArray(unit.callIds) && unit.callIds.length) return `tg:${unit.callIds.join(',')}`;
+    const first = unit.messages?.[0];
+    return `tg:${first?.timestamp || 0}:${(unit.toolNames || []).join(',')}`;
+  }
+  if (unit.kind === 'orphan_tool_result') {
+    const first = unit.messages?.[0];
+    return `otr:${first?.toolCallId || first?.timestamp || 0}`;
+  }
+  const first = unit.messages?.[0];
+  if (first?.runtime_fact && typeof first?.content?.[0]?.text === 'string' && first.content[0].text.startsWith('{"type":"call_result"')) {
+    try {
+      const parsed = JSON.parse(first.content[0].text);
+      if (parsed?.call_id) return `cf:${parsed.call_id}`;
+    } catch {}
+    const orig = Array.isArray(first.origin_event_ids) && first.origin_event_ids.length ? first.origin_event_ids.join(',') : (first.timestamp || 0);
+    return `cf:${orig}`;
+  }
+  return null;
+}
+
+function readWatermarkEntries(wm) {
+  const map = new Map();
+  if (!wm || typeof wm !== 'object') return map;
+  const fallbackThreshold = Number.isFinite(wm.threshold) ? wm.threshold : 1200;
+  const fallbackMaxPreview = Number.isFinite(wm.maxPreview) ? wm.maxPreview : 520;
+  if (wm.folded_entries && typeof wm.folded_entries === 'object') {
+    for (const [key, cfg] of Object.entries(wm.folded_entries)) {
+      if (!key) continue;
+      map.set(key, {
+        threshold: Number.isFinite(cfg?.threshold) ? cfg.threshold : fallbackThreshold,
+        maxPreview: Number.isFinite(cfg?.maxPreview) ? cfg.maxPreview : fallbackMaxPreview,
+      });
     }
   }
-  const protectedGroups = keepRecentGroups > 0 ? new Set(toolGroupIndices.slice(-keepRecentGroups)) : new Set();
-  const protectedCallFacts = keepRecentGroups > 0 ? new Set(callFactIndices.slice(-keepRecentGroups)) : new Set();
+  if (Array.isArray(wm.folded_keys)) {
+    for (const key of wm.folded_keys) {
+      if (key && !map.has(key)) map.set(key, { threshold: fallbackThreshold, maxPreview: fallbackMaxPreview });
+    }
+  }
+  return map;
+}
+
+export function applyPersistedFoldWatermark(job, messages, callByModelId = null) {
+  const run = job?.inbox?.run?.(job.runId);
+  const wm = run?.fold_watermark;
+  const entries = readWatermarkEntries(wm);
+  if (!entries.size || !Array.isArray(messages) || !messages.length) {
+    return { messages, foldedAny: false, watermark: null };
+  }
+  const units = segmentTranscriptUnits(messages);
   let foldedAny = false;
   const next = [];
-  for (let u = 0; u < units.length; u++) {
-    const unit = units[u];
-    if (unit.kind === 'tool_group' && !protectedGroups.has(u)) {
+  for (const unit of units) {
+    const key = transcriptUnitKey(unit);
+    const cfg = key ? entries.get(key) : null;
+    if (!cfg) {
+      next.push(...unit.messages);
+      continue;
+    }
+    const { threshold, maxPreview } = cfg;
+    if (unit.kind === 'tool_group') {
       for (const msg of unit.messages) {
         if (msg?.role === 'toolResult') {
-          const folded = foldToolResultMessage(msg, callByModelId, { threshold, maxPreview, force: forceAll });
+          const folded = foldToolResultMessage(msg, callByModelId, { threshold, maxPreview, force: false });
           if (folded) {
             foldedAny = true;
             next.push(folded);
@@ -374,14 +421,14 @@ function foldOversizedToolAndCallResults(messages, keepRecentGroups = 4, callByM
       continue;
     }
     if (unit.kind === 'orphan_tool_result') {
-      const folded = foldToolResultMessage(unit.messages[0], callByModelId, { threshold, maxPreview, force: forceAll });
+      const folded = foldToolResultMessage(unit.messages[0], callByModelId, { threshold, maxPreview, force: false });
       if (folded) {
         foldedAny = true;
         next.push(folded);
         continue;
       }
     }
-    if (!protectedCallFacts.has(u) && unit.messages[0]?.runtime_fact) {
+    if (unit.messages[0]?.runtime_fact) {
       const compacted = foldOversizedCallResultFact(unit.messages[0]);
       if (compacted) {
         foldedAny = true;
@@ -391,7 +438,99 @@ function foldOversizedToolAndCallResults(messages, keepRecentGroups = 4, callByM
     }
     next.push(...unit.messages);
   }
-  return { messages: next, foldedAny };
+  return { messages: next, foldedAny, watermark: wm };
+}
+
+function persistFoldWatermark(job, stage, foldedKeys, { threshold, maxPreview }, activeKeys = null) {
+  if (!job?.inbox?.putRun || !job?.runId || !foldedKeys.length) return;
+  try {
+    const prev = job.inbox.run?.(job.runId)?.fold_watermark;
+    const prevMap = readWatermarkEntries(prev);
+    const nextEntries = {};
+    for (const [key, cfg] of prevMap.entries()) {
+      if (!activeKeys || activeKeys.has(key)) nextEntries[key] = cfg;
+    }
+    for (const key of foldedKeys) {
+      if (key && !(key in nextEntries)) {
+        nextEntries[key] = { threshold, maxPreview };
+      }
+    }
+    const mergedKeys = Object.keys(nextEntries);
+    job.inbox.putRun({
+      id: job.runId,
+      fold_watermark: {
+        stage: Math.max(Number(prev?.stage || 0), stage),
+        threshold: prev?.threshold ? Math.min(prev.threshold, threshold) : threshold,
+        maxPreview: prev?.maxPreview ? Math.min(prev.maxPreview, maxPreview) : maxPreview,
+        folded_entries: nextEntries,
+        folded_keys: mergedKeys,
+      },
+    });
+  } catch {}
+}
+
+function foldOversizedToolAndCallResults(messages, keepRecentGroups = 4, callByModelId = null, { threshold = 1200, maxPreview = 520, forceAll = false, preservedEntries = null } = {}) {
+  const units = segmentTranscriptUnits(messages);
+  const activeKeys = new Set();
+  const toolGroupIndices = [];
+  const callFactIndices = [];
+  for (let u = 0; u < units.length; u++) {
+    const key = transcriptUnitKey(units[u]);
+    if (key) activeKeys.add(key);
+    if (units[u].kind === 'tool_group') toolGroupIndices.push(u);
+    else if (units[u].messages[0]?.runtime_fact && units[u].messages[0]?.content?.[0]?.text?.startsWith('{"type":"call_result"')) {
+      callFactIndices.push(u);
+    }
+  }
+  const protectedGroups = keepRecentGroups > 0 ? new Set(toolGroupIndices.slice(-keepRecentGroups)) : new Set();
+  const protectedCallFacts = keepRecentGroups > 0 ? new Set(callFactIndices.slice(-keepRecentGroups)) : new Set();
+  let foldedAny = false;
+  const foldedKeys = [];
+  const next = [];
+  for (let u = 0; u < units.length; u++) {
+    const unit = units[u];
+    const key = transcriptUnitKey(unit);
+    const unitCfg = key && preservedEntries?.get?.(key) ? preservedEntries.get(key) : null;
+    const effThreshold = unitCfg ? unitCfg.threshold : threshold;
+    const effMaxPreview = unitCfg ? unitCfg.maxPreview : maxPreview;
+    if (unit.kind === 'tool_group' && !protectedGroups.has(u)) {
+      let unitFolded = false;
+      for (const msg of unit.messages) {
+        if (msg?.role === 'toolResult') {
+          const folded = foldToolResultMessage(msg, callByModelId, { threshold: effThreshold, maxPreview: effMaxPreview, force: forceAll });
+          if (folded) {
+            foldedAny = true;
+            unitFolded = true;
+            next.push(folded);
+            continue;
+          }
+        }
+        next.push(msg);
+      }
+      if (unitFolded && key) foldedKeys.push(key);
+      continue;
+    }
+    if (unit.kind === 'orphan_tool_result') {
+      const folded = foldToolResultMessage(unit.messages[0], callByModelId, { threshold: effThreshold, maxPreview: effMaxPreview, force: forceAll });
+      if (folded) {
+        foldedAny = true;
+        if (key) foldedKeys.push(key);
+        next.push(folded);
+        continue;
+      }
+    }
+    if (!protectedCallFacts.has(u) && unit.messages[0]?.runtime_fact) {
+      const compacted = foldOversizedCallResultFact(unit.messages[0]);
+      if (compacted) {
+        foldedAny = true;
+        if (key) foldedKeys.push(key);
+        next.push(compacted);
+        continue;
+      }
+    }
+    next.push(...unit.messages);
+  }
+  return { messages: next, foldedAny, foldedKeys, activeKeys };
 }
 
 function buildPrunedLedgerEntry(unit, callByModelId = null) {
@@ -464,6 +603,44 @@ function buildContinuationState(job, compactedUnits, retainedCallIds) {
   };
 }
 
+function extractPriorLedgerEntries(msg) {
+  const raw = msg?.content?.[0]?.text;
+  if (typeof raw !== 'string' || !raw.startsWith('{"type":"pruned_turn_ledger"')) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed?.summarized_turns) ? parsed.summarized_turns : null;
+  } catch {
+    return null;
+  }
+}
+
+function collectRetainedCallResultIds(messages) {
+  const ids = new Set();
+  for (const msg of messages || []) {
+    if (!msg?.runtime_fact) continue;
+    const raw = msg.content?.[0]?.text;
+    if (typeof raw !== 'string' || !raw.startsWith('{"type":"call_result"')) continue;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed?.call_id) ids.add(parsed.call_id);
+    } catch {}
+  }
+  return ids;
+}
+
+function isRedundantCallReceiptStub(msg, coveredCallIds) {
+  if (!coveredCallIds?.size || !msg || msg.role !== 'user' || !Array.isArray(msg.origin_event_ids) || !msg.origin_event_ids.length) return false;
+  const raw = msg.content?.[0]?.text;
+  if (typeof raw !== 'string' || !raw.startsWith('{"type":"current_event"')) return false;
+  try {
+    const parsed = JSON.parse(raw);
+    const ev = parsed?.event;
+    return Boolean(ev?.type === 'call.receipt' && ev?.see_fact === 'call_result' && ev?.call_id && coveredCallIds.has(ev.call_id));
+  } catch {
+    return false;
+  }
+}
+
 export function pruneOversizedTranscript(job, transcript, tail, stageOrKeep = 0, callByModelId = null) {
   // Progressive action-preserving pruning stages (0 -> 1 -> 2 -> 3 -> 4):
   // 0: Deduplicate superseded grouped runtime_fact snapshots only.
@@ -495,35 +672,38 @@ export function pruneOversizedTranscript(job, transcript, tail, stageOrKeep = 0,
     const deduped = deduplicateGroupedFacts(transcript, tail);
     if (deduped.removed > 0) {
       return finish(
-        { transcript: deduped.messages, privateTurn: [...deduped.messages, ...tail], collapsedAll: false, nextStage: 1 },
+        { transcript: deduped.messages, compactedPrefix: deduped.messages, privateTurn: [...deduped.messages, ...tail], collapsedAll: false, nextStage: 1 },
         0, 'deduplicate_grouped_facts',
       );
     }
   }
 
   const base = deduplicateGroupedFacts(transcript, tail).messages;
+  const preservedEntries = readWatermarkEntries(job?.inbox?.run?.(job.runId)?.fold_watermark);
 
   if (stage <= 1) {
-    const folded = foldOversizedToolAndCallResults(base, 4, callByModelId, { threshold: 1200, maxPreview: 520 });
+    const folded = foldOversizedToolAndCallResults(base, 4, callByModelId, { threshold: 1200, maxPreview: 520, preservedEntries });
     if (folded.foldedAny || base.length < transcript.length) {
+      persistFoldWatermark(job, 1, folded.foldedKeys, { threshold: 1200, maxPreview: 520 }, folded.activeKeys);
       return finish(
-        { transcript: folded.messages, privateTurn: [...folded.messages, ...tail], collapsedAll: false, nextStage: 2 },
+        { transcript: folded.messages, compactedPrefix: folded.messages, privateTurn: [...folded.messages, ...tail], collapsedAll: false, nextStage: 2 },
         1, 'fold_older_tools_keep_4',
       );
     }
   }
 
   if (stage <= 2) {
-    const folded2 = foldOversizedToolAndCallResults(base, 2, callByModelId, { threshold: 800, maxPreview: 360 });
+    const folded2 = foldOversizedToolAndCallResults(base, 2, callByModelId, { threshold: 800, maxPreview: 360, preservedEntries });
     if (folded2.foldedAny) {
+      persistFoldWatermark(job, 2, folded2.foldedKeys, { threshold: 800, maxPreview: 360 }, folded2.activeKeys);
       return finish(
-        { transcript: folded2.messages, privateTurn: [...folded2.messages, ...tail], collapsedAll: false, nextStage: 3 },
+        { transcript: folded2.messages, compactedPrefix: folded2.messages, privateTurn: [...folded2.messages, ...tail], collapsedAll: false, nextStage: 3 },
         2, 'fold_older_tools_keep_2',
       );
     }
   }
 
-  const foldedBase = foldOversizedToolAndCallResults(base, 2, callByModelId, { threshold: 800, maxPreview: 360 }).messages;
+  const foldedBase = foldOversizedToolAndCallResults(base, 2, callByModelId, { threshold: 800, maxPreview: 360, preservedEntries }).messages;
   const units = segmentTranscriptUnits(foldedBase);
   const actionIndices = [];
   let lastActionReceiptIdx = -1;
@@ -539,11 +719,23 @@ export function pruneOversizedTranscript(job, transcript, tail, stageOrKeep = 0,
   if (stage <= 3) {
     const keepActionUnits = new Set(actionIndices.slice(-2));
     if (lastActionReceiptIdx >= 0) keepActionUnits.add(lastActionReceiptIdx);
+    const coveredCallIds = collectRetainedCallResultIds(foldedBase);
     const retainedMessages = [];
+    const priorLedgerEntries = [];
     const summarizedLedger = [];
     const retainedCallIds = [];
     for (let u = 0; u < units.length; u++) {
       const unit = units[u];
+      const priorLedger = unit.kind === 'other' && unit.messages.length === 1
+        ? extractPriorLedgerEntries(unit.messages[0])
+        : null;
+      if (priorLedger) {
+        priorLedgerEntries.push(...priorLedger);
+        continue;
+      }
+      if (unit.kind === 'essential' && unit.messages.length === 1 && isRedundantCallReceiptStub(unit.messages[0], coveredCallIds)) {
+        continue;
+      }
       const keep = unit.kind === 'essential' || unit.unfinished || keepActionUnits.has(u);
       if (keep) {
         retainedMessages.push(...unit.messages);
@@ -553,13 +745,15 @@ export function pruneOversizedTranscript(job, transcript, tail, stageOrKeep = 0,
         if (entry) summarizedLedger.push(entry);
       }
     }
-    const ledgerNotice = summarizedLedger.length
-      ? [textMessage({ type: 'pruned_turn_ledger', summarized_turns: summarizedLedger.slice(-24) })]
+    const mergedLedger = [...priorLedgerEntries, ...summarizedLedger];
+    const ledgerNotice = mergedLedger.length
+      ? [textMessage({ type: 'pruned_turn_ledger', summarized_turns: mergedLedger.slice(-24) })]
       : [];
-    const privateTurn = [...ledgerNotice, ...retainedMessages, ...tail];
+    const compactedPrefix = [...ledgerNotice, ...retainedMessages];
+    const privateTurn = [...compactedPrefix, ...tail];
     if (summarizedLedger.length > 0 || retainedMessages.length < foldedBase.length) {
       return finish(
-        { transcript: retainedMessages, privateTurn, collapsedAll: false, nextStage: 4 },
+        { transcript: retainedMessages, compactedPrefix, privateTurn, collapsedAll: false, nextStage: 4 },
         3, 'summarize_older_keep_recent_actions', retainedCallIds,
       );
     }
@@ -574,11 +768,20 @@ export function pruneOversizedTranscript(job, transcript, tail, stageOrKeep = 0,
     if (tightUnits[u].kind === 'tool_group' || tightUnits[u].kind === 'assistant_text') tightActionIndices.push(u);
   }
   const keepLastUnit = new Set(tightActionIndices.slice(-1));
+  const coveredTightCallIds = collectRetainedCallResultIds(base);
   const emergencyMessages = [];
   const droppedUnits = [];
   const retainedCallIds = [];
   for (let u = 0; u < tightUnits.length; u++) {
     const unit = tightUnits[u];
+    if (unit.kind === 'other' && unit.messages.length === 1 && extractPriorLedgerEntries(unit.messages[0])) {
+      droppedUnits.push(unit);
+      continue;
+    }
+    if (unit.kind === 'essential' && unit.messages.length === 1 && isRedundantCallReceiptStub(unit.messages[0], coveredTightCallIds)) {
+      droppedUnits.push(unit);
+      continue;
+    }
     if (unit.kind === 'essential' || unit.unfinished || keepLastUnit.has(u)) {
       emergencyMessages.push(...unit.messages);
       if (unit.callIds?.length) retainedCallIds.push(...unit.callIds);
@@ -587,13 +790,16 @@ export function pruneOversizedTranscript(job, transcript, tail, stageOrKeep = 0,
     }
   }
   const continuationState = buildContinuationState(job, droppedUnits, retainedCallIds);
-  const privateTurn = [
+  const compactedPrefix = [
     textMessage(continuationState),
     ...emergencyMessages,
+  ];
+  const privateTurn = [
+    ...compactedPrefix,
     ...tail,
   ];
   return finish(
-    { transcript: emergencyMessages, privateTurn, collapsedAll: true, nextStage: 5 },
+    { transcript: emergencyMessages, compactedPrefix, privateTurn, collapsedAll: true, nextStage: 5 },
     4, 'emergency_continuation_compact', retainedCallIds, continuationState,
   );
 }
@@ -691,14 +897,21 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
     ...roomChatMessage(event, userName),
     public_event_id: event.id,
   }));
-  let currentTranscript = transcript;
+  // Re-apply previously frozen fold watermark first so the historical prefix stays byte-stable across turns
+  // (pure append without sliding-window Prompt Cache busting) until the active budget is crossed again.
+  const initialFold = applyPersistedFoldWatermark(job, transcript, callByModelId);
+  let currentTranscript = initialFold.messages;
   let privateTurn = [...currentTranscript, ...normalizedTail];
   let summary = publicRoom.summary;
   let start = 0;
   let pruneStage = 0;
-  let lastPruneMeta = null;
+  let lastPruneMeta = initialFold.foldedAny
+    ? { stage: initialFold.watermark?.stage ?? 1, reason: 'cached_fold_watermark', retained_call_ids: [], continuation_saved: false }
+    : null;
   let lastContinuationState = null;
+  let compactedTranscriptPrefix = null;
   job.lastPruneMeta = null;
+  job.lastCompactedTranscript = null;
 
   while (true) {
     while (start < history.length && history[start].sequence <= (summary?.sequence ?? 0)) start++;
@@ -735,6 +948,7 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
     if (contextTokens(fixed, calibrationRatio) + contextTokens(suffix, calibrationRatio) <= effectiveBudget) {
       publicRoom.usedSummary = summary ?? null;
       job.lastPruneMeta = lastPruneMeta;
+      job.lastCompactedTranscript = compactedTranscriptPrefix;
       return [system, ...staticPrefixMessages, ...prefix, ...suffix, ...dynamicPrivateTurn, ...coveredNotice];
     }
 
@@ -745,6 +959,7 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
       const deduped = deduplicateGroupedFacts(currentTranscript, normalizedTail);
       if (deduped.removed > 0) {
         currentTranscript = deduped.messages;
+        compactedTranscriptPrefix = deduped.messages;
         privateTurn = [...currentTranscript, ...normalizedTail];
         lastPruneMeta = {
           stage: 0,
@@ -768,6 +983,7 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
       pruneStage = pruned.nextStage;
       lastPruneMeta = pruned.pruneMeta || lastPruneMeta;
       if (pruned.continuationState) lastContinuationState = pruned.continuationState;
+      compactedTranscriptPrefix = pruned.compactedPrefix ?? pruned.transcript;
       currentTranscript = pruned.collapsedAll ? [] : pruned.transcript;
       privateTurn = pruned.privateTurn;
       continue;
@@ -848,6 +1064,7 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
       pruneStage = pruned.nextStage;
       lastPruneMeta = pruned.pruneMeta || lastPruneMeta;
       if (pruned.continuationState) lastContinuationState = pruned.continuationState;
+      compactedTranscriptPrefix = pruned.compactedPrefix ?? pruned.transcript;
       currentTranscript = pruned.collapsedAll ? [] : pruned.transcript;
       privateTurn = pruned.privateTurn;
       continue;
@@ -858,6 +1075,7 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
     if (effectiveBudget < budget && contextTokens(fixed, calibrationRatio) + contextTokens(suffix, calibrationRatio) <= budget) {
       publicRoom.usedSummary = summary ?? null;
       job.lastPruneMeta = lastPruneMeta;
+      job.lastCompactedTranscript = compactedTranscriptPrefix;
       return [system, ...staticPrefixMessages, ...prefix, ...suffix, ...dynamicPrivateTurn, ...coveredNotice];
     }
 

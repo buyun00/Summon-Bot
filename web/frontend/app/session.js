@@ -5,10 +5,30 @@ import { activeNodeId, composerKey, messageRef, newClientId, ui } from './state.
 export const updateDraftKey = 'summon:update-drafts';
 
 export function clientSessionSnapshot() {
-  const attachments = Object.fromEntries(Object.entries(ui.draftAttachments).map(([id, items]) => [id, items.map(({ preview, ...item }) => item)]));
+  const drafts = { ...ui.drafts };
+  const targets = { ...ui.draftTargets };
+  const references = { ...ui.draftReferences };
+  const replies = { ...ui.draftReplies };
+  const tasks = { ...ui.draftTaskByRoom };
+  const rawAttachments = { ...ui.draftAttachments };
+  for (const map of [ui.canvasDesignModeByRoom, ui.canvasPrefillByRoom]) {
+    for (const [ck, mode] of Object.entries(map || {})) {
+      const saved = mode?.savedDraft;
+      if (!saved) continue;
+      drafts[ck] = saved.text || '';
+      targets[ck] = Array.isArray(saved.targets) ? saved.targets : [];
+      references[ck] = Array.isArray(saved.references) ? saved.references : [];
+      rawAttachments[ck] = Array.isArray(saved.attachments) ? saved.attachments : [];
+      if (saved.reply) replies[ck] = saved.reply;
+      else delete replies[ck];
+      if (saved.task) tasks[ck] = saved.task;
+      else delete tasks[ck];
+    }
+  }
+  const attachments = Object.fromEntries(Object.entries(rawAttachments).map(([id, items]) => [id, (items || []).map(({ preview, ...item }) => item)]));
   const localMessages = Object.fromEntries(Object.entries(ui.localMessages).map(([id, entries]) => [id, Object.values(entries)]));
-  return { nodeId:activeNodeId(), tasks:ui.draftTaskByRoom, historyEpoch:ui.historyEpoch, roomId:ui.roomId, mobileRoom:ui.mobileRoom, drafts:ui.drafts, targets:ui.draftTargets,
-    references:ui.draftReferences, attachments, localMessages, replies:ui.draftReplies };
+  return { nodeId:activeNodeId(), tasks, historyEpoch:ui.historyEpoch, roomId:ui.roomId, mobileRoom:ui.mobileRoom, drafts, targets,
+    references, attachments, localMessages, replies };
 }
 
 let sessionPersistTimer = 0;

@@ -221,6 +221,18 @@ export class ToolFileWrites {
     } else {
       content = typeof args.content_or_source === 'string' ? args.content_or_source : args.content_or_source?.text;
     }
+    if (/^canvas\/data\//i.test(String(args.path || ''))) {
+      if (typeof content === 'string') {
+        this.#assertSafeText(content);
+      } else if (Buffer.isBuffer(content) && content.length <= 512 * 1024) {
+        const probeLen = Math.min(content.length, 4096);
+        let looksBinary = false;
+        for (let i = 0; i < probeLen; i++) {
+          if (content[i] === 0) { looksBinary = true; break; }
+        }
+        if (!looksBinary) this.#assertSafeText(content.toString('utf8'));
+      }
+    }
     const commit = await this.getFiles().prepareWorkspaceWrite(args, content, workspace, this.projects.protectedDirectories(), () => {
       const rechecked = authorize();
       if (rechecked.workspace.root !== workspace.root) reject('workspace_changed', 'The project directory has moved', 409);

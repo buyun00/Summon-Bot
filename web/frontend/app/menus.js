@@ -22,7 +22,7 @@ export function closeFloatingMenus() {
     }
   }
   for (const menu of document.querySelectorAll('.context-menu,.floating-context-menu,.speed-popover,.speed-sheet-backdrop')) menu.remove();
-  for (const button of document.querySelectorAll('[data-action="owner-click"],[data-action="toggle-apps"],[data-action="toggle-chat-menu"],[data-action="toggle-draft-workspace"],[data-action="toggle-attach-menu"],[data-action="hub-filter-toggle"],[data-action="toggle-speed-popover"]')) button.setAttribute('aria-expanded', 'false');
+  for (const button of document.querySelectorAll('[data-action="owner-click"],[data-action="toggle-apps"],[data-action="toggle-chat-menu"],[data-action="toggle-draft-workspace"],[data-action="toggle-attach-menu"],[data-action="hub-filter-toggle"],[data-action="toggle-speed-popover"],[data-action="canvas-menu-toggle"]')) button.setAttribute('aria-expanded', 'false');
 }
 function openFloatingContextMenu(x, y, html, extraClass = '') {
   closeFloatingMenus();
@@ -92,7 +92,8 @@ export function openHomeEntryContextMenu(key, x, y) {
         <div class="floating-menu-preview-bubble">${esc(entry.fullPreview)}</div>
       </div>
       <button type="button" class="floating-menu-item" data-action="restore-room" data-id="${esc(entry.roomId)}"${nodeAttr}>${icon('archiveRestore', 16)}<span>移出停用</span></button>
-      <button type="button" class="floating-menu-item" data-action="home-details" data-room="${esc(entry.roomId)}"${nodeAttr}>${icon('info', 16)}<span>群聊详情</span></button>
+      <button type="button" class="floating-menu-item" data-action="open-room-chat-only" data-room="${esc(entry.roomId)}"${nodeAttr}>${icon('chat', 16)}<span>仅用群聊打开</span></button>
+    <button type="button" class="floating-menu-item" data-action="home-details" data-room="${esc(entry.roomId)}"${nodeAttr}>${icon('info', 16)}<span>群聊详情</span></button>
     `);
     return;
   }
@@ -107,6 +108,7 @@ export function openHomeEntryContextMenu(key, x, y) {
       ${entry.shelved
         ? `<button type="button" class="floating-menu-item" data-action="unshelve-room" data-id="${esc(entry.roomId)}"${nodeAttr}>${icon('archiveRestore', 16)}<span>拉回主群下拉</span></button>`
         : `<button type="button" class="floating-menu-item" data-action="shelve-room" data-id="${esc(entry.roomId)}"${nodeAttr}>${icon('archive', 16)}<span>收下并收纳进群助手</span></button>`}
+      <button type="button" class="floating-menu-item" data-action="open-room-chat-only" data-room="${esc(entry.roomId)}"${nodeAttr}>${icon('chat', 16)}<span>仅用群聊打开</span></button>
       <button type="button" class="floating-menu-item" data-action="home-details" data-room="${esc(entry.roomId)}"${nodeAttr}>${icon('info', 16)}<span>主题详情</span></button>
       ${entry.room.archivable ? `<div class="floating-menu-sep"></div>
       <button type="button" class="floating-menu-item" data-action="archive-room" data-id="${esc(entry.roomId)}"${nodeAttr}>${icon('pause', 16)}<span>停用并封存</span></button>` : ''}
@@ -121,7 +123,8 @@ export function openHomeEntryContextMenu(key, x, y) {
       </div>
       <button type="button" class="floating-menu-item" data-action="unshelve-room" data-id="${esc(entry.roomId)}"${nodeAttr}>${icon('archiveRestore', 16)}<span>拉回主列表</span></button>
       <button type="button" class="floating-menu-item" data-action="home-pin" data-key="${esc(key)}" data-id="${esc(entry.roomId)}"${nodeAttr}>${icon('pin', 16)}<span>置顶常驻</span></button>
-      <button type="button" class="floating-menu-item" data-action="home-details" data-room="${esc(entry.roomId)}"${nodeAttr}>${icon('info', 16)}<span>群聊详情</span></button>
+      <button type="button" class="floating-menu-item" data-action="open-room-chat-only" data-room="${esc(entry.roomId)}"${nodeAttr}>${icon('chat', 16)}<span>仅用群聊打开</span></button>
+    <button type="button" class="floating-menu-item" data-action="home-details" data-room="${esc(entry.roomId)}"${nodeAttr}>${icon('info', 16)}<span>群聊详情</span></button>
       ${entry.room.archivable ? `<div class="floating-menu-sep"></div>
       <button type="button" class="floating-menu-item" data-action="archive-room" data-id="${esc(entry.roomId)}"${nodeAttr}>${icon('pause', 16)}<span>停用并封存</span></button>` : ''}
     `);
@@ -147,6 +150,7 @@ export function openHomeEntryContextMenu(key, x, y) {
     <button type="button" class="floating-menu-item" data-action="home-pin" data-key="${esc(key)}" data-id="${esc(entry.roomId)}"${nodeAttr}>${icon('pin', 16)}<span>${pinned ? '取消置顶' : '置顶'}</span></button>
     <button type="button" class="floating-menu-item" data-action="home-toggle-move">${icon('folder', 16)}<span>移动到</span>${icon('chevronDown', 15)}</button>
     <div class="floating-menu-sub" hidden>${folderOptions}</div>
+    <button type="button" class="floating-menu-item" data-action="open-room-chat-only" data-room="${esc(entry.roomId)}"${nodeAttr}>${icon('chat', 16)}<span>仅用群聊打开</span></button>
     <button type="button" class="floating-menu-item" data-action="home-details" data-room="${esc(entry.roomId)}"${nodeAttr}>${icon('info', 16)}<span>群聊详情</span></button>
     ${entry.room.archivable ? `<div class="floating-menu-sep"></div>
     ${!pinned ? `<button type="button" class="floating-menu-item" data-action="shelve-room" data-id="${esc(entry.roomId)}"${nodeAttr}>${icon('archive', 16)}<span>收纳进群助手</span></button>` : ''}

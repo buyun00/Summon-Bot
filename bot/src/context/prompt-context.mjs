@@ -66,6 +66,19 @@ export function runtimeFactSignature(text) {
           calls: (parsed.calls || []).map(call => [call.id, call.status, call.target?.kind ?? null, call.target?.id ?? null]),
         }),
       };
+    case 'call_result':
+      return {
+        group: parsed.call_id ? `call_result:${parsed.call_id}` : null,
+        key: parsed.call_id
+          ? JSON.stringify({
+              type: 'call_result',
+              call_id: parsed.call_id,
+              status: parsed.status ?? null,
+              compacted: Boolean(parsed.compacted_call_result),
+              characters: parsed.characters ?? text.length,
+            })
+          : text,
+      };
     case 'context_status':
       return {
         group: 'context_status',

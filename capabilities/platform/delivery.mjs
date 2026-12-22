@@ -205,9 +205,13 @@ export class Deliveries {
       if (!byBot.has(id)) byBot.set(id, { matches: [], waits: [] });
       return byBot.get(id);
     };
+    const directedTargets = event.type === 'message' && event.directed === true && Array.isArray(event.mentions) && event.mentions.length
+      ? new Set(event.mentions)
+      : null;
     for (const wait of waits) entry(wait.bot_id).waits.push(wait);
     for (const wakeup of matchWakeups ? this.#store.list(wakeupRecords) : []) {
       if (wakeup.bot_id === excludedBotId) continue;
+      if (directedTargets && !directedTargets.has(wakeup.bot_id)) continue;
       const targetBot = this.#store.get('platform-bots', wakeup.bot_id);
       if (!targetBot || !targetBot.enabled || targetBot.archivedAt) continue;
       if (chainPaused && wakeup.rule?.kind === 'room_base') continue;

@@ -1,5 +1,5 @@
 import { contextTokens, textMessage } from '../context/projection.mjs';
-import { pruneOversizedTranscript, splitOversizedCompressionRecord } from '../context/room-history.mjs';
+import { applyPersistedFoldWatermark, pruneOversizedTranscript, splitOversizedCompressionRecord } from '../context/room-history.mjs';
 import { runtimeFailure, runtimeRecords as R } from '../storage/runtime-records.mjs';
 
 const NON_ROOM_SUMMARY_PROMPT = [
@@ -40,7 +40,9 @@ function selectHistoryChunk(system, current, prior, budget, calibrationRatio, cu
 
 export async function fitConversation(job, compress, system, history, transcript, tail, budget, boundary, calibrationRatio = 1, callByModelId = null) {
   const currentTime = Date.now();
-  let currentTranscript = transcript;
+  job.lastCompactedTranscript = null;
+  const initialFold = applyPersistedFoldWatermark(job, transcript, callByModelId);
+  let currentTranscript = initialFold.messages;
   let current = [...currentTranscript, ...tail];
   const baseKey = job.conversation.id;
   const rawStored = job.inbox.store.getRecord(R.checkpoint, baseKey);
@@ -107,17 +109,20 @@ export async function fitConversation(job, compress, system, history, transcript
   let pruneStage = 0;
   let lastPruneMeta = null;
   let lastContinuationState = null;
+  let compactedTranscriptPrefix = null;
   while (currentTranscript.length && pruneStage <= 4 && contextTokens(messages, calibrationRatio) > budget) {
     const pruned = pruneOversizedTranscript(job, currentTranscript, tail, pruneStage, callByModelId);
     pruneStage = pruned.nextStage;
     lastPruneMeta = pruned.pruneMeta || lastPruneMeta;
     if (pruned.continuationState) lastContinuationState = pruned.continuationState;
+    compactedTranscriptPrefix = pruned.compactedPrefix ?? pruned.transcript;
     currentTranscript = pruned.collapsedAll ? [] : pruned.transcript;
     current = pruned.privateTurn;
     messages = [system, ...prefix(summary), ...prior, ...current];
   }
 
   job.lastPruneMeta = lastPruneMeta;
+  job.lastCompactedTranscript = compactedTranscriptPrefix;
   if (contextTokens(messages, calibrationRatio) <= budget) return messages;
   if (lastContinuationState && job?.inbox?.putRun && job?.runId) {
     try {

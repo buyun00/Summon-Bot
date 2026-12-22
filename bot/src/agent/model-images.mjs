@@ -113,19 +113,39 @@ function buildImageReloadNote(status, result) {
 }
 
 export async function injectReadImages(engine, job, workingMessages, images, platformCtx, resizeOpts, { allowImageInput = true } = {}) {
-  // 2. Dynamically attach read(file / workspace / workspace_file) toolResult images (retain most recent 6 per Run)
-  const MAX_RECENT_READ_IMAGES = 6;
+  // 2. Dynamically attach read(file / workspace / workspace_file) toolResult images with batch watermark folding
+  // so reading additional images stays pure-append for Prompt Cache instead of sliding out 1 image every turn.
+  const MAX_ACTIVE_READ_IMAGES = 8;
+  const KEEP_AFTER_BATCH_FOLD = 4;
   const calls = new Map(job.inbox.calls(job.runId).filter(call => call.tool === 'read' && call.state === 'completed' &&
     call.result?.content_status === 'image')
     .map(call => [call.model_call_id, call.result]));
-  const imageResultIndices = [];
+  const runRec = job?.inbox?.run?.(job.runId);
+  const foldedImageIds = new Set(Array.isArray(runRec?.folded_image_call_ids) ? runRec.folded_image_call_ids : []);
+  const presentImageIds = new Set();
+  const activeImageEntries = [];
   for (let i = 0; i < workingMessages.length; i++) {
     const msg = workingMessages[i];
     if (msg.role === 'toolResult' && msg.toolName === 'read' && msg.details?.content_status === 'image' && calls.has(msg.toolCallId)) {
-      imageResultIndices.push(i);
+      presentImageIds.add(msg.toolCallId);
+      if (!foldedImageIds.has(msg.toolCallId)) {
+        activeImageEntries.push({ index: i, toolCallId: msg.toolCallId });
+      }
     }
   }
-  const keepIndices = new Set(imageResultIndices.slice(-MAX_RECENT_READ_IMAGES));
+  if (activeImageEntries.length > MAX_ACTIVE_READ_IMAGES) {
+    const newlyFolded = activeImageEntries.slice(0, activeImageEntries.length - KEEP_AFTER_BATCH_FOLD);
+    for (const item of newlyFolded) foldedImageIds.add(item.toolCallId);
+    try {
+      const retainedFolded = [...foldedImageIds].filter(id => presentImageIds.has(id));
+      job?.inbox?.putRun?.({ id: job.runId, folded_image_call_ids: retainedFolded });
+    } catch {}
+  }
+  const keepIndices = new Set(
+    activeImageEntries
+      .filter(item => !foldedImageIds.has(item.toolCallId))
+      .map(item => item.index),
+  );
   const nextMessages = [];
   for (let i = 0; i < workingMessages.length; i++) {
     const msg = workingMessages[i];

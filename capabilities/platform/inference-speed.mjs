@@ -46,6 +46,21 @@ function summarizeResetCredits(resetCredits) {
   };
 }
 
+function effectiveReportedWire(protocol, sentWireValue, reportedWireValue, inheritedWireValue = null) {
+  const raw = typeof reportedWireValue === 'string' ? reportedWireValue.trim().toLowerCase() : '';
+  const sent = typeof sentWireValue === 'string' ? sentWireValue.trim().toLowerCase() : '';
+  const inherited = typeof inheritedWireValue === 'string' ? inheritedWireValue.trim().toLowerCase() : '';
+  if (protocol === 'openai-codex-responses' && raw === 'default' && (sent === 'priority' || sent === 'flex')) {
+    return sent;
+  }
+  if (raw) return raw;
+  // codex app-server confirms serviceTier on thread/start & thread/resume, but omits it on per-turn receipts.
+  if (protocol === 'codex-app-server' && inherited && (!sent || normalizeSpeed(inherited) === normalizeSpeed(sent))) {
+    return inherited;
+  }
+  return null;
+}
+
 function normalizeLastResultStatus(requestedSpeed, reportedSpeed, reportedWireValue) {
   if (!reportedWireValue && !reportedSpeed) return 'unreported';
   if (isAcceleratedSpeed(requestedSpeed) && reportedSpeed === 'standard') return 'downgraded_standard';
@@ -878,7 +893,7 @@ export class InferenceSpeedService {
 
   recordChatResult({
     roomId, settingId, settingsRevision, connectionId, protocol, modelId, purpose,
-    requestedSpeed, sentWireValue, reportedWireValue, httpStatus = null, errorText = '',
+    requestedSpeed, sentWireValue, reportedWireValue, rawReportedWireValue = null, httpStatus = null, errorText = '',
   }) {
     if (!roomId || !settingId) return;
     const setting = this.store.get(speedSettingRecords, settingId);
@@ -887,7 +902,8 @@ export class InferenceSpeedService {
     // Revision check MUST run before eligibility error handling so an old in-flight failure never pauses a fresh re-activation!
     if ((settingsRevision ?? setting.revision) !== setting.revision) return;
 
-    const reportedSpeed = normalizeSpeed(reportedWireValue);
+    const resolvedReportedWire = effectiveReportedWire(protocol, sentWireValue, reportedWireValue);
+    const reportedSpeed = normalizeSpeed(resolvedReportedWire);
     const nowIso = new Date().toISOString();
 
     if (errorText && isAcceleratedSpeed(requestedSpeed) && isSpeedEligibilityError(httpStatus, errorText)) {
@@ -916,7 +932,7 @@ export class InferenceSpeedService {
       return;
     }
 
-    const status = normalizeLastResultStatus(requestedSpeed, reportedSpeed, reportedWireValue);
+    const status = normalizeLastResultStatus(requestedSpeed, reportedSpeed, resolvedReportedWire);
     const reason = status === 'downgraded_standard'
       ? `上次按标准速度处理，下次仍将请求 ${setting.label || speedDisplayLabel(requestedSpeed)}`
       : status === 'unreported'
@@ -934,7 +950,8 @@ export class InferenceSpeedService {
         requested_speed: requestedSpeed,
         sent_wire_value: sentWireValue || null,
         reported_speed: reportedSpeed,
-        reported_wire_value: reportedWireValue || null,
+        reported_wire_value: resolvedReportedWire || null,
+        raw_reported_wire_value: rawReportedWireValue || reportedWireValue || null,
         status,
         reason,
         recorded_at: nowIso,
@@ -960,11 +977,12 @@ export class InferenceSpeedService {
     const setting = this.store.get(speedSettingRecords, targetId);
 
     if (setting && (settingsRevision == null || settingsRevision === setting.revision)) {
-      const reportedSpeed = normalizeSpeed(reportedWireValue);
+      const resolvedReportedWire = effectiveReportedWire('codex-app-server', sentWireValue, reportedWireValue, inheritedWireValue);
+      const reportedSpeed = normalizeSpeed(resolvedReportedWire);
       const effReq = requestedSpeed || setting.speed;
       const status = errorText && isSpeedEligibilityError(null, errorText)
         ? 'error'
-        : normalizeLastResultStatus(effReq, reportedSpeed, reportedWireValue);
+        : normalizeLastResultStatus(effReq, reportedSpeed, resolvedReportedWire);
       this.store.save(speedSettingRecords, {
         ...setting,
         ...(modelId ? { model_id: modelId } : {}),

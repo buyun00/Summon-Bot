@@ -85,16 +85,28 @@ const closePromptItem = {
     object({ message_id: eventOrId, reason: text }, ['message_id']),
   ],
 };
+const sendWorkspaceAttachment = object({
+  source: object({ kind: oneOf('workspace'), id: text }, ['kind', 'id']),
+  path: text,
+  name: text,
+}, ['source', 'path']);
+const sendAttachmentItem = { anyOf: [refOrId, sendWorkspaceAttachment] };
 const roomMessageFields = {
   text,
   details: text,
-  attachments: array(refOrId),
+  attachments: array(sendAttachmentItem),
   references,
   mentions: array(principal),
   reply_to: eventOrId,
   for_session_id: text,
   task_id: text,
   origin_message_id: eventOrId,
+  presentation: oneOf('bubble', 'article'),
+  supersedes: eventOrId,
+  correction_note: text,
+  directed: flag,
+  quiet: flag,
+  canvas_design: flag,
   awaiting_reply: flag,
   urgent: flag,
   severity: text,
@@ -120,13 +132,34 @@ const createRoomOpeningMessage = {
 const mReadRef = mObj({ kind: text, id: text }, ['kind']);
 const mSendMessage = mObj({
   to: { type: 'string', description: 'Optional target Room id/name (omit to send to current Room).' },
-  text: { type: 'string', description: 'User-facing plain text (keep progress brief; explain decision rationale, trade-offs, or disagreements clearly when they matter). Server-enforced REQUIRED (non-empty) whenever attaching prompt or setting awaiting_reply:true — never leave text blank or hide the decision/question inside collapsed details.' },
+  text: { type: 'string', description: 'User-facing plain text (keep progress brief; lead with conclusions & user impact; explain trade-offs or disagreements clearly when they matter). Server-enforced REQUIRED (non-empty) whenever attaching prompt or setting awaiting_reply:true — never leave text blank or hide the decision/question inside collapsed details.' },
   details: { type: 'string', description: 'Technical details / peer handoff (COLLAPSED by default in UI; NEVER put questions or decision lists awaiting the user inside details). Omit text for silent peer-only handoffs.' },
-  attachments: array(text),
+  attachments: {
+    type: 'array',
+    description: 'File IDs or direct Workspace file sources ({source:{kind:"workspace",id:"room"|wsId}, path:"artifacts/demo.mp4", name?}) — workspace files are registered into the Room and sent atomically in this single send call without a separate save_file roundtrip.',
+    items: {
+      anyOf: [
+        text,
+        mObj({
+          source: mObj({ kind: text, id: text }, ['kind', 'id']),
+          kind: text,
+          workspace_id: text,
+          workspace: text,
+          path: text,
+          name: text,
+        }),
+      ],
+    },
+  },
   references: array(mRef),
   mentions: array(text),
   reply_to: { type: 'string', description: 'Message #seq (e.g. "#8550") or id.' },
   task_id: { type: 'string', description: 'Optional 8-char task id (auto-bound when room has one active task).' },
+  presentation: { enum: ['bubble', 'article'], description: 'Optional: "article" for structured analysis, proposals, or tables (wide borderless reading layout); "bubble" for brief chat.' },
+  supersedes: { type: 'string', description: 'Optional: earlier message #seq or id in this Room that this message corrects or supersedes.' },
+  correction_note: { type: 'string', description: 'Optional: concise 1-sentence correction summary shown on the superseded message when supersedes is set.' },
+  directed: { type: 'boolean', description: 'Optional: when true with mentions, wake only the mentioned Bots without broadcasting to other room_base members.' },
+  quiet: { type: 'boolean', description: 'Optional: collapse routine canvas/UI operation messages into a compact note in chat timeline.' },
   awaiting_reply: { type: 'boolean', description: 'Set true ONLY on genuine open-ended questions where you actually need the user’s reply to proceed (never on polite closings like "anything else?").' },
   urgent: { type: 'boolean', description: 'Optional: mark this update/alert as urgent so Summon surface notifications treat it with urgent priority.' },
   severity: { type: 'string', description: 'Optional structured severity level (e.g. info | warning | error | critical | urgent).' },

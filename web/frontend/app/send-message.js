@@ -7,6 +7,7 @@ import { submitDraftGroupMessage } from './navigation.js';
 import { queueLocalMessage, sendLocalMessage } from './outbox.js';
 import { reportComposingSignal, scheduleIdleGapPresence } from './presence.js';
 import { clearRoomPendingPromptOptimistic, scheduleHubItemExit } from './prompts.js';
+import { resolveCanvasDesignLeadId, restoreCanvasDesignDraft, restoreCanvasPrefillDraft } from './room-canvas/sandbox-host.js';
 import {
   DRAFT_ROOM_ID, attachmentDrafts, composerKey, eggBotMember, isSummonHubRoom, messageRef,
   newClientId, roomById, roomPath, sendBusy, state, ui,
@@ -85,10 +86,42 @@ export async function submitRoomMessage(form) {
     }
     return;
   }
+  const sendKey = composerKey(room.id);
+  const canvasDesign = ui.canvasDesignModeByRoom?.[sendKey] || null;
+  const canvasPrefill = !canvasDesign ? (ui.canvasPrefillByRoom?.[sendKey] || null) : null;
   const tweakingIdea = isSummonHubRoom(room) ? ui.draftIdeaTweak : null;
   let finalText = text;
   let mentions = extractMentionsFromText(room, text, [...mentionIds, ...selectedMentions(room)]);
-  if (tweakingIdea) {
+  let directed = false;
+  let quiet = false;
+  let isCanvasDesign = false;
+  let isIsolatedCanvasMode = false;
+  if (canvasDesign) {
+    const leadId = (canvasDesign.leadId && (room.members || []).includes(canvasDesign.leadId))
+      ? canvasDesign.leadId
+      : resolveCanvasDesignLeadId(room);
+    if (!leadId) {
+      toast('当前群未找到 Summon 群主，已取消发送以避免误广播', true);
+      return;
+    }
+    mentions = [leadId];
+    const targetFile = canvasDesign.file || 'index.html';
+    finalText = `[调整本群画布 canvas/${targetFile}] ${text.trim()}`;
+    directed = true;
+    quiet = true;
+    isCanvasDesign = true;
+    isIsolatedCanvasMode = true;
+  } else if (canvasPrefill) {
+    const targetId = canvasPrefill.targetBotId;
+    if (!targetId || !(room.members || []).includes(targetId)) {
+      toast('原定向目标已不在当前群聊中，已取消发送', true);
+      return;
+    }
+    mentions = [targetId];
+    directed = canvasPrefill.directed !== false;
+    quiet = Boolean(canvasPrefill.quiet);
+    isIsolatedCanvasMode = true;
+  } else if (tweakingIdea) {
     const eggId = tweakingIdea.source_bot_id || eggBotMember()?.id || null;
     if (eggId && (room.members || []).includes(eggId) && !mentions.includes(eggId)) {
       mentions = [...mentions, eggId];
@@ -97,14 +130,28 @@ export async function submitRoomMessage(form) {
     const prefix = `关于建议「${tweakingIdea.title || '协作建议'}」`;
     finalText = cleanBody ? `${prefix}：${cleanBody}` : prefix;
   }
-  const payload = { text: finalText, mentions, references, attachments:attachments.map(item => ({ kind:'file',id:item.attachment.id })),
-    ...(ui.draftReplies[composerKey(room.id)] ? { reply_to:messageRef(ui.draftReplies[composerKey(room.id)].id) } : {}),
-    ...(ui.draftTaskByRoom[composerKey(room.id)]?.id ? { task_id:ui.draftTaskByRoom[composerKey(room.id)].id } : {}) };
-  const entry = queueLocalMessage(room.id,payload,attachments);
+  const payload = {
+    text: finalText,
+    mentions,
+    references,
+    attachments: attachments.map(item => ({ kind: 'file', id: item.attachment.id })),
+    ...(directed ? { directed: true } : {}),
+    ...(quiet ? { quiet: true } : {}),
+    ...(isCanvasDesign ? { canvas_design: true } : {}),
+    ...(!isIsolatedCanvasMode && ui.draftReplies[sendKey] ? { reply_to: messageRef(ui.draftReplies[sendKey].id) } : {}),
+    ...(!isIsolatedCanvasMode && ui.draftTaskByRoom[sendKey]?.id ? { task_id: ui.draftTaskByRoom[sendKey].id } : {}),
+  };
+  const entry = queueLocalMessage(room.id, payload, attachments);
   for (const item of attachments) if (item.preview) URL.revokeObjectURL(item.preview);
-  ui.drafts[composerKey(room.id)] = ''; ui.draftTargets[composerKey(room.id)] = []; ui.draftAttachments[composerKey(room.id)] = []; ui.draftReferences[composerKey(room.id)] = [];
-  delete ui.draftReplies[composerKey(room.id)];
-  delete ui.draftTaskByRoom[composerKey(room.id)];
+  if (isCanvasDesign) {
+    restoreCanvasDesignDraft(room.id);
+  } else if (canvasPrefill) {
+    restoreCanvasPrefillDraft(room.id);
+  } else {
+    ui.drafts[composerKey(room.id)] = ''; ui.draftTargets[composerKey(room.id)] = []; ui.draftAttachments[composerKey(room.id)] = []; ui.draftReferences[composerKey(room.id)] = [];
+    delete ui.draftReplies[composerKey(room.id)];
+    delete ui.draftTaskByRoom[composerKey(room.id)];
+  }
   if (tweakingIdea) {
     dismissSubmittedIdea(tweakingIdea);
   }

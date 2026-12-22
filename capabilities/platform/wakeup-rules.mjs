@@ -173,8 +173,11 @@ export class WakeupRules {
     );
     if (event.type === 'message' && event.author.id === bot_id && event.author.kind === 'bot' && !isCrossRoomKickoff) return false;
     if (rule.kind === 'room_base') {
-      return event.type === 'message' && event.roomId === rule.room && (rule.mode === 'all' ||
-        event.mentions?.includes(bot_id) || event.replyAuthorId === bot_id);
+      if (event.type !== 'message' || event.roomId !== rule.room) return false;
+      if (event.directed === true && Array.isArray(event.mentions) && event.mentions.length) {
+        return event.mentions.includes(bot_id);
+      }
+      return rule.mode === 'all' || event.mentions?.includes(bot_id) || event.replyAuthorId === bot_id;
     }
     return rule.type === event.type && (!rule.room || event.roomId === rule.room || sameRef(event.space, { kind: 'room', id: rule.room })) &&
       (!rule.author || sameIdentity(event.author, rule.author)) && (!rule.ref || matchesEventRef(this.store, rule.ref, event));

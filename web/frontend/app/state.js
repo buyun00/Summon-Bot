@@ -59,6 +59,7 @@ export const ui = {
   collapsedPromptDocks:new Set(), expandedPromptDocks:new Set(),
   nodeGeneration:0, historyEpoch:null, historyGeneration:0, retiredHistoryEpochs:new Set(), desktopUpdate:null,
   speedPanelData:{}, speedPanelLoading:false, speedBusy:false, speedPendingSync:{},
+  canvasDesignModeByRoom:{}, canvasPrefillByRoom:{},
 };
 export const activeNodeId = () => window.SummonHub?.state?.activeNodeId ?? null;
 export const composerKey = (roomId, nodeId = activeNodeId()) => JSON.stringify([nodeId, roomId]);

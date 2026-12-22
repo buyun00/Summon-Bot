@@ -4,6 +4,7 @@ import { api, render, scheduleRefresh, scheduleRender, scheduleRoomRead, syncAct
 import { defaultGroupRoom } from './conversation-list.js';
 import { $ } from './dom.js';
 import { reconcileOptimisticRoomWork } from './outbox.js';
+import { notifyRoomCanvasDataChanged } from './room-canvas/sandbox-host.js';
 import { clientSessionSnapshot, persistClientSession, restoreClientSession, updateDraftKey } from './session.js';
 import {
   SUMMON_HUB_ROOM_ID, activeNodeId, directRoom, isProjectPlaybookRoom, isSummonHubRoom, profileBot,
@@ -99,6 +100,7 @@ async function readRoomMessages(id) {
   }
   reconcileOptimisticRoomWork(id, cached.messages, ui.roomActivities, ui.roomSuspendedRuns);
   render();
+  notifyRoomCanvasDataChanged(id, 'data.changed');
   if (isSummonHubRoom(id) && previous?._liveSynced && previous.messages?.length && !unchanged) {
     const prevIds = new Set(previous.messages.map(item => item?.id).filter(Boolean));
     const newSignpost = [...messages].reverse().find(item => {

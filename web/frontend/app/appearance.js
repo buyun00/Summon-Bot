@@ -3,6 +3,7 @@ import { $, $$ } from './dom.js';
 import { resizeComposer } from './input-size.js';
 import { captureChatScroll, restoreChatScroll } from './scroll.js';
 import { UI_BUILD, ui } from './state.js';
+import { notifyAllCanvasesThemeChanged } from './room-canvas/sandbox-host.js';
 import { displayMedia, readViewportUnits, syncMobileViewport } from './viewport.js';
 
 const themePreferenceKey = 'summon:theme:v1';
@@ -65,6 +66,7 @@ export function applyTheme() {
   document.documentElement.classList.toggle('dark', dark);
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#0b0c10' : '#f8f6f1');
   window.SummonDesktop?.setTheme?.(dark);
+  notifyAllCanvasesThemeChanged();
   for (const button of $$('[data-action="set-theme"]')) {
     const active = button.dataset.theme === themePreference;
     button.classList.toggle('active', active);

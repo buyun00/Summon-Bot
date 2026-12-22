@@ -13,7 +13,8 @@ export class RoomMessageTool {
 
   #findRecentDuplicateReply(roomId, actor, args, context) {
     if (actor.kind !== 'bot') return null;
-    if (args.prompt || args.awaiting_reply === true || args.attachments?.length || args.references?.length || args.card) return null;
+    if (args.prompt || args.awaiting_reply === true || args.attachments?.length || args.references?.length || args.card
+      || args.presentation || args.supersedes || args.directed || args.quiet) return null;
     const rawText = typeof args.text === 'string' ? args.text.trim() : '';
     const rawDetails = typeof args.details === 'string' ? args.details.trim() : '';
     if (!rawText || rawDetails) return null;
@@ -116,6 +117,7 @@ export class RoomMessageTool {
       ...(sendTaskId ? { task_id: sendTaskId } : {}),
       attachments,
       reply_to: normalize(args.reply_to, 'event'),
+      supersedes: args.supersedes ? normalize(args.supersedes, 'event') : undefined,
       origin_message_id: args.origin_message_id ? normalize(args.origin_message_id, 'event') : undefined,
       mentions: args.mentions?.map(value => identity(value).id),
       clientId: context.clientId,
@@ -300,8 +302,10 @@ export class RoomMessageTool {
     if (sendResult?.message) {
       const msgTaskId = sendResult.message.taskId || args.task_id || null;
       if (actor.kind === 'user') {
-        this.tasks.onUserMessage(id, msgTaskId, { isPromptResponse: Boolean(sendResult.message.promptResponse), messageId: sendResult.message.id });
-        this.getRuntime()?.taskObserver?.onRoomMessage?.(id, sendResult.message, { isUser: true });
+        if (!sendResult.message.canvasDesign && args.canvas_design !== true) {
+          this.tasks.onUserMessage(id, msgTaskId, { isPromptResponse: Boolean(sendResult.message.promptResponse), messageId: sendResult.message.id });
+          this.getRuntime()?.taskObserver?.onRoomMessage?.(id, sendResult.message, { isUser: true });
+        }
       } else if (sendResult.message.internalOnly) {
         if (msgTaskId) this.tasks.recordHandoffActivity(msgTaskId, sendResult.message);
         else this.getRuntime()?.taskObserver?.onRoomMessage?.(id, sendResult.message, { isUser: false, isHandoff: true });

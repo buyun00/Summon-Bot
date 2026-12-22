@@ -10,6 +10,10 @@ import { renderReference } from './message-parts.js';
 import { renderChatMessage } from './messages.js';
 import { parseSingleElement, reconcileKeyedChildren } from './reconcile.js';
 import { renderDetailPanel } from './room-details.js';
+import {
+  disposeAllCanvasesExcept, getRoomCanvasCatalog, getRoomCanvasViewState,
+  patchRoomCanvasStage, renderRoomCanvasHeaderControls,
+} from './room-canvas/sandbox-host.js';
 import { captureChatScroll, installChatScrollTracking, restoreChatScroll } from './scroll.js';
 import {
   DRAFT_ROOM_ID, NEW_GROUP_SUGGESTIONS, botById, composerKey, currentBot, directRoom,
@@ -30,7 +34,7 @@ function botAvatarSig(botOrId) {
   return `${bot.revision ?? 0}|${a.shape}|${a.color}|${a.secondary}|${a.ink}|${a.paper}|${imgTag}`;
 }
 
-function buildMessageStructuralSig(message, { grouped, isGroup, showReplyQuote, parent, acks, attachedHandoffs, promptAnswer, senderLabel }) {
+function buildMessageStructuralSig(message, { grouped, isGroup, showReplyQuote, parent, acks, attachedHandoffs, promptAnswer, senderLabel, supersededInfo }) {
   const sender = message.senderId;
   const senderAvatar = sender === 'user'
     ? (serverUserProfile()?.avatar ? `u:${serverUserProfile().avatar.length}` : (serverUserProfile()?.displayName || ''))
@@ -47,11 +51,13 @@ function buildMessageStructuralSig(message, { grouped, isGroup, showReplyQuote, 
   const delivPart = message._delivery ? JSON.stringify(message._delivery) : '';
   const cardPart = message.card ? JSON.stringify(message.card) : '';
   const replyPart = showReplyQuote ? `${message.replyTo}:${parent?.senderId || ''}:${(parent?.content || '').slice(0, 80)}` : '';
-  return `${message.id}|${message.clientId || ''}|${sender}|${senderLabel}|${senderAvatar}|${message.createdAt || ''}|${message.updatedAt || ''}|${grouped ? 1 : 0}|${isGroup ? 1 : 0}|${replyPart}|${(message.mentions || []).join(',')}|${message.content || ''}|${message.details || ''}|${attPart}|${refPart}|${ackPart}|${handoffPart}|${delivPart}|${cardPart}|${promptPart}`;
+  const metaPart = `${message.presentation || ''}|${message.supersedes || ''}|${message.correctionNote || ''}|${message.quiet ? 1 : 0}|${supersededInfo ? `${supersededInfo.messageId}:${supersededInfo.note}` : ''}`;
+  return `${message.id}|${message.clientId || ''}|${sender}|${senderLabel}|${senderAvatar}|${message.createdAt || ''}|${message.updatedAt || ''}|${grouped ? 1 : 0}|${isGroup ? 1 : 0}|${replyPart}|${(message.mentions || []).join(',')}|${message.content || ''}|${message.details || ''}|${attPart}|${refPart}|${ackPart}|${handoffPart}|${delivPart}|${cardPart}|${promptPart}|${metaPart}`;
 }
 
 export function mountOrPatchChat(main, activeChatKey) {
   if (window.SummonHub?.state?.initialized && !window.SummonHub.onlineNodes().length) {
+    disposeAllCanvasesExcept(null);
     const key = 'chat:no-nodes';
     const html = window.SummonHub.renderNoOnlineNodesEmpty();
     if (main.dataset.viewKey !== key || main._usageSig !== html) {
@@ -64,6 +70,7 @@ export function mountOrPatchChat(main, activeChatKey) {
   }
   const room = ui.creatingRoom ? null : roomById(ui.roomId);
   if (!room) {
+    disposeAllCanvasesExcept(null);
     mountOrPatchDraftChat(main);
     return;
   }
@@ -72,10 +79,11 @@ export function mountOrPatchChat(main, activeChatKey) {
   const refs = layout._refs;
   const activeHubFilter = view.isHub ? (ui.hubFilter || 'all') : 'all';
   patchChatHeader(refs, view, activeHubFilter);
-  patchMessageStream(refs, view, { activeHubFilter, samePersistentRoom, wasReady });
   patchExecutionPrompts(refs, view.archived);
   if (!view.archived) patchChatComposer(refs, room, view.members, view.liveWorkItems, view.liveWork);
   patchChatDetails(layout, room);
+  try { patchMessageStream(refs, view, { activeHubFilter, samePersistentRoom, wasReady }); } catch (err) { console.error(err); }
+  try { patchRoomCanvasStage(refs, room); } catch (err) { console.error(err); }
 }
 
 function chatView(room) {
@@ -128,11 +136,14 @@ function chatComposerHtml(room, archived) {
 
 function mountChatLayout(main, { room, viewKey, archived, isReady, isCompanion, isHub, isGroup, accent }) {
   $('.messages', main)?._summonChatScroll?.stop();
+  disposeAllCanvasesExcept(room.id);
   const composerHtml = chatComposerHtml(room, archived);
   main.innerHTML = `<div data-persistent-chat="1" data-room-id="${esc(room.id)}" data-archived="${archived}" data-ready="${isReady}" class="chat-layout ${ui.detailOpen ? 'detail-open' : ''} ${isCompanion ? 'is-companion' : ''} ${isHub ? 'is-summon-hub' : ''}" style="--accent:${esc(accent)}">
       <section class="conversation">
         <div class="floating-header"></div>
+        <div class="room-canvas-notice-host"></div>
         <div class="messages ${isGroup ? 'group-messages' : ''} ${isHub ? 'is-hub-messages' : ''}" role="log" aria-label="聊天记录"></div>
+        <div class="room-canvas-stage" hidden></div>
         <div class="prompts-host" style="display:contents"></div>
         ${composerHtml}
       </section>
@@ -142,7 +153,9 @@ function mountChatLayout(main, { room, viewKey, archived, isReady, isCompanion, 
   const layout = main.firstElementChild;
   layout._refs = {
     header: $('.floating-header', layout),
+    canvasNotice: $('.room-canvas-notice-host', layout),
     messages: $('.messages', layout),
+    canvasStage: $('.room-canvas-stage', layout),
     promptsHost: $('.prompts-host', layout),
     banners: $('.composer-banners', layout),
     shellWrap: $('.composer-shell-wrap', layout),
@@ -198,7 +211,12 @@ function patchChatHeader(refs, { room, title, archived, members, bot, liveWork, 
   const speedSig = speedSnap || speedPending
     ? `${speedSnap?.active ? 1 : 0}|${speedSnap?.badge_label || ''}|${speedSnap?.downgraded ? 1 : 0}|${speedSnap?.paused ? 1 : 0}|${speedSnap?.has_advice ? 1 : 0}|${speedOpen ? 1 : 0}|${speedOpen && ui.speedPanelLoading ? 1 : 0}|${speedOpen && ui.speedBusy ? 1 : 0}|${speedPending?.failedAt || ''}|${speedOpen ? JSON.stringify({ items: speedSnap?.items, quotas: speedSnap?.quotas, advice: speedSnap?.advice, chat_capabilities: speedSnap?.chat_capabilities }) : ''}`
     : '';
-  const headerSig = `${room.id}|${title}|${archived}|${room.room_lifecycle || ''}|${members.length}|${liveWork ? `${liveWork.headerText}|${liveWork.startedAt}|${liveWork.hasWaitingInput}|${liveWork.isQuiet}` : ''}|${isHub ? `${activeHubFilter}|${ui.menu === 'hub-filter'}` : ''}|${!!ui.detailOpen}|${bot ? botActivity(bot).text : ''}|${headerAvatarState}|${speedSig}`;
+  const canvasCatalog = isHub || archived ? null : getRoomCanvasCatalog(room.id);
+  const canvasView = isHub || archived ? null : getRoomCanvasViewState(room.id);
+  const canvasSig = canvasCatalog
+    ? `${canvasCatalog.files.map(f => f.name).join(',')}|${canvasCatalog.history.length}|${canvasView?.mode || 'chat'}|${canvasView?.file || ''}|${ui.menu === 'canvas-menu' ? 1 : 0}`
+    : '';
+  const headerSig = `${room.id}|${title}|${archived}|${room.room_lifecycle || ''}|${members.length}|${liveWork ? `${liveWork.headerText}|${liveWork.startedAt}|${liveWork.hasWaitingInput}|${liveWork.isQuiet}` : ''}|${isHub ? `${activeHubFilter}|${ui.menu === 'hub-filter'}` : ''}|${!!ui.detailOpen}|${bot ? botActivity(bot).text : ''}|${headerAvatarState}|${speedSig}|${canvasSig}`;
   if (refs._headerSig !== headerSig) {
     const hadFilterMenu = Boolean($('.hub-filter-menu', refs.header));
     refs._headerSig = headerSig;
@@ -233,7 +251,7 @@ function patchChatHeader(refs, { room, title, archived, members, bot, liveWork, 
       </div>
       <div class="chat-header-actions">${archived
           ? `<button type="button" class="secondary-button small-button" data-action="restore-room" data-id="${esc(room.id)}">移出停用</button>`
-          : hubHeaderActions}</div>`;
+          : `${hubHeaderActions}${renderRoomCanvasHeaderControls(room)}`}</div>`;
     window.SummonAvatars?.hydrate?.(refs.header);
     if (!hadFilterMenu && isHub && ui.menu === 'hub-filter') {
       const m = $('.hub-filter-menu', refs.header);
@@ -315,7 +333,8 @@ function chatMessageItem(message, previous, grouped, attachedHandoffs, { timelin
   const parent = showReplyQuote ? rawParent : null;
   const acks = resolveMessageAcks(message, timeline, timelineCtx);
   const promptAnswer = message.prompt ? findPromptAnswer(message, timeline, timelineCtx) : null;
-  const sig = buildMessageStructuralSig(message, { grouped, isGroup, showReplyQuote, parent, acks, attachedHandoffs, promptAnswer, senderLabel });
+  const supersededInfo = timelineCtx.supersededBy?.get(message.id) || null;
+  const sig = buildMessageStructuralSig(message, { grouped, isGroup, showReplyQuote, parent, acks, attachedHandoffs, promptAnswer, senderLabel, supersededInfo });
   const isSenderWorking = Boolean(workingBotIds.has(sender));
   const msgAvatarKey = `msg:${room.id}:${message.id}`;
   const liveMsgKey = isSenderWorking || window.SummonAvatars?.has?.(msgAvatarKey) ? msgAvatarKey : '';
