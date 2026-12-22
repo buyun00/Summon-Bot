@@ -1,5 +1,7 @@
 id: paired-cards
 kind: procedure
 procedure: paired-cards
+bots:
+  scheduler: { name: 派送员, public_duty: 登记派送时段, instructions: 受邀时独立登记派送时段。 }
 rooms:
-  desk: { title: 派送选项, workspace: archive, write: false }
+  desk: { title: 派送选项, members: [lead, scheduler], workspace: archive, write: false }

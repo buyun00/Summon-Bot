@@ -1,4 +1,5 @@
-export async function execute({ api, rooms }, { expect, http }) {
+export async function execute({ api, rooms, opt }, { expect, http, pauseChatBots }) {
+  if (opt.mode === 'scripted') await pauseChatBots();
   const path = '/rooms/' + rooms.desk.id + '/messages';
   const fixtures = [
     { name: 'stamp.png', mimeType: 'image/png', bytes: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nnV0AAAAASUVORK5CYII=', 'base64') },

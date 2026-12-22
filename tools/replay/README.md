@@ -14,6 +14,7 @@ npm run summon:replay -- --case report-lookup --mode scripted
 npm run summon:replay -- --suite release
 npm run summon:replay -- --suite proactive
 npm run summon:replay -- --suite background
+npm run summon:replay -- --suite all
 npm run summon:replay -- --case report-lookup --fault missing-receipt-body
 ```
 
@@ -39,6 +40,8 @@ Each YAML job defines a user action, per-member fast-read decisions, a tool or d
 ## Proactive assistance and background work
 
 In addition to the original eight cases, goal revisions, case retention and return digests, `release` checks single-lead restarts, archive and restore across rooms sharing a project, and specialist reuse with separate conversations. It also includes worker paging and the workspace cases below. See the [suite definitions](cases/suites.yaml). The first seven cases below form `proactive`. Reflection, observation and consolidation form `background`. Manual GitHub Actions accept either a suite or a case name in `selection`. Release runs also include the missing-receipt negative control.
+
+The `all` suite runs each case that supports scripted mode once. CI also runs the missing-receipt negative control. This suite makes no live model calls.
 
 | Case | Observable criterion |
 | --- | --- |

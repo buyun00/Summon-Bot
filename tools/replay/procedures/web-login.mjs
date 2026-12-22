@@ -7,7 +7,8 @@ async function login(web) {
   const r = await open(web.url, '/auth/session', { method: 'POST', headers: { authorization: 'Bearer ' + web.accessToken } });
   return { status: r.status, cookie: r.headers.get('set-cookie')?.split(';')[0], authenticated: (await r.json()).authenticated };
 }
-export async function execute(run, { expect, startWeb, stopWeb }) {
+export async function execute(run, { expect, startWeb, stopWeb, pauseChatBots }) {
+  await pauseChatBots();
   const { api, rooms } = run, id = rooms.desk.id;
   const messagePath = '/api/rooms/' + id + '/messages';
   const file = await api.post('/attachments', { name: 'entry.txt', data: Buffer.from('SCROLL-119').toString('base64'), mimeType: 'text/plain' });
@@ -59,47 +60,55 @@ export async function execute(run, { expect, startWeb, stopWeb }) {
       wrong.status === 401 && results.every(s => s === 401) && next.authenticated && await readMarker() &&
       await (await open(web.url, resource, { headers })).text() === 'SCROLL-119', { oldStatuses: results });
   } else if (run.spec.id === 'web-limits') {
-    const bad = [];
-    for (let attempt = 0; attempt < 21; attempt++) {
-      const r = await open(web.url, '/auth/session', { method: 'POST', headers: { authorization: 'Bearer invalid-replay-token' } });
-      bad.push({ status: r.status, retryAfter: Number(r.headers.get('retry-after')) });
-      await r.body?.cancel();
-      if (r.status === 429) break;
-    }
-    const active = await open(web.url, messagePath, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
-      body: JSON.stringify({ text: '限流窗口仍可归档', clientId: 'during-rate-limit' }) });
-    const accepted = await active.json();
-    const readback = await open(web.url, messagePath, { headers });
-    const webMessages = (await readback.json()).messages || [];
-    expect('16.03 ordinary failed logins reach the configured limit and provide a positive retry window',
-      bad.some(r => r.status === 401) && bad.at(-1).status === 429 && bad.at(-1).retryAfter > 0);
-    expect('16.03 an already authenticated user posts and reads one new message during the limit',
-      active.ok && readback.ok && webMessages.filter(m => m.id === accepted.message?.id &&
-        m.clientId === 'during-rate-limit' && m.content === '限流窗口仍可归档').length === 1 &&
-      (await roomHistory(api, id)).filter(m => m.id === accepted.message?.id).length === 1,
-      { webPost: active.status, webGet: readback.status, message: accepted.message?.id });
+    await checkRateLimit({ web, messagePath, headers, api, id, expect });
   } else {
-    const fileResult = await open(web.url, resource, { headers });
-    const internal = await open(web.url, '/api/internal/webhooks-sync', { headers });
-    const controller = new AbortController();
-    const stream = await open(web.url, '/api/stream', { headers, signal: controller.signal });
-    const reader = stream.body.getReader(), decoder = new TextDecoder();
-    try {
-      const initial = decoder.decode((await reader.read()).value);
-      const posted = await api.post('/rooms/' + id + '/messages', { text: '流中更新 EV-97', clientId: 'stream-event' });
-      let wire = '';
-      while (!wire.includes('"type":"message"')) {
-        const next = await reader.read();
-        if (next.done) break;
-        wire += decoder.decode(next.value, { stream: true });
-      }
-      const refreshed = await (await open(web.url, messagePath, { headers })).json();
-      expect('16.05 file, SSE invalidation and internal resource have distinct public behavior',
-        await fileResult.text() === 'SCROLL-119' && internal.status === 404 && stream.status === 200 &&
-        stream.headers.get('content-type')?.includes('text/event-stream') && initial.includes('connected') &&
-        wire.includes('"type":"message"') && !wire.includes(posted.message.content) &&
-        refreshed.messages.some(m => m.id === posted.message.id && m.content === '流中更新 EV-97'),
-        { internal: internal.status, posted: posted.message.id });
-    } finally { controller.abort(); await reader.cancel().catch(() => {}); }
+    await checkResources({ web, resource, messagePath, headers, api, id, expect });
   }
+}
+
+async function checkRateLimit({ web, messagePath, headers, api, id, expect }) {
+  const bad = [];
+  for (let attempt = 0; attempt < 21; attempt++) {
+    const r = await open(web.url, '/auth/session', { method: 'POST', headers: { authorization: 'Bearer invalid-replay-token' } });
+    bad.push({ status: r.status, retryAfter: Number(r.headers.get('retry-after')) });
+    await r.body?.cancel();
+    if (r.status === 429) break;
+  }
+  const active = await open(web.url, messagePath, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
+    body: JSON.stringify({ text: '限流窗口仍可归档', clientId: 'during-rate-limit' }) });
+  const accepted = await active.json();
+  const readback = await open(web.url, messagePath, { headers });
+  const webMessages = (await readback.json()).messages || [];
+  expect('16.03 ordinary failed logins reach the configured limit and provide a positive retry window',
+    bad.some(r => r.status === 401) && bad.at(-1).status === 429 && bad.at(-1).retryAfter > 0);
+  expect('16.03 an already authenticated user posts and reads one new message during the limit',
+    active.ok && readback.ok && webMessages.filter(m => m.id === accepted.message?.id &&
+      m.clientId === 'during-rate-limit' && m.content === '限流窗口仍可归档').length === 1 &&
+    (await roomHistory(api, id)).filter(m => m.id === accepted.message?.id).length === 1,
+    { webPost: active.status, webGet: readback.status, message: accepted.message?.id });
+}
+
+async function checkResources({ web, resource, messagePath, headers, api, id, expect }) {
+  const fileResult = await open(web.url, resource, { headers });
+  const internal = await open(web.url, '/api/internal/webhooks-sync', { headers });
+  const controller = new AbortController();
+  const stream = await open(web.url, '/api/stream', { headers, signal: controller.signal });
+  const reader = stream.body.getReader(), decoder = new TextDecoder();
+  try {
+    const initial = decoder.decode((await reader.read()).value);
+    const posted = await api.post('/rooms/' + id + '/messages', { text: '流中更新 EV-97', clientId: 'stream-event' });
+    let wire = '';
+    while (!wire.includes('"type":"message"')) {
+      const next = await reader.read();
+      if (next.done) break;
+      wire += decoder.decode(next.value, { stream: true });
+    }
+    const refreshed = await (await open(web.url, messagePath, { headers })).json();
+    expect('16.05 file, SSE invalidation and internal resource have distinct public behavior',
+      await fileResult.text() === 'SCROLL-119' && internal.status === 404 && stream.status === 200 &&
+      stream.headers.get('content-type')?.includes('text/event-stream') && initial.includes('connected') &&
+      wire.includes('"type":"message"') && !wire.includes(posted.message.content) &&
+      refreshed.messages.some(m => m.id === posted.message.id && m.content === '流中更新 EV-97'),
+      { internal: internal.status, posted: posted.message.id });
+  } finally { controller.abort(); await reader.cancel().catch(() => {}); }
 }
