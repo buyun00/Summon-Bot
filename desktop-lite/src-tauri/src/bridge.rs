@@ -26,6 +26,7 @@ use crate::{hub, updates::Updater};
 const ADDRESS: &str = "127.0.0.1:43871";
 pub const ORIGIN: &str = "http://127.0.0.1:43871";
 pub const COOKIE_NAME: &str = "summon_lite_window";
+const CANVAS_FRAME_PATH: &str = "/__canvas_frame";
 
 pub type Body = UnsyncBoxBody<Bytes, hyper::Error>;
 pub type Reply = Response<Body>;
@@ -40,6 +41,16 @@ pub fn local(url: &Url) -> bool {
     url.username().is_empty()
         && url.password().is_none()
         && url.origin().ascii_serialization() == ORIGIN
+}
+
+pub fn allow_navigation(url: &Url) -> bool {
+    // WKWebView also sends subframe navigations through the window policy.
+    // The bridge separately checks the bootstrap request's method and destination.
+    url.as_str() == "about:blank"
+        || (local(url)
+            && url.query().is_none()
+            && (url.path() == "/"
+                || (url.path() == CANVAS_FRAME_PATH && url.fragment().is_none())))
 }
 
 pub fn bind() -> io::Result<TcpListener> {
@@ -284,13 +295,15 @@ impl Bridge {
 
     fn canvas_frame(&self) -> Reply {
         const CANVAS_FRAME_HTML: &str = "<!doctype html><html><head><meta charset=\"utf-8\"></head><body><script>\
+if(window.parent!==window){\
 window.addEventListener('message',function onBoot(ev){\
 if(ev.origin!=='http://127.0.0.1:43871'||ev.source!==window.parent)return;\
 if(!ev.data||typeof ev.data.summonCanvasHtml!=='string')return;\
 window.removeEventListener('message',onBoot);\
 document.open();document.write(ev.data.summonCanvasHtml);document.close();\
 });\
-if(window.parent)window.parent.postMessage({summonCanvasFrameReady:true},'http://127.0.0.1:43871');\
+window.parent.postMessage({summonCanvasFrameReady:true},'http://127.0.0.1:43871');\
+}\
 </script></body></html>";
         const CANVAS_FRAME_CSP: &str = "sandbox allow-scripts; default-src 'none'; \
 script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline' blob:; \
@@ -314,7 +327,7 @@ fn is_canvas_frame_request(request: &Request<Incoming>) -> bool {
     *request.method() == Method::GET
         && uri.scheme().is_none()
         && uri.authority().is_none()
-        && uri.path() == "/__canvas_frame"
+        && uri.path() == CANVAS_FRAME_PATH
         && uri.query().is_none()
         && headers.get_all(header::HOST).iter().count() == 1
         && headers[header::HOST] == ADDRESS

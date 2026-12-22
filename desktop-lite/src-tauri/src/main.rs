@@ -101,8 +101,7 @@ fn start(app: &mut App, assets: Box<dyn Assets<Wry>>) -> Result<(), &'static str
         .disable_drag_drop_handler()
         .initialization_script(LINK_POLICY)
         .on_navigation(move |url| {
-            !navigation.installing() && (url.as_str() == "about:blank"
-                || (bridge::local(url) && url.path() == "/" && url.query().is_none()))
+            !navigation.installing() && bridge::allow_navigation(url)
         })
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .on_download(|_, event| match event {

@@ -10,6 +10,7 @@ import { esc, $ } from '../dom.js';
 import { roomWorkspaceIdOf, fetchWorkspaceRaw } from './canvas-files.js';
 import { handleCanvasRpc } from './canvas-rpc.js';
 
+const FILE_TIMEOUT_MS = 60000;
 const READY_TIMEOUT_MS = 8000;
 let mountGeneration = 0;
 let windowBridgeInstalled = false;
@@ -116,7 +117,8 @@ export async function mountRoomCanvas(stageEl, room, { file = 'index.html', node
   installCanvasWindowMessageBridgeOnce();
   const key = cacheKeyOf(room.id, nodeId);
   const existing = activeMounts.get(key);
-  if (existing && existing.file === file && !existing.failed && (existing.loading || (existing.iframe && stageEl.contains(existing.iframe)))) {
+  if (existing && existing.file === file && !existing.failed && existing.stageEl === stageEl
+    && (existing.loading || (existing.iframe && stageEl.contains(existing.iframe)))) {
     return;
   }
   disposeRoomCanvas(room.id, nodeId);
@@ -126,7 +128,7 @@ export async function mountRoomCanvas(stageEl, room, { file = 'index.html', node
   const controller = new AbortController();
   const nodeGen = ui.nodeGeneration;
   const mount = {
-    gen, nodeGen, iframe: null, port: null, port2: null, portTransferred: false, pendingHtml: null,
+    gen, nodeGen, stageEl, iframe: null, port: null, port2: null, portTransferred: false, pendingHtml: null,
     mountId, file, roomId: room.id, nodeId, loading: true, ready: false, failed: false, timer: null, controller,
   };
   activeMounts.set(key, mount);
@@ -134,16 +136,16 @@ export async function mountRoomCanvas(stageEl, room, { file = 'index.html', node
   writeBootSentinel(room.id, { file, state: 'mounting', at: Date.now() }, nodeId);
 
   mount.timer = setTimeout(() => {
-    if (!mount.ready && activeMounts.get(key) === mount) {
-      mount.failed = true;
-      handleCanvasFailure(room, nodeId, file, '启动超时（8 秒未就绪）', gen);
+    if (activeMounts.get(key) === mount) {
+      handleCanvasFailure(room, nodeId, file, '读取画布文件超时', gen);
     }
-  }, READY_TIMEOUT_MS);
+  }, FILE_TIMEOUT_MS);
 
   const roomWsId = roomWorkspaceIdOf(room);
   let rawHtml;
   try {
     const res = await fetchWorkspaceRaw(roomWsId, `canvas/${file}`, nodeId, { signal: controller.signal });
+    clearTimeout(mount.timer);
     rawHtml = new TextDecoder().decode(res.bytes);
   } catch (error) {
     if (controller.signal.aborted || activeMounts.get(key) !== mount || mount.gen !== gen) return;
@@ -171,7 +173,13 @@ export async function mountRoomCanvas(stageEl, room, { file = 'index.html', node
     return;
   }
 
-  attachCanvasFrame(stageEl, room, mount, key, rawHtml);
+  try {
+    attachCanvasFrame(stageEl, room, mount, key, rawHtml);
+  } catch (error) {
+    if (activeMounts.get(key) === mount) {
+      handleCanvasFailure(room, nodeId, file, error?.message || '画布初始化失败', gen);
+    }
+  }
 }
 
 function attachCanvasFrame(stageEl, room, mount, key, rawHtml) {
@@ -230,5 +238,12 @@ function attachCanvasFrame(stageEl, room, mount, key, rawHtml) {
     iframe.addEventListener('load', () => transferMountPort(mount), { once: true });
   }
 
+  // The frame's startup budget begins only after the complete file has arrived.
+  mount.timer = setTimeout(() => {
+    if (mount.ready || activeMounts.get(key) !== mount) return;
+    const reason = mount.pendingHtml != null ? '画布沙盒启动超时'
+      : mount.portTransferred ? '画布通信通道连接超时' : '画布脚本启动超时';
+    handleCanvasFailure(room, nodeId, file, reason, gen);
+  }, READY_TIMEOUT_MS);
   stageEl.append(iframe);
 }
