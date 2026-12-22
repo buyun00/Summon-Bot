@@ -60,6 +60,7 @@ async function loadPage() {
 export async function page({ reply = {}, enabled = true, transport = false } = {}) {
   resetPage();
   const storage = new Map(), listeners = new Map();
+  const classes = new Set();
   const listen = (type, fn) => listeners.set(type, [...(listeners.get(type) || []), fn]);
   const browser = {
     window: globalThis, clearTimeout() {},
@@ -67,10 +68,20 @@ export async function page({ reply = {}, enabled = true, transport = false } = {
     fetch() { throw new Error('Unexpected network request'); },
     localStorage: { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) },
     location: { origin: 'https://app.invalid', hash: '' }, navigator: {},
+    getComputedStyle: element => element.style,
     document: {
       hidden: true, addEventListener: listen, querySelectorAll: () => [],
       querySelector: selector => selector === '#modal' ? { addEventListener() {} } : null,
-      documentElement: { style: { setProperty() {} }, classList: { toggle() {}, contains: () => false } },
+      documentElement: {
+        style: {
+          setProperty(name, value) { this[name] = value; },
+          getPropertyValue(name) { return this[name] ?? ''; },
+        },
+        classList: {
+          toggle: (name, active) => active ? classes.add(name) : classes.delete(name),
+          contains: name => classes.has(name),
+        },
+      },
     },
     addEventListener: listen, setInterval() {}, matchMedia: () => ({ matches: false, addEventListener() {} }),
     SummonHub: { init: () => new Promise(() => {}) },

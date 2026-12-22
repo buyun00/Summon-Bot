@@ -29,7 +29,7 @@ import { installWorkBand } from './app/work-band.js';
 connectApp({
   render, scheduleRender, renderTopbar, openSettingsModal, refreshOpenSettingsBody, openModal, toast,
   api, refresh, loadCurrent, scheduleRoomRead, scheduleRefresh, syncActiveView, setProtocol,
-  act,
+  act, closeFloatingMenus, selectRoom,
 });
 
 installAppearance();

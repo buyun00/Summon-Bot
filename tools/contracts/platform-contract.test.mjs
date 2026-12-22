@@ -60,6 +60,7 @@ test('lean schemas share primitives and keep their distinct reference and model 
   assert.notStrictEqual(props('manage_settings').desktop_font, props('manage_settings').mobile_font);
   assert.deepEqual(Object.keys(props('send').message.properties), [
     'to', 'text', 'details', 'attachments', 'references', 'mentions', 'reply_to', 'task_id',
+    'presentation', 'supersedes', 'correction_note', 'directed', 'quiet',
     'awaiting_reply', 'urgent', 'severity', 'surface_to_summon', 'close_prompts', 'end_turn', 'prompt',
   ]);
   assert.deepEqual(tools.find(tool => tool.name === 'send').inputSchema.required, ['message']);

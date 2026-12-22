@@ -65,6 +65,38 @@ test('sending and replaying a user message delivers a single observation to the 
   assert.equal(platform.currentRoomActivitySeq(room.id), 1);
 });
 
+for (const specialist of [false, true]) {
+  test('Focus promotion preserves history and wakes the lead only without specialists (specialist=' + specialist + ')', async t => {
+    const { store, platform, chat, send } = setup(t);
+    const workspace = { id: 'ws-room-' + room.id };
+    platform.projects.ensureRoomWorkspace = () => workspace;
+    platform.projects.roomWorkspaces = () => ({ roomWorkspace: workspace, attachedWorkspaces: [] });
+    store.save(botRecords, { id: worker.id, built_in_role: { id: 'group-lead' } });
+    store.save('rooms', { id: room.id, room_lifecycle: 'focus', lead_bot_id: worker.id });
+    const { result: { message } } = await send('before', 'plan');
+    const wakes = [];
+    platform.nerves.triggerFieldActivate = (...args) => wakes.push(args);
+    platform.attentionSurface.recordRoomEvidence = id => ({ room_id: id });
+    if (specialist) store.save(botRecords, { id: 'editor', name: 'Editor', enabled: true });
+    const previous = store.get('rooms', room.id);
+    const promoted = platform.lifecycle.promoteRoom(room.id, previous.revision, user, {
+      title: 'Project', add_members: specialist ? ['editor'] : [], deferEmit: true,
+    });
+    assert.equal(wakes.length, 0);
+    assert.equal(promoted.room.id, room.id);
+    assert.equal(promoted.room.room_lifecycle, 'project');
+    assert.equal(promoted.room.members.includes('editor'), specialist);
+    assert.equal(chat.getMessage(message.id).roomId, room.id);
+    promoted.emitEvents();
+    assert.equal(wakes.length, specialist ? 0 : 1);
+    if (!specialist) {
+      const [[botId, evidence, trigger]] = wakes;
+      assert.deepEqual([botId, evidence.room_id, trigger.triggerType, trigger.extraEventFields.promoted_revision],
+        [worker.id, room.id, 'room_promoted', promoted.room.revision]);
+    }
+  });
+}
+
 test('loss of direct room access between enqueue and flush leaves the inbox empty', async t => {
   const { store, platform, runtime, inbox, send, events } = setup(t);
   store.save('rooms', { id: room.id, mode: 'direct' });

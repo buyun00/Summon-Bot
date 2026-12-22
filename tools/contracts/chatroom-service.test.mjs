@@ -55,6 +55,38 @@ test('creation chooses direct or group members and announces the room before its
   assert.equal(welcome.lastMessage.senderId, 'lead');
 });
 
+test('corrections stay in the same room and redact notes in stored and delivered messages', t => {
+  const { open, create, send, service } = fixture(t);
+  open();
+  const first = send({ text: 'original' }, worker).message;
+  const update = send({
+    text: 'updated', presentation: 'article', supersedes: first.ref, correction_note: ' sensitive ',
+  }, worker).message;
+  const saved = service.getMessage(update.id);
+  assert.deepEqual([saved.presentation, saved.supersedes, saved.correctionNote], ['article', first.id, 'safe']);
+  const event = service.messageEventFor(saved);
+  assert.deepEqual([event.presentation, event.supersedes, event.correction_note], ['article', first.id, 'safe']);
+  assert.throws(() => send({ text: 'oops', correction_note: 'blocked' }), { code: 'plaintext_secret_blocked' });
+  create({ title: 'Other' }, 'other');
+  assert.throws(() => service.send('other', { text: 'oops', supersedes: first.ref }, user), /同一会话/);
+  assert.equal(service.messages('r', user).length, 2);
+});
+
+test('canvas design messages retain routing flags without inheriting or binding a task', t => {
+  const { open, send, service } = fixture(t);
+  open();
+  const parent = send({ text: 'plan', task_id: 'original' }).message;
+  const { message } = send({
+    text: 'adjust', reply_to: parent.ref, task_id: 'explicit', mentions: [lead],
+    canvas_design: true, directed: true, quiet: true,
+  });
+  const event = service.messageEventFor(message);
+  assert.deepEqual([event.canvas_design, event.directed, event.quiet], [true, true, true]);
+  assert.deepEqual(event.mentions, [lead.id]);
+  assert.equal(event.task_id, undefined);
+  assert.equal(service.getMessage(message.id).taskId, undefined);
+});
+
 test('failed opening and failed delivery roll back SQLite changes before publishing new messages', t => {
   const { open, create, send, platform, store, topics } = fixture(t);
   assert.throws(() => create({ opening_message: { text: 'hello', mentions: ['absent'] } }), /新群成员/);

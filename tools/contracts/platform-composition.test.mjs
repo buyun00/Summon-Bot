@@ -319,6 +319,42 @@ test('bot creation binds the final target and emits only after the store transac
   assert.deepEqual(platform.recentRoomActivities(room.id)[0].target, { kind: 'bot', id: 'existing' });
 });
 
+test('direct send collects workspace attachments before committing and preserves duplicate basenames in order', async t => {
+  const { platform, store, workspace, chat } = fixture(t);
+  const source = { kind: 'workspace', id: workspace.id };
+  const paths = ['first/chart.png', 'second/chart.png'];
+  const attachments = paths.map(path => ({ source, path }));
+  const saved = [];
+  platform.files.collectWorkspaceFile = async (ref, path) => {
+    assert.equal(store.inTransaction, false);
+    assert.deepEqual(ref, source);
+    return { bytes: Buffer.from(path) };
+  };
+  platform.files.save = (args, ctx, id, collected) => {
+    assert.equal(store.inTransaction, true);
+    assert.deepEqual(args.space, room);
+    assert.equal(args.path, collected.bytes.toString());
+    const file = { path: args.path, ref: { kind: 'file', id } };
+    saved.push(file);
+    return file;
+  };
+  chat.send = (id, payload) => {
+    assert.equal(id, room.id);
+    assert.equal(store.inTransaction, true);
+    return { sent: true, attachments: payload.attachments };
+  };
+  const send = call_id => platform.executeTool('send', { to: room, attachments }, { actor: user, call_id });
+  const { result } = await send('upload');
+  assert.deepEqual(saved.map(f => f.path), paths);
+  assert.deepEqual(result.attachments, saved.map(f => f.ref));
+  platform.files.collectWorkspaceFile = async (_, path) => {
+    if (path === paths[1]) throw new Error('second file unavailable');
+    return { bytes: Buffer.from(path) };
+  };
+  await assert.rejects(send('broken-upload'), /second file unavailable/);
+  assert.equal(saved.length, 2);
+});
+
 test('workspace writes recheck authorization at commit and room exports reject a revoked grant', async t => {
   const { platform, store, workspace } = fixture(t);
   workspace.write = true;

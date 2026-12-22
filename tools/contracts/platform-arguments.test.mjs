@@ -4,6 +4,7 @@ import { botRecords } from '../../capabilities/bot-management/service.mjs';
 import { callRecords, waitRecords } from '../../capabilities/platform/calls.mjs';
 import { conversationRecords, sessionRecords } from '../../capabilities/platform/executions.mjs';
 import { ToolArguments } from '../../capabilities/platform/tool-arguments.mjs';
+import { validateTool } from '../../capabilities/platform/contract.mjs';
 import { lead, memory, room, user, worker } from './platform-fixture.mjs';
 
 function setup(t) {
@@ -43,6 +44,28 @@ test('a send resolves the target room before its scoped messages, task and menti
   assert.throws(() => normalize('send', { to: 'Missing' }), { code: 'room_not_found' });
   assert.throws(() => normalize('send', {}, { actor: user }), { code: 'invalid_arguments' });
   assert.equal(normalize('send', {}).to, room.id);
+});
+
+test('send resolves corrections and mixed file handles in the target room before validation', t => {
+  const { store, normalize } = setup(t);
+  store.save('platform-files', { id: 'abcdef-file' });
+  const args = normalize('send', {
+    to: 'Studio', text: 'Update', supersedes: 'event:abc123', presentation: 'article',
+    attachments: [
+      'file:abcdef',
+      { source: { kind: 'workspace', id: 'ws:Design' }, path: ' report.pdf ', name: ' Report ' },
+      JSON.stringify({ kind: 'workspace_file', workspace_id: 'Design', path: 'plot.png' }),
+    ],
+  });
+  assert.equal(args.supersedes, 'abc123-event');
+  const source = { kind: 'workspace', id: 'ws-one' };
+  assert.deepEqual(args.attachments, [
+    'abcdef-file', { source, path: 'report.pdf', name: 'Report' }, { source, path: 'plot.png' },
+  ]);
+  validateTool('send', args);
+  for (const extra of [{ presentation: 'other' }, { quiet: 'yes' }, { attachments: [{ source }] }]) {
+    assert.throws(() => validateTool('send', { ...args, ...extra }), { code: 'invalid_arguments' });
+  }
 });
 
 test('short ids filter sessions, conversations, calls, waits and events by their own access rules', t => {

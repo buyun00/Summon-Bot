@@ -26,6 +26,17 @@ function fixture(t, dependencies = {}) {
   return { ...base, d, event, enqueue, set, access, chatroom };
 }
 
+test('directed messages wake only mentioned members and ordinary messages still reach the group', t => {
+  const { d } = fixture(t);
+  for (const bot of [worker, lead]) d.ensureBase(bot.id, room.id);
+  const message = { type: 'message', author: user, roomId: room.id, mentions: [worker.id] };
+  d.queueEvent({ ...message, id: 'directed', directed: true });
+  d.queueEvent({ ...message, id: 'broadcast', mentions: [] });
+  const recipients = id => d.deliveriesFor(id).map(item => item.bot_id).sort();
+  assert.deepEqual(recipients('directed'), [worker.id]);
+  assert.deepEqual(recipients('broadcast'), [lead.id, worker.id]);
+});
+
 test('room chains pause once, resume on user activity and remain independent of autonomous limits', t => {
   const { d, topics, store } = fixture(t);
   const base = d.ensureBase('worker', 'r');
