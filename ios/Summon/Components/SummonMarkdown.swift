@@ -278,7 +278,7 @@ enum SummonMarkdown {
             if ch == "`" {
                 var run = 1
                 while i + run < n && chars[i + run] == "`" { run += 1 }
-                if let close = findClosingBackticks(chars, start: i + run, count: run) {
+                if let close = MarkdownInlineScanner.findClosingBackticks(chars, start: i + run, count: run) {
                     current.append(String(chars[i..<(close + run)]))
                     i = close + run
                     continue
