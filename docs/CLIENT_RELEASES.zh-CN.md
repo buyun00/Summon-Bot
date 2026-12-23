@@ -68,7 +68,7 @@ npm run release:web -- --committed-only
   - `SUMMON_ANDROID_KEY_ALIAS`
   - `SUMMON_ANDROID_STORE_PASSWORD`
   - `SUMMON_ANDROID_KEY_PASSWORD`
-- **iOS** 在 `SUMMON_IOS_RELEASE_ENABLED` 为 `true` 时，由主分支的 `release.json` 变更或手动发布触发签名归档与上传。TestFlight 分发到默认内部组 `Personal`，以及已启用且可用的外部组 `Alpha Test`。[TestFlight 工作流](../.github/workflows/ios-testflight.yml)
+- **iOS** 在 `SUMMON_IOS_RELEASE_ENABLED` 为 `true` 时，由主分支的 `release.json` 变更或手动发布触发签名归档与上传。[内测工作流](../.github/workflows/ios-testflight.yml)将每个版本分发到 `Personal`。[外测工作流](../.github/workflows/ios-testflight-external.yml)启用后，每天北京时间 21:17 只为 `Alpha Test` 送审最新可用内测版，当天已送审则跳过。
 
 ## 4. 各端更新体验
 

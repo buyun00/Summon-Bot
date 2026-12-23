@@ -1,5 +1,6 @@
-"""Resume processing and internal/external TestFlight delivery for one uploaded build."""
+"""Distribute each upload internally, or submit the latest internal build once a day."""
 import argparse
+from datetime import datetime
 import json
 import os
 import pathlib
@@ -8,6 +9,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from zoneinfo import ZoneInfo
 
 
 class AppleAPI:
@@ -41,7 +43,7 @@ class AppleAPI:
             except Exception:
                 detail = ''
             raise RuntimeError(f'Apple API HTTP {error.code} for {path.split("?")[0]}{detail}') from None
-        except urllib.error.URLError:
+        except (urllib.error.URLError, TimeoutError):
             raise ConnectionError('Apple API connection failed') from None
 
 
@@ -152,36 +154,90 @@ def distribute_external(api, build_id, group, version, build_number):
         api('/v1/betaGroups/' + urllib.parse.quote(group_id, safe='') + '/relationships/builds',
             {'data': [{'type': 'builds', 'id': build_id}]})
 
-    detail = api('/v1/builds/' + quoted_build + '/buildBetaDetail', allow_missing=True).get('data') or {}
-    ext_state = (detail.get('attributes') or {}).get('externalBuildState') or 'UNKNOWN'
+    detail = api('/v1/builds/' + quoted_build + '/buildBetaDetail')['data']
+    ext_state = detail['attributes']['externalBuildState']
     if ext_state == 'READY_FOR_BETA_SUBMISSION':
-        try:
-            api('/v1/betaAppReviewSubmissions', {
-                'data': {
-                    'type': 'betaAppReviewSubmissions',
-                    'relationships': {'build': {'data': {'type': 'builds', 'id': build_id}}},
-                }
-            })
-        except RuntimeError as error:
-            if 'HTTP 409' not in str(error):
-                raise
-        detail = api('/v1/builds/' + quoted_build + '/buildBetaDetail', allow_missing=True).get('data') or {}
-        ext_state = (detail.get('attributes') or {}).get('externalBuildState') or ext_state
+        submission = api('/v1/betaAppReviewSubmissions', {
+            'data': {
+                'type': 'betaAppReviewSubmissions',
+                'relationships': {'build': {'data': {'type': 'builds', 'id': build_id}}},
+            }
+        })['data']
+        ext_state = submission['attributes']['betaReviewState']
 
     return f'External TestFlight group {group_name}: {ext_state}.'
 
 
+def daily_external(api, app_id, internal, groups):
+    name = (os.environ.get('TESTFLIGHT_EXTERNAL_GROUP') or '').strip() or 'Alpha Test'
+    if name.lower() in ('none', 'off', 'false', '-'):
+        return 'External TestFlight distribution disabled.'
+    external = [g for g in groups if g['attributes']['name'] == name and not g['attributes']['isInternalGroup']]
+    if len(external) != 1:
+        raise RuntimeError('Expected one external TestFlight group named ' + name)
+
+    zone = ZoneInfo('Asia/Shanghai')
+    today = datetime.now(zone).date()
+    members = {item['id'] for item in records(api, '/v1/betaGroups/' + internal['id'] + '/relationships/builds?limit=200')}
+    path = query('/v1/builds', **{
+        'filter[app]': app_id, 'filter[preReleaseVersion.platform]': 'IOS',
+        'include': 'preReleaseVersion,buildBetaDetail,betaAppReviewSubmission', 'limit': 200,
+    })
+    latest = None
+    for page in pages(api, path):
+        included = {(item['type'], item['id']): item['attributes'] for item in page.get('included', [])}
+        # Count successful submissions even if the build has since expired or left the group.
+        for (kind, _), attrs in included.items():
+            if kind == 'betaAppReviewSubmissions' and attrs.get('submittedDate'):
+                submitted = datetime.fromisoformat(attrs['submittedDate'].replace('Z', '+00:00'))
+                if submitted.astimezone(zone).date() == today:
+                    return f'TestFlight review already submitted on {today} (Asia/Shanghai).'
+        for build in page['data']:
+            attrs = build['attributes']
+            if build['id'] not in members or attrs['expired'] or attrs['processingState'] != 'VALID':
+                continue
+            detail = included['buildBetaDetails', relationship_id(build, 'buildBetaDetail')]
+            if detail['internalBuildState'] != 'IN_BETA_TESTING':
+                continue
+            version = included['preReleaseVersions', relationship_id(build, 'preReleaseVersion')]['version']
+            number = attrs['version']
+            key = (tuple(map(int, version.split('.'))), tuple(map(int, number.split('.'))))
+            if latest is None or key > latest[0]:
+                latest = (key, build['id'], version, number, detail['externalBuildState'])
+
+    if latest is None:
+        return 'No active internal TestFlight builds.'
+    # Select before checking review state so an older build is never submitted as a fallback.
+    _, build_id, version, number, state = latest
+    label = f'Summon Bot {version} ({number})'
+    if state != 'READY_FOR_BETA_SUBMISSION':
+        return f'{label} skipped. External TestFlight state: {state}.'
+    if datetime.now(zone).date() != today:
+        raise RuntimeError('Beijing date changed during build selection. Run again for the new day.')
+    return label + ' — ' + distribute_external(api, build_id, external[0], version, number)
+
+
+def report(message):
+    print(message)
+    if os.environ.get('GITHUB_STEP_SUMMARY'):
+        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as file:
+            print(message, file=file)
+
+
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument('--external-latest', action='store_true')
     parser.add_argument('--version')
     parser.add_argument('--build-number')
     args = parser.parse_args()
     if bool(args.version) != bool(args.build_number):
         parser.error('provide both --version and --build-number to resume a previous upload')
     bundle = 'org.lin0.summon'
+    if args.external_latest and args.version:
+        parser.error('external review always selects the latest internal build')
     if args.version:
         version, build_number = args.version, args.build_number
-    else:
+    elif not args.external_latest:
         signing = pathlib.Path(os.environ['RUNNER_TEMP']) / 'summon-signing'
         with (signing/'Summon.xcarchive/Products/Applications/Summon Bot.app/Info.plist').open('rb') as file:
             info = plistlib.load(file)
@@ -198,15 +254,9 @@ def main():
     if len(groups) != 1:
         raise RuntimeError('Expected one existing internal group named ' + name)
 
-    raw_ext = (os.environ.get('TESTFLIGHT_EXTERNAL_GROUP') or '').strip()
-    ext_name = '' if raw_ext.lower() in ('none', 'off', 'false', '-') else (raw_ext or 'Alpha Test')
-    ext_group = None
-    if ext_name:
-        ext_matches = [g for g in all_groups if g['attributes']['name'] == ext_name and not g['attributes']['isInternalGroup']]
-        if len(ext_matches) == 1:
-            ext_group = ext_matches[0]
-        else:
-            print(f'::warning::External TestFlight group "{ext_name}" not found uniquely; skipping external distribution.')
+    if args.external_latest:
+        report(daily_external(api, app_id, groups[0], all_groups))
+        return
 
     deadline = time.monotonic() + 1800
     previous = None
@@ -219,31 +269,15 @@ def main():
             print(f'{version} ({build_number}): {status}', flush=True)
             previous = status
         if build_id:
-            lines = [f'Summon Bot {version} ({build_number}) is available in internal TestFlight group {name}.']
-            if ext_group is not None:
-                try:
-                    ext_note = distribute_external(api, build_id, ext_group, version, build_number)
-                    lines.append(ext_note)
-                except (RuntimeError, ConnectionError) as error:
-                    warn = f'External TestFlight distribution for {ext_name} did not complete: {error}'
-                    print('::warning::' + warn)
-                    lines.append(warn)
-            summary = '\n'.join(lines) + '\n'
-            print(summary)
+            report(f'Summon Bot {version} ({build_number}) is available in internal TestFlight group {name}.')
             print('TestFlight availability ' + json.dumps(dict(
-                available=True, version=version, build=build_number, group=name,
-                externalGroup=ext_group['attributes']['name'] if ext_group else None)))
-            if os.environ.get('GITHUB_STEP_SUMMARY'):
-                with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as file:
-                    file.write(summary)
+                available=True, version=version, build=build_number, group=name)))
             return
         time.sleep(30)
     summary = (f'TestFlight distribution is pending for {version} ({build_number}). '
                f'Last Apple state: {previous}. Use the resume action with this version and build number.\n')
-    print('::notice::' + summary.strip())
-    if os.environ.get('GITHUB_STEP_SUMMARY'):
-        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as file:
-            file.write(summary)
+    report(summary.strip())
+    raise SystemExit(1)
 
 
 if __name__ == '__main__':

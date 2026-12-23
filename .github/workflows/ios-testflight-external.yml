@@ -1,0 +1,35 @@
+name: Daily TestFlight external review
+
+on:
+  schedule:
+    - cron: '17 13 * * *' # 21:17 Asia/Shanghai
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: summon-ios-testflight-external
+  cancel-in-progress: false
+
+jobs:
+  review:
+    if: github.ref == 'refs/heads/main' && vars.SUMMON_IOS_RELEASE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install App Store Connect dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/asc-python"
+          "$RUNNER_TEMP/asc-python/bin/pip" install 'PyJWT==2.10.1' 'cryptography==46.0.3'
+      - name: Submit the latest internal build for external review once per Beijing day
+        env:
+          ASC_KEY_ID: ${{ secrets.SUMMON_ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.SUMMON_ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.SUMMON_ASC_PRIVATE_KEY }}
+          TESTFLIGHT_GROUP: ${{ vars.SUMMON_TESTFLIGHT_GROUP }}
+          TESTFLIGHT_EXTERNAL_GROUP: ${{ vars.SUMMON_TESTFLIGHT_EXTERNAL_GROUP }}
+        run: '"$RUNNER_TEMP/asc-python/bin/python" scripts/ios/ci-testflight.py --external-latest'

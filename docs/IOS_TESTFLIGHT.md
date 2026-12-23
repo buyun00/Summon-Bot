@@ -119,7 +119,9 @@ gh workflow run ios-testflight.yml --repo buyun00/Summon-Bot --ref main -f actio
 
 - With `SUMMON_IOS_RELEASE_ENABLED=true`, changes to `release.json` on `main` automatically trigger TestFlight release; pass `action=compile` for an unsigned compilation check.
 - CI build numbers follow `<buildNumber>.<GITHUB_RUN_NUMBER>.<GITHUB_RUN_ATTEMPT>` (for example, `172.12.1`). Always check the Actions summary for the exact TestFlight version and full build number.
-- Pipeline steps: config validation → Xcode archive → signed export → API upload → Apple processing → exact version/build verification → internal group assignment & `IN_BETA_TESTING` readback → automatic "What to Test" localization, external `Alpha Test` group assignment, and Beta App Review submission when required.
+- Each version queues for archiving, signing and upload. Release and resume distribute only to the internal group `Personal` and confirm `IN_BETA_TESTING` for the exact version and build in that group. A timeout fails the job.
+- The [daily external review workflow](../.github/workflows/ios-testflight-external.yml) is scheduled for 21:17 Beijing time (13:17 UTC). It selects the latest available internal build by numeric version and build number, fills in missing test notes, adds the build to `Alpha Test` and submits it for Beta App Review. External testers can install it after approval.
+- The job skips submission if Apple already recorded a submission that Beijing day or the latest build needs no submission. It never falls back to an older build. Manual runs via `gh workflow run ios-testflight-external.yml --ref main` follow the same rules.
 - If Apple processing exceeds 30 minutes, resume distribution with the uploaded version and full build number from the summary:
 
 ```powershell

@@ -119,7 +119,9 @@ gh workflow run ios-testflight.yml --repo buyun00/Summon-Bot --ref main -f actio
 
 - `SUMMON_IOS_RELEASE_ENABLED=true` 后，推送 `main` 上的 `release.json` 变更会自动触发发布；也可手动运行 `action=compile` 仅做无签名编译验证。
 - CI 构建号格式为 `<buildNumber>.<GITHUB_RUN_NUMBER>.<GITHUB_RUN_ATTEMPT>`（例如 `172.12.1`），始终以 Actions 汇总中的实际版本与完整构建号为准。
-- 工作流依次执行：配置校验 → Xcode 归档 → 签名导出 → API 上传 → 等待 Apple 处理 → 核对准确版本/构建号 → 关联内部组并回读 `IN_BETA_TESTING` → 自动写入测试说明、关联外部组 `Alpha Test` 并在需要时提交 Beta App 审核。
+- 每个版本排队归档、签名、上传。发布和续接都只分发到内部组 `Personal`，按完整版本和构建号确认组内状态为 `IN_BETA_TESTING`。等待超时会标记失败。
+- [每日外测工作流](../.github/workflows/ios-testflight-external.yml)计划在北京时间每天 21:17 运行。它按版本号、构建号的数字顺序选取当前内部组可用的最新版，补充测试说明，关联 `Alpha Test` 并提交 Beta 审核。审核通过后外测用户才能安装。
+- 当天 Apple 已有送审记录，或最新版无需送审时，工作流直接跳过，不补送旧版本。手动运行 `gh workflow run ios-testflight-external.yml --ref main` 也遵守同一规则。
 - 若超过 30 分钟 Apple 仍在处理，可用汇总记录的版本与完整构建号续接分发：
 
 ```powershell

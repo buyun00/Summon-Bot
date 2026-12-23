@@ -68,7 +68,7 @@ Production builds upload their installers and platform manifests to one `client-
   - `SUMMON_ANDROID_KEY_ALIAS`
   - `SUMMON_ANDROID_STORE_PASSWORD`
   - `SUMMON_ANDROID_KEY_PASSWORD`
-- **iOS.** When `SUMMON_IOS_RELEASE_ENABLED` is `true`, the workflow signs, archives and uploads the app on `release.json` changes to `main` or manual release dispatch. TestFlight distributes to the default internal group `Personal` and, when enabled and available, the external group `Alpha Test`. [TestFlight workflow](../.github/workflows/ios-testflight.yml)
+- **iOS.** When `SUMMON_IOS_RELEASE_ENABLED` is `true`, changes to `release.json` on `main` or a manual release trigger signing, archiving and upload. The [internal workflow](../.github/workflows/ios-testflight.yml) distributes every version to `Personal`. When enabled, the [external workflow](../.github/workflows/ios-testflight-external.yml) submits only the latest available internal build for `Alpha Test` at 21:17 Beijing time and skips days with an existing submission.
 
 ## 4. Per-Platform Update Experience
 

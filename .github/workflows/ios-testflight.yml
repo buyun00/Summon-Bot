@@ -25,7 +25,7 @@ permissions:
 
 concurrency:
   group: summon-ios-testflight
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   release:
@@ -72,7 +72,6 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.SUMMON_ASC_ISSUER_ID }}
           ASC_PRIVATE_KEY: ${{ secrets.SUMMON_ASC_PRIVATE_KEY }}
           TESTFLIGHT_GROUP: ${{ vars.SUMMON_TESTFLIGHT_GROUP }}
-          TESTFLIGHT_EXTERNAL_GROUP: ${{ vars.SUMMON_TESTFLIGHT_EXTERNAL_GROUP }}
           BUILD_VERSION: ${{ inputs.version }}
           BUILD_NUMBER: ${{ inputs.build_number }}
         run: |
