@@ -134,7 +134,18 @@ export class RunLauncher {
 
   async launchAttempt(inbox, conversation, run, bot) {
     if (this.gate.draining || this.gate.closed || this.platform.draining) return;
-    const binding = run.binding || this.factory.binding(bot, conversation, run);
+    const deepCfgMode = run.binding?.deep_meta
+      ? String(this.platform.models?.catalog?.()?.deepDiscuss?.mode || 'auto').trim().toLowerCase()
+      : null;
+    const staleDeepBinding = Boolean(
+      run.binding?.deep_meta && (
+        run.state === 'retry' ||
+        deepCfgMode === 'off' ||
+        deepCfgMode === 'engine' ||
+        (run.binding.deep_meta.candidate_key && this.platform.models?.isDeepCoolingDown?.(run.binding.deep_meta.candidate_key))
+      )
+    );
+    const binding = (run.binding && !staleDeepBinding) ? run.binding : this.factory.binding(bot, conversation, run);
     const controller = new AbortController();
     const refs = { conversation_id: conversation.id, bot_id: bot.id, run_id: run.id };
     const job = this.factory.job(inbox, conversation, run, bot, binding, controller);

@@ -33,8 +33,19 @@ export class RunJobFactory {
     if (isDeep) {
       const roomId = conversation.space?.kind === 'room' ? conversation.space.id : null;
       const sticky = roomId ? this.deepTrack?.get?.(roomId, Date.now(), bot.id) : null;
-      const lockedTarget = sticky?.lead_bot_id === bot.id && sticky?.backend === 'chat'
+      const stickyTarget = sticky?.lead_bot_id === bot.id && sticky?.backend === 'chat'
         ? sticky.target_snapshot
+        : null;
+      const deepCfgMode = String(this.platform.models?.catalog?.()?.deepDiscuss?.mode || 'auto').trim().toLowerCase();
+      const stickyValid = Boolean(
+        stickyTarget &&
+        deepCfgMode !== 'off' &&
+        deepCfgMode !== 'engine' &&
+        !this.platform.models?.isDeepCoolingDown?.(stickyTarget.candidate_key) &&
+        !this.platform.modelAccessBlocker(botRef(bot.id), stickyTarget.connection_id)
+      );
+      const lockedTarget = stickyValid
+        ? stickyTarget
         : this.platform.models.resolveDeepTrack?.(bot, { roomId, allowEngine: false });
       const chatTarget = lockedTarget?.mode === 'chat'
         ? lockedTarget

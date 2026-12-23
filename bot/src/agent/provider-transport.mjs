@@ -146,6 +146,9 @@ export function createStreamLifecycle({ provider, model, signal, deadline, secre
     if (http === 401 || http === 403 || (!http && authPattern.test(lower))) {
       return { code: 'auth_expired', http_status: http || null, connection_id: state.record?.connectionId || null };
     }
+    if (http === 400 || http === 404 || http === 422) {
+      return { code: 'provider_request_rejected', http_status: http, connection_id: state.record?.connectionId || null };
+    }
     return null;
   };
   const recordFailure = (message, rawErrorText = '') => {

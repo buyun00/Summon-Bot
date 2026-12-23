@@ -82,11 +82,22 @@ export class RunFailures {
     const controlStopped = controller.signal.aborted && ['execution_paused', 'bot_paused', 'execution_interrupted'].includes(controller.signal.reason?.code);
     const stopped = controller.signal.aborted || code === 'execution_paused' || code === 'bot_paused' || code === 'execution_interrupted';
     const diagnostic = this.clean.error(cleanError(error));
-    const deepRecoverableCodes = new Set(['quota_exhausted', 'auth_expired', 'connection_forbidden', 'model_binding_changed', 'vision_unsupported_for_chat']);
+    const deepRecoverableCodes = new Set([
+      'quota_exhausted',
+      'auth_expired',
+      'connection_forbidden',
+      'model_binding_changed',
+      'vision_unsupported_for_chat',
+      'provider_request_rejected',
+      'model_response_incomplete',
+      'model_transport_interrupted',
+      'runtime_error',
+    ]);
     const isElevatedDeep = conversation.track === 'deep'
       || latestRun?.elevated_deep === true
       || run?.elevated_deep === true
       || Boolean(job.binding?.deep_meta);
+    let deepFallbackFailedToRoute = false;
     if (!retry && !stopped && !roomRevoked && conversation.kind === 'room' && !conversation.session_id &&
         isElevatedDeep && deepRecoverableCodes.has(code)) {
       const roomId = conversation.space?.id || null;
@@ -116,11 +127,13 @@ export class RunFailures {
         this.wake?.();
         return;
       }
+      deepFallbackFailedToRoute = true;
     }
     const finalState = retry ? 'retry' : roomRevoked ? 'access_revoked' : explicitInterrupt ? 'stopped' : stopped ? 'interrupted' : 'suspended';
     inbox.putRun({ id: run.id, state: finalState,
       retry_at: retryAt ? new Date(retryAt).toISOString() : null,
       error: diagnostic,
+      ...(deepFallbackFailedToRoute && run.binding?.deep_meta ? { binding: null, elevated_deep: false } : {}),
       ...(transportRetry && { transport_retry: transportRetry }),
       ...(transientRetry && { transient_retry: transientRetry }) });
     const processedSet = new Set(latestRun.processed_event_ids || []);

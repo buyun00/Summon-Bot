@@ -14,7 +14,7 @@ function createTurn(engine, job) {
   const model = boundModel(engine.model, binding.model);
   const isPiSession = Boolean(conversation.session_id);
   const isRoomConversation = conversation.kind === 'room' && !conversation.session_id;
-  const isDeepDiscuss = Boolean(isRoomConversation && conversation.track === 'deep');
+  const isDeepDiscuss = Boolean(isRoomConversation && (conversation.track === 'deep' || binding?.deep_meta));
   const isEggBot = (binding.built_in_role?.id || 'default') === eggbotRole;
   const { tools, refreshToolProgress, isPiToolsExhausted } = createTurnTools(engine, job, model, { isPiSession, isRoomConversation, isEggBot });
   const folderBundle = collectBotContextBundle(engine.platform.dataRoot, conversation.bot_id);

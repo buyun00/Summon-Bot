@@ -215,6 +215,9 @@ export class ModelConnections {
   markDeepCooldown(candidateKey, reason = 'unavailable', durationMs = 15 * 60_000) {
     this.deepBurn.markCooldown(candidateKey, reason, durationMs);
   }
+  isDeepCoolingDown(candidateKey) {
+    return this.deepBurn.isCoolingDown(candidateKey);
+  }
   tankPercentFor(tankId, catalog = null) {
     if (!tankId) return null;
     try {

@@ -338,10 +338,13 @@ function isMeaningfulUpgrade(candidate, baseSelection) {
   if (!candidate) return false;
   if (candidate.mode === 'engine') return true;
   if (!baseSelection?.connection_id || !baseSelection?.id) return true;
-  if (candidate.connection_id !== baseSelection.connection_id || candidate.model_id !== baseSelection.id) return true;
-  const baseRank = EFFORT_RANK[String(baseSelection.thinking_level || 'off').toLowerCase()] ?? 0;
-  const nextRank = EFFORT_RANK[String(candidate.thinking_level || 'off').toLowerCase()] ?? 0;
-  return nextRank > baseRank;
+  if (candidate.connection_id === baseSelection.connection_id && candidate.model_id === baseSelection.id) {
+    const baseRank = EFFORT_RANK[String(baseSelection.thinking_level || 'off').toLowerCase()] ?? 0;
+    const nextRank = EFFORT_RANK[String(candidate.thinking_level || 'off').toLowerCase()] ?? 0;
+    return nextRank > baseRank;
+  }
+  const baseScore = scoreModelCapability(baseSelection.id, { effort: baseSelection.thinking_level || null });
+  return candidate.score > baseScore;
 }
 
 export function resolveDeepTrackTarget({
@@ -413,8 +416,12 @@ export function resolveDeepTrackTarget({
         return { ...cand, source: 'manual_chat' };
       }
     }
+    return { mode: 'none', source: 'manual_chat', reason: '手动指定的深度聊天模型当前不可用，保持常规轨' };
   }
-  if (allowEngine && deepCfg.mode === 'engine') {
+  if (deepCfg.mode === 'engine') {
+    if (!allowEngine) {
+      return { mode: 'none', source: 'manual_engine', reason: '已手动指定工作引擎，主对话保持常规轨' };
+    }
     const eng = (enginesList || []).find(e => e.id === deepCfg.engine_id && e.available && !e.runtime_error && engineSupportsReadOnly(e));
     if (eng) {
       const cand = buildEngineCandidate({
@@ -430,6 +437,7 @@ export function resolveDeepTrackTarget({
         return { ...cand, source: 'manual_engine' };
       }
     }
+    return { mode: 'none', source: 'manual_engine', reason: '手动指定的工作引擎当前不可用，保持常规轨' };
   }
 
   // 3. Auto-Pilot: compare all healthy chat connections and read-only work engines

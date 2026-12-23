@@ -168,7 +168,15 @@ export class RunRecovery {
   }
 
   resumeAuthorizedRuns(inbox, conversation, bot, recoveryScope = null) {
-    const recoverableCodes = new Set(['connection_forbidden', 'connection_unavailable', 'access_changed', 'updating', 'auth_expired', 'quota_exhausted']);
+    const recoverableCodes = new Set([
+      'connection_forbidden',
+      'connection_unavailable',
+      'access_changed',
+      'updating',
+      'auth_expired',
+      'quota_exhausted',
+      ...(recoveryScope?.kind === 'model' ? ['provider_request_rejected', 'model_response_incomplete'] : []),
+    ]);
     const candidates = inbox.runsInStates(recoveryScope ? ['suspended', 'retry'] : ['suspended'], conversation.id).filter(run =>
       (recoveryScope ? recoverableCodes.has(run.error?.code) : run.error?.code === 'connection_forbidden') &&
       (inbox.hasOpenWaits(run.id) || run.route_ids.some(id => inbox.store.getRecord(R.route, id)?.state === 'pending')));
@@ -190,8 +198,9 @@ export class RunRecovery {
         if (run.error?.code === 'connection_forbidden' && !keepBinding && (fixedConnection || !resolvedAuthorized)) continue;
         if (!this.runMatchesRecoveryScope(inbox, conversation, run, bot, recoveryScope)) continue;
       }
+      const clearBindingForModelChange = recoveryScope?.kind === 'model' && Boolean(run.binding);
       inbox.putRun({ id: run.id, state: 'pending', retry_at: null, error: null, transient_retry: null,
-        ...(!keepBinding && run.binding ? { binding: null } : {}) });
+        ...(clearBindingForModelChange ? { transport_retry: null, binding: null } : (!keepBinding && run.binding ? { binding: null } : {})) });
     }
   }
 
@@ -248,6 +257,7 @@ export class RunRecovery {
       retry_at: null,
       transport_retry: null,
       transient_retry: null,
+      ...(target.binding ? { binding: null } : {}),
     });
     this.wake();
     return { conversation_id: conversation.id, run_id: target.id, bot_id: inbox.botId, state: 'pending' };

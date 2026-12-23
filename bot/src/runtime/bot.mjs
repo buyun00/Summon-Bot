@@ -195,6 +195,7 @@ export class BotRuntime {
   }
 
   resumeRecoveredRuns(scope = null) {
+    if (scope?.kind === 'model') this.deepTrack?.clearAll?.();
     return this.recovery.resumeRecoveredRuns(scope);
   }
 
