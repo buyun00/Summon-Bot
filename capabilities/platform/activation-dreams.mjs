@@ -209,16 +209,20 @@ function trackDeliveredTask(nerves, task) {
   try {
     // Never fabricate 'delivered'/'displayed' from an arbitrary progress Bot message on task completion!
     // Real delivery proofs are registered strictly by explicit send delivery binding or artifact receipts.
-    const existingForTask = (nerves.platform.store?.list?.('delivery-results') || [])
-      .filter(r => r && r.room_id === task.room_id && r.task_id === task.id);
-    if (existingForTask.some(r => Array.isArray(r.deliveries) && r.deliveries.length > 0)) return;
+    // A return digest is also a delivery. Only a successful delivery for this
+    // goal revision can suppress the completion record for a reopened task.
+    const goalRevision = task.goal_revision || 1;
+    const alreadySent = (nerves.platform.store?.list?.('delivery-results') || []).some(r =>
+      r?.room_id === task.room_id && r.task_id === task.id && r.goal_revision === goalRevision &&
+      (r.delivered_at || r.displayed_at || r.confirmed_at));
+    if (alreadySent) return;
     nerves.platform.cognitionStore?.registerDeliveryResult?.({
       user_id: 'user',
       result_id: `task:${task.id}`,
-      result_revision: task.goal_revision || 1,
+      result_revision: goalRevision,
       room_id: task.room_id,
       task_id: task.id,
-      goal_revision: task.goal_revision || 1,
+      goal_revision: goalRevision,
       title: String(task.title || '').slice(0, 120),
       status: 'generated',
     });

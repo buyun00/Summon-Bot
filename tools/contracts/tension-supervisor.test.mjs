@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AttentionScheduler } from '../../capabilities/platform/attention-scheduler.mjs';
+import { noteTaskDelivered } from '../../capabilities/platform/activation-dreams.mjs';
 import { CognitionStore } from '../../capabilities/platform/cognition-store.mjs';
 import { TensionSupervisorService } from '../../capabilities/platform/tension-supervisor.mjs';
 import { normalizeCard } from '../../capabilities/chatroom/message-data.mjs';
@@ -153,7 +154,27 @@ test('artifact events without a revision inherit the current goal instead of rev
   assert.equal(pending().find(trig => trig.kind === 'artifact_version_registered').goal_revision, task.goal_revision);
 });
 
-test('a pending or failed send is not evidence of delivery for adoption', t => {
+test('a displayed return digest for the previous goal never hides the next revision', t => {
+  const { platform, results } = setup(t);
+  platform.cognitionStore = results;
+  platform.field = {};
+  const nerves = { platform, postDreamTension() {} };
+  const task = { id: 'goal', title: 'Review', room_id: 'r', goal_revision: 1 };
+  noteTaskDelivered(nerves, task);
+  const prior = { room_id: 'r', result_id: 'task:goal', result_revision: 1 };
+  results.registerDeliveryResult({ ...prior, channel: 'summon_hub', message_id: 'digest', status: 'delivered' });
+  results.recordClientVisibilitySnapshot({ device_id: 'desktop', visible_results: [prior] });
+  assert.equal(results.listUndisplayedResults().length, 0);
+  noteTaskDelivered(nerves, { ...task, goal_revision: 2 });
+  results.recordClientVisibilitySnapshot({ device_id: 'phone', visible_results: [prior] });
+  assert.deepEqual(results.listUndisplayedResults().map(r => [r.result_id, r.result_revision]), [['task:goal', 2]]);
+  results.registerDeliveryResult({ room_id: 'r', result_id: 'artifact', result_revision: 4, task_id: 'goal',
+    goal_revision: 3, channel: 'source_room', message_id: 'delivered', status: 'delivered' });
+  noteTaskDelivered(nerves, { ...task, goal_revision: 3 });
+  assert.ok(!results.listUndisplayedResults().some(r => r.result_id === 'task:goal' && r.result_revision === 3));
+});
+
+test('a pending send is not evidence of delivery for adoption', t => {
   const { platform, create, update, results, store, message } = setup(t);
   const task = create();
   platform.cognitionStore.markResultConfirmed = args => results.markResultConfirmed(args);
