@@ -245,9 +245,24 @@ html.dark .user-avatar.is-initial { background: rgba(140, 166, 138, 0.24); color
 .outgoing .message-content a { color: #c3d8bc; }
 .outgoing .message-content code { background: #ffffff16; }
 .outgoing .message-content pre { background: #262b23; color: #e0e7da; border-color: #4c5544; }
-.bot-mention { display: inline-flex; align-items: center; padding: 1px 7px; margin: 0 2px; border-radius: 999px; background: color-mix(in srgb, var(--member-color, #009c9e) 11%, white); color: var(--member-color, #009c9e); font-size: .88em; font-weight: 600; line-height: 1.5; vertical-align: middle; white-space: nowrap; text-decoration: none !important; }
+.bot-mention { display: inline-flex; align-items: center; max-width: 100%; padding: 1px 8px; margin: 0; border-radius: 8px; background: color-mix(in srgb, var(--member-color, #009c9e) 11%, white); color: var(--member-color, #009c9e); font-size: .86em; font-weight: 600; line-height: 1.5; vertical-align: middle; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-decoration: none !important; }
 .bot-mention:hover { background: color-mix(in srgb, var(--member-color, #009c9e) 18%, white); }
-.bubble-target { display: flex; align-items: center; gap: 5px; margin: 0 0 6px; font-size:var(--text-meta); color: #878d9e; opacity: 1; }
+.bubble-target { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; max-width: 100%; min-width: 0; margin: 0 0 6px; font-size:var(--text-meta); color: #878d9e; opacity: 1; }
+.mention-summary-trigger { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; padding: 2px 9px 2px 5px; border-radius: 999px; border: 1px solid color-mix(in srgb, currentColor 18%, transparent); background: color-mix(in srgb, #62685a 9%, transparent); color: #566052; font-size: .86em; font-weight: 550; line-height: 1.45; cursor: pointer; transition: background 140ms ease; }
+.mention-summary-trigger:hover { background: color-mix(in srgb, #62685a 15%, transparent); }
+.mention-avatar-stack { display: inline-flex; align-items: center; flex: none; padding-right: 1px; }
+.mention-stack-dot { display: inline-flex; align-items: center; justify-content: center; width: 17px; height: 17px; border-radius: 999px; overflow: hidden; background: color-mix(in srgb, var(--member-color, #009c9e) 16%, white); border: 1.5px solid #f0f1ed; flex: none; }
+.mention-stack-dot + .mention-stack-dot { margin-left: -5px; }
+.mention-stack-dot.is-user { font-size: 9px; font-weight: 700; color: #566052; background: #dde2d6; }
+.mention-stack-dot .bot-avatar, .mention-stack-dot .summon-bot-face { width: 14px !important; height: 14px !important; }
+.mention-summary-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mention-summary-count { flex: none; opacity: .72; font-size: .92em; }
+.mention-summary-chevron { flex: none; opacity: .7; font-size: .85em; }
+.mention-collapse-btn { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 8px; border: 0; background: color-mix(in srgb, #62685a 10%, transparent); color: #6d7567; font-size: .82em; font-weight: 550; cursor: pointer; white-space: nowrap; }
+.mention-collapse-btn:hover { background: color-mix(in srgb, #62685a 18%, transparent); }
+.outgoing .mention-summary-trigger { background: rgba(255, 255, 255, 0.14); color: #eef3ea; border-color: rgba(255, 255, 255, 0.18); }
+.outgoing .mention-stack-dot { border-color: #2f342d; }
+.outgoing .mention-collapse-btn { background: rgba(255, 255, 255, 0.14); color: #dce4d6; }
 .bubble-reply { display: flex; align-items: center; border-left: 2px solid var(--reply-color, #949b8a); background: #00000004; padding: 5px 10px; margin: 0 0 9px; border-radius: 0 6px 6px 0; opacity: 1; color: #7c8273; font-size:var(--text-meta); white-space: normal; overflow: hidden; }
 .reply-author { display: block; color: inherit; font-size:var(--text-meta); font-weight: 600; }
 .reply-text { display: block; color: inherit; opacity: .8; font-size:var(--text-meta); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }

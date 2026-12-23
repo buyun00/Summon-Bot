@@ -3,7 +3,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { terminateTree } from '../../bot/src/runtime/process-tools.mjs';
 import { operationRecords, executionRecords, windows, DEFAULT_EXEC_TIMEOUT_MS, prepareOperationResult, detectQuotaExhausted } from './exec-records.mjs';
-import { cleanPowerShellCliXml } from './exec-shell.mjs';
+import { cleanPowerShellCliXml, invalidateWindowsPowerShellCache } from './exec-shell.mjs';
 import { attachStreams } from './exec-protocol.mjs';
 
 function monitorTimeout(live, child, destroyPipes) {
@@ -207,7 +207,12 @@ function monitorExit(runner, session, live, { launch, opId, child, streams, dest
   };
 
   live.forceFinalize = (code = null, sig = null, err = null) => finalize(code, sig, err);
-  child.once('error', err => finalize(null, null, err));
+  child.once('error', err => {
+    if (launch.shellInterpreterFallback && (err?.code === 'ENOENT' || err?.code === 'EACCES')) {
+      invalidateWindowsPowerShellCache();
+    }
+    finalize(null, null, err);
+  });
   // BUG-13 root fix: if child exits yet an orphan grandchild holds stdout/stderr open,
   // destroy stdio pipes after 1500ms grace and finalize instead of hanging indefinitely.
   child.once('exit', (code, sig) => {

@@ -475,7 +475,59 @@ html.dark .outgoing .bot-mention {
   display: inline-block;
   margin-top: 4px;
 }
-.message-delivery.failed { color: var(--red); }
+.message-delivery.failed {
+  color: var(--red);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.message-delivery-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.message-delivery-actions .text-button.is-discard {
+  color: var(--muted);
+}
+.message-delivery-actions .text-button.is-discard:hover {
+  color: var(--ink);
+}
+.mention-summary-trigger {
+  background: var(--hover);
+  border-color: var(--line);
+  color: var(--ink-2);
+}
+.mention-summary-trigger:hover {
+  background: var(--active);
+  color: var(--ink);
+}
+.mention-stack-dot {
+  border-color: var(--bubble-bot);
+}
+.outgoing .mention-summary-trigger {
+  background: rgba(30, 34, 30, 0.08);
+  border-color: rgba(30, 34, 30, 0.12);
+  color: var(--bubble-user-ink);
+}
+.outgoing .mention-stack-dot {
+  border-color: var(--bubble-user);
+}
+html.dark .bot-mention {
+  background: color-mix(in srgb, var(--member-color, #009c9e) 22%, rgba(255, 255, 255, 0.06));
+}
+html.dark .mention-stack-dot {
+  border-color: #242725;
+}
+html.dark .outgoing .mention-summary-trigger {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.9);
+}
+html.dark .mention-collapse-btn {
+  background: rgba(255, 255, 255, 0.10);
+  color: var(--muted);
+}
 .message-delivery.is-sending {
   min-height: 10px;
   margin-top: 6px;

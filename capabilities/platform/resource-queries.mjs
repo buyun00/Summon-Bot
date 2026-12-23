@@ -49,7 +49,7 @@ export async function find(platform, { kind, scope, query, cursor }, context) {
   const pageLimit = kind === 'session' ? 15 : ['call', 'event', 'wait', 'wakeup'].includes(kind) ? 20 : 50;
   const hasQuery = Boolean(query?.trim());
   const fastFirstPage = !hasQuery && !cursor;
-  const request = { actor, scope, context, hasQuery, cursor, pageLimit };
+  const request = { actor, scope, context, hasQuery, query, cursor, pageLimit };
   let cursorConsumed = false;
   let items;
   switch (kind) {

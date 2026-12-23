@@ -502,10 +502,47 @@ final class SummonStore {
         roomVersions = [:]; roomStopEpochs = [:]; taskSnapshots = [:]
     }
 
+    private static let isoFractionalFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+
+    private static let isoStandardFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter
+    }()
+
+    private static func timestampSeconds(_ raw: String?) -> TimeInterval {
+        guard let raw, !raw.isEmpty else { return 0 }
+        if let d = isoFractionalFormatter.date(from: raw) { return d.timeIntervalSince1970 }
+        if let d = isoStandardFormatter.date(from: raw) { return d.timeIntervalSince1970 }
+        return 0
+    }
+
     func messagesForRoom(_ id: String, includePending: Bool = true) -> [SummonMessage] {
         let remote = timeline.confirmedMessages(in: id)
         let confirmed = Set(remote.filter(\.isOwn).compactMap(\.clientId))
-        return remote + pendingMessages.filter { $0.roomID == id && (includePending || $0.status == "sent") && !confirmed.contains($0.clientID) }.map(\.message)
+        let pending = pendingMessages.filter { $0.roomID == id && (includePending || $0.status == "sent") && !confirmed.contains($0.clientID) }
+        guard !pending.isEmpty else { return remote }
+        let inFlight = pending.filter { $0.status == "sending" || $0.status == "queued" }.map(\.message)
+        let chronological = pending.filter { $0.status != "sending" && $0.status != "queued" }.map(\.message)
+        guard !chronological.isEmpty else { return remote + inFlight }
+        var indexed: [(message: SummonMessage, ts: TimeInterval, isLocal: Int, idx: Int)] = []
+        indexed.reserveCapacity(remote.count + chronological.count)
+        for (idx, msg) in remote.enumerated() {
+            indexed.append((msg, Self.timestampSeconds(msg.createdAt), 0, idx))
+        }
+        for (idx, msg) in chronological.enumerated() {
+            indexed.append((msg, Self.timestampSeconds(msg.createdAt), 1, idx))
+        }
+        indexed.sort { lhs, rhs in
+            if lhs.ts != rhs.ts { return lhs.ts < rhs.ts }
+            if lhs.isLocal != rhs.isLocal { return lhs.isLocal < rhs.isLocal }
+            return lhs.idx < rhs.idx
+        }
+        return indexed.map(\.message) + inFlight
     }
 
     func mergeMessages(_ snapshot: SummonRoomSnapshot, for id: String, older: Bool) -> [SummonMessage] {
@@ -715,6 +752,13 @@ final class SummonStore {
         draftMentions[id] = message.mentions; draftReferences[id] = message.references; draftReplies[id] = message.replyTo
         deliveryQueue.removeRejected(item.clientID)
         persistComposer()
+    }
+
+    func discardPendingMessage(_ item: SummonPendingMessage) {
+        let staged = deliveryQueue.removePending(item.clientID)
+        if persistComposer() {
+            staged.forEach(attachmentStaging.discardStagedAttachment)
+        }
     }
 
     func acceptReceipt(_ receipt: SummonReceipt, for item: SummonPendingMessage, id: String) {

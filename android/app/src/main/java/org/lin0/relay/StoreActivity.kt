@@ -1,5 +1,7 @@
 package org.lin0.relay
 
+import java.time.Instant
+
 suspend fun SummonStore.selectRoom(id: String) {
     ensureRoomActive(id)
     loadRoom(id)
@@ -79,10 +81,24 @@ fun SummonStore.botMotion(botId: String, roomId: String? = null): String {
     return "idle"
 }
 
+private data class IndexedRoomMessage(val message: SummonMessage, val ts: Long, val isLocal: Int, val idx: Int)
+
+private fun parseMessageTimestamp(raw: String?): Long =
+    raw?.takeIf { it.isNotBlank() }?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrDefault(0L) } ?: 0L
+
 fun SummonStore.messagesForRoom(id: String, includePending: Boolean = true): List<SummonMessage> {
     val remote = messageHistory[id].orEmpty()
     val confirmed = remote.filter(SummonMessage::isOwn).mapNotNull(SummonMessage::clientId).toSet()
-    return remote + pendingMessages.filter { it.roomID == id && (includePending || it.status == "sent") && it.clientID !in confirmed }.map(SummonPendingMessage::message)
+    val pending = pendingMessages.filter { it.roomID == id && (includePending || it.status == "sent") && it.clientID !in confirmed }
+    if (pending.isEmpty()) return remote
+    val inFlight = pending.filter { it.status == "sending" || it.status == "queued" }.map(SummonPendingMessage::message)
+    val chronological = pending.filterNot { it.status == "sending" || it.status == "queued" }.map(SummonPendingMessage::message)
+    if (chronological.isEmpty()) return remote + inFlight
+    val merged = buildList(remote.size + chronological.size) {
+        remote.forEachIndexed { idx, msg -> add(IndexedRoomMessage(msg, parseMessageTimestamp(msg.createdAt), 0, idx)) }
+        chronological.forEachIndexed { idx, msg -> add(IndexedRoomMessage(msg, parseMessageTimestamp(msg.createdAt), 1, idx)) }
+    }.sortedWith(compareBy<IndexedRoomMessage> { it.ts }.thenBy { it.isLocal }.thenBy { it.idx })
+    return merged.map(IndexedRoomMessage::message) + inFlight
 }
 
 fun SummonStore.room(id: String): SummonRoom? =

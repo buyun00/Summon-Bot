@@ -26,6 +26,12 @@ final class SummonDeliveryQueue {
         pendingMessages.removeAll { $0.clientID == id }
     }
 
+    func removePending(_ id: String) -> [SummonAttachment] {
+        let removed = pendingMessages.filter { $0.clientID == id }.flatMap(\.attachments)
+        pendingMessages.removeAll { $0.clientID == id }
+        return removed
+    }
+
     func acknowledge(_ snapshot: SummonRoomSnapshot, roomID id: String) -> [SummonAttachment] {
         let confirmed = Set(snapshot.messages.filter(\.isOwn).compactMap(\.clientId))
         let staged = pendingMessages.filter { $0.roomID == id && confirmed.contains($0.clientID) }.flatMap(\.attachments)

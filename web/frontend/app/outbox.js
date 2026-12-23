@@ -11,8 +11,22 @@ export function renderSendStatus(message) {
   }
   const rejected = message._delivery === 'rejected';
   return `<div class="message-delivery failed" role="status"><span>${esc(message._sendError || '尚未确认消息是否保存')}</span>
-    <button class="text-button" data-action="${rejected ? 'restore-message-draft' : 'retry-message'}" data-id="${esc(message._retryId)}"
-      ${!rejected && (!ui.protocolReady || ui.sendingRooms.has(composerKey(message.roomId))) ? 'disabled' : ''}>${rejected ? '转回草稿' : '查询并重试'}</button></div>`;
+    <span class="message-delivery-actions">
+      <button type="button" class="text-button" data-action="${rejected ? 'restore-message-draft' : 'retry-message'}" data-id="${esc(message._retryId)}"
+        ${!rejected && (!ui.protocolReady || ui.sendingRooms.has(composerKey(message.roomId))) ? 'disabled' : ''}>${rejected ? '转回草稿' : '查询并重试'}</button>
+      <button type="button" class="text-button is-discard" data-action="cancel-local-message" data-id="${esc(message._retryId)}">取消</button>
+    </span></div>`;
+}
+
+export async function discardLocalMessage(clientId, roomId = ui.roomId) {
+  if (!clientId || !roomId) return;
+  const key = composerKey(roomId);
+  const bucket = ui.localMessages[key];
+  if (!bucket || !bucket[clientId]) return;
+  delete bucket[clientId];
+  if (!Object.keys(bucket).length) delete ui.localMessages[key];
+  await persistClientSession();
+  render();
 }
 
 export function reconcileOptimisticRoomWork(roomId, messages = [], activities = [], suspendedRuns = []) {

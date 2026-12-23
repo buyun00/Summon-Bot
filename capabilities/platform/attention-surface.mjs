@@ -69,6 +69,9 @@ export class AttentionSurface {
         AND ${visibleToUserMessage}
       ORDER BY created_at DESC, rowid DESC LIMIT 1
     `);
+    try {
+      this.store.db.exec(`CREATE INDEX IF NOT EXISTS attention_field_subject_room ON records(json_extract(data,'$.subject'),json_extract(data,'$.room_id'),updated_at) WHERE kind='attention-field';`);
+    } catch {}
     this.#lifecycleTensionStmt = this.store.db.prepare(`
       SELECT data FROM records
       WHERE kind=?
@@ -327,7 +330,7 @@ export class AttentionSurface {
     });
   }
 
-  evaluateRoom(room, { nowMs = Date.now(), activeSessions = null, roomActivities = null } = {}) {
+  evaluateRoom(room, { nowMs = Date.now(), activeSessions = null, roomActivities = null, hasOpenPrompt = null } = {}) {
     this.#ensureStatements();
     const id = room?.id;
     const isSystem = !id || isBuiltinSystemRoom(id);
@@ -391,9 +394,11 @@ export class AttentionSurface {
     const actionLock = liveActivities.length > 0 || hasActiveSession || hasActiveTask;
 
     // Lock 3: Open structured prompt, awaiting_reply, or locked stage gate
-    const hasOpenPrompt = Boolean(this.getRoom?.()?.hasUnansweredMessagePrompt?.(id));
+    const resolvedHasOpenPrompt = typeof hasOpenPrompt === 'boolean'
+      ? hasOpenPrompt
+      : Boolean(this.getRoom?.()?.hasUnansweredMessagePrompt?.(id));
     const hasLockedGate = roomTasks.some(t => t && ['active', 'waiting'].includes(t.status) && t.gate?.locked === true);
-    const interactionLock = hasOpenPrompt || hasLockedGate;
+    const interactionLock = resolvedHasOpenPrompt || hasLockedGate;
 
     // Lock 4: Unread bot replies or undisplayed delivered results
     const nerves = this.getNerves?.();

@@ -105,9 +105,9 @@ export function createPathAccess({ workspace, project = workspace, base = worksp
     if (protectedPath(actual, actualWorkspace) || insideProtectedDirectory(actual,
       samePath(workspace, actualWorkspace) ? actualWorkspace : workspace, actualProtected))
       throw fileAccessDenied(requested, 'resolved_protected_path', { operations });
-    if (exists && !located.info) throw Object.assign(new Error('The requested path does not exist'), { code: 'ENOENT', path: requested });
-    if (directory && located.info && !located.info.isDirectory()) throw new Error('Path is not a directory');
-    if (file && located.info && !located.info.isFile()) throw new Error('Path is not a regular file');
+    if (exists && !located.info) throw Object.assign(new Error('The requested path does not exist'), { code: 'ENOENT', status: 404, path: requested });
+    if (directory && located.info && !located.info.isDirectory()) throw Object.assign(new Error('Path is not a directory'), { code: 'ENOTDIR', status: 400, path: requested });
+    if (file && located.info && !located.info.isFile()) throw Object.assign(new Error('Path is not a regular file'), { code: 'EISDIR', status: 400, path: requested });
     return actual;
   };
 }

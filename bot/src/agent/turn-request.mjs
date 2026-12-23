@@ -12,9 +12,7 @@ import {
 } from '../context/room-history.mjs';
 
 const COLD_SUPERSEDED_FACT_COMPACT_THRESHOLD_CHARS = 24_000;
-const HOT_SUPERSEDED_FACT_COMPACT_THRESHOLD_CHARS = 96_000;
 const LONG_IDLE_COMPACT_MS = 30 * 60_000;
-const COMPACT_HIGH_WATERMARK_RATIO = 0.85;
 
 export function buildSystemMessage(base, sectionArgs) {
   const { shared, identity } = buildSystemSections(sectionArgs);
@@ -139,6 +137,7 @@ function collectRequestInputs(turn) {
         .map(({ event }) => ({
           ...roomChatMessage(event, currentUserName),
           public_event_id: event.id,
+          ...(Number.isSafeInteger(event.sequence) ? { public_event_sequence: event.sequence } : {}),
           fork_public_event: true,
           view_revision: turn.authorizedView,
         }))
@@ -204,7 +203,11 @@ function buildRequestTail(turn, { sameRun, currentUserName, forkPublicTail, room
       }]
     : [];
   const savedContinuation = turn.inbox?.run?.(turn.runId)?.continuation_state || null;
-  const continuationFacts = savedContinuation && !sameRun.some(m => m?.content?.[0]?.text?.includes('"context_continuation_state"'))
+  const hasContinuationInPrefix = Boolean(
+    sameRun.some(m => m?.content?.[0]?.text?.includes('"context_continuation_state"')) ||
+    turn.compactPlan?.prefixMessages?.some(m => m?.content?.[0]?.text?.includes('"context_continuation_state"')),
+  );
+  const continuationFacts = savedContinuation && !hasContinuationInPrefix
     ? [{
         ...textMessage(savedContinuation),
         runtime_fact: true,
@@ -242,11 +245,10 @@ function buildRequestTail(turn, { sameRun, currentUserName, forkPublicTail, room
   return { requestTools, system, tail };
 }
 
-function selectPromptTranscript(turn, { sameRun, currentUserName, callByModelId }, system, tail) {
-  const { isRoomConversation, inputBudget, inbox, conversation, runId } = turn;
+function selectPromptTranscript(turn, { sameRun, callByModelId }, _system, tail) {
+  const { isRoomConversation, inbox, conversation, runId } = turn;
   let promptTranscript = sameRun;
   if (isRoomConversation && sameRun.length) {
-    const effectiveBudget = Math.min(inputBudget, SYNC_ROOM_HISTORY_CAP_TOKENS);
     const lastModelCallAt = inbox.conversation(conversation.id)?.last_model_call_at ?? 0;
     const isLongIdle = !lastModelCallAt || (Date.now() - lastModelCallAt) >= LONG_IDLE_COMPACT_MS;
     const planValid = Boolean(
@@ -261,22 +263,13 @@ function selectPromptTranscript(turn, { sameRun, currentUserName, callByModelId 
     const currentEffectiveTranscript = planValid
       ? [...turn.compactPlan.prefixMessages, ...sameRun.slice(turn.compactPlan.prefixLen)]
       : sameRun;
-    const publicPreview = turn.boundary.publicRoom
-      ? [
-          ...(turn.boundary.publicRoom.summary?.summary ? [textMessage({ type: 'derived_history', text: turn.boundary.publicRoom.summary.summary })] : []),
-          ...turn.boundary.history.filter(ev => ev.sequence > (turn.boundary.publicRoom.summary?.sequence ?? 0)).map(ev => roomChatMessage(ev, currentUserName)),
-        ]
-      : [];
-    const estimatedPromptTokens = contextTokens([system, ...publicPreview, ...currentEffectiveTranscript, ...tail], turn.calibrationRatio);
-    const isHighWatermark = estimatedPromptTokens >= Math.floor(effectiveBudget * COMPACT_HIGH_WATERMARK_RATIO);
     const runStartCount = inbox.run(runId)?.start_count ?? 1;
     const needsResumeCompact = runStartCount > 1 && turn.resumeCompactCheckedForStart < runStartCount;
     const activeSuffix = planValid ? sameRun.slice(turn.compactPlan.prefixLen) : sameRun;
-    const bloatThreshold = isLongIdle
-      ? COLD_SUPERSEDED_FACT_COMPACT_THRESHOLD_CHARS
-      : HOT_SUPERSEDED_FACT_COMPACT_THRESHOLD_CHARS;
-    const needsBloatCompact = !needsResumeCompact && supersededGroupedFactChars(activeSuffix, tail) >= bloatThreshold;
-    if ((isHighWatermark || isLongIdle) && (needsResumeCompact || needsBloatCompact)) {
+    const needsBloatCompact = !needsResumeCompact && supersededGroupedFactChars(activeSuffix, tail) >= COLD_SUPERSEDED_FACT_COMPACT_THRESHOLD_CHARS;
+    // Only proactively rewrite the transcript prefix when the provider KV Cache is already cold (long idle).
+    // During hot wakeups (seconds later), keep the prefix strictly append-only until fitRoomHistory hits the cap.
+    if (isLongIdle && (needsResumeCompact || needsBloatCompact)) {
       if (needsResumeCompact) turn.resumeCompactCheckedForStart = runStartCount;
       const compacted = compactResumedTranscript(currentEffectiveTranscript, tail, { callByModelId, keepRecentReads: 3 });
       const changed = compacted.removedFacts > 0 || compacted.foldedReads > 0;
@@ -290,10 +283,24 @@ function selectPromptTranscript(turn, { sameRun, currentUserName, callByModelId 
           persisted: false,
         };
       }
+    } else if (needsResumeCompact) {
+      turn.resumeCompactCheckedForStart = runStartCount;
     }
     if (turn.compactPlan && turn.compactPlan.authorizedView === turn.authorizedView && sameRun.length >= turn.compactPlan.prefixLen &&
         transcriptSliceFingerprint(sameRun, turn.compactPlan.prefixLen) === turn.compactPlan.fingerprint) {
       promptTranscript = [...turn.compactPlan.prefixMessages, ...sameRun.slice(turn.compactPlan.prefixLen)];
+    } else if (turn.boundary.publicRoom?.end != null) {
+      // Fallback dedup if compactPlan was invalidated after a prior public_prefix_end rollover:
+      // strip fork_public_event items already covered by World A so they never duplicate.
+      const prefixEnd = turn.boundary.publicRoom.end;
+      const sequenceOf = turn.boundary.publicRoom.sequenceOf;
+      promptTranscript = sameRun.filter(msg => {
+        if (!msg?.fork_public_event) return true;
+        const seq = Number.isSafeInteger(msg.public_event_sequence)
+          ? msg.public_event_sequence
+          : (sequenceOf?.(msg.public_event_id) ?? null);
+        return !(Number.isSafeInteger(seq) && seq <= prefixEnd);
+      });
     }
   }
   return promptTranscript;
@@ -304,7 +311,7 @@ export function recordInjection(turn) {
   inbox.store.transaction(() => {
     if (turn.boundary.publicRoom) {
       const patch = {};
-      if (!turn.boundary.publicRoom.locked) {
+      if (!turn.boundary.publicRoom.locked || turn.boundary.publicRoom.prefixAdvanced) {
         patch.public_prefix_end = turn.boundary.publicRoom.end;
         patch.public_prefix_summary = turn.boundary.publicRoom.usedSummary ?? null;
       } else if (turn.boundary.publicRoom.usedSummary &&

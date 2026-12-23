@@ -7,6 +7,7 @@ import { toToolDeclaration } from '@earendil-works/pi-ai';
 import { protectedRuntimeDirs } from '../../../capabilities/bot-management/folders.mjs';
 import { terminal } from '../../../capabilities/platform/execution-records.mjs';
 import { buildSafeEnv, hostCredentialPaths } from '../../../capabilities/services/exec-environment.mjs';
+import { buildWindowsPowerShellLaunch, invalidateWindowsPowerShellCache, parseWindowsPowerShellCommand } from '../../../capabilities/services/exec-shell.mjs';
 import { createPathAccess, pathWithin } from '../capabilities/file-policy.mjs';
 import { toolObservation, toolObservationLimitFor } from '../context/projection.mjs';
 import { terminateTree } from './process-tools.mjs';
@@ -204,7 +205,7 @@ function auxExecutionResult({ engine, platform, cwd, stdout, stderr, exitCode, e
     exit_code: Number.isInteger(exitCode) ? exitCode : null,
     ...(exitSignal ? { exit_signal: exitSignal } : {}),
     ...(timedOut ? { timed_out: true } : {}),
-    ...(spawnError ? { error: String(engine.clean(spawnError.message || spawnError)) } : {}),
+    ...(spawnError ? { error: String(engine.clean(spawnError.message || spawnError)), _spawnErrorCode: spawnError.code || null } : {}),
   };
   attachAuxOutput(platform, out, 'stdout', cleanStdout);
   attachAuxOutput(platform, out, 'stderr', cleanStderr);
@@ -227,10 +228,23 @@ async function runAuxExec(platform, engine, { roomId, command, workspace, timeou
     ? Math.max(5_000, Math.min(300_000, Math.round(Number(timeoutSec) * 1000)))
     : AUX_EXEC_TIMEOUT_MS;
   const isWin = process.platform === 'win32';
-  const file = isWin ? 'powershell.exe' : '/bin/sh';
-  const args = isWin
-    ? ['-NoProfile', '-NonInteractive', '-Command', cmd]
-    : ['-lc', cmd];
+  let file = '/bin/sh';
+  let args = ['-lc', cmd];
+  let parsedCmd = cmd;
+  let psLaunch = null;
+  if (isWin) {
+    const parsed = parseWindowsPowerShellCommand(cmd);
+    parsedCmd = parsed.text;
+    psLaunch = buildWindowsPowerShellLaunch(parsedCmd, { explicitInterpreter: parsed.explicitInterpreter });
+    if (!psLaunch) {
+      throw Object.assign(
+        new Error(`Requested interpreter "${parsed.explicitInterpreter}" is not available on this host`),
+        { code: 'interpreter_unavailable', status: 400 },
+      );
+    }
+    file = psLaunch.file;
+    args = psLaunch.args;
+  }
 
   const { env: safeEnv } = buildSafeEnv(
     null,
@@ -244,7 +258,20 @@ async function runAuxExec(platform, engine, { roomId, command, workspace, timeou
     { sessionWorkspaces },
   );
 
-  return await launchAuxExec({ file, args, cwd, safeEnv, isWin, signal, engine, platform, timeoutMs });
+  const result = await launchAuxExec({ file, args, cwd, safeEnv, isWin, signal, engine, platform, timeoutMs });
+  // Only fall back to Windows PowerShell if auto-selected pwsh failed to spawn at all (no user command ran).
+  if (isWin && psLaunch?.kind === 'pwsh' && !psLaunch.explicit && result._spawnErrorCode &&
+      (result._spawnErrorCode === 'ENOENT' || result._spawnErrorCode === 'EACCES') && result.exit_code === null) {
+    invalidateWindowsPowerShellCache();
+    const fallback = buildWindowsPowerShellLaunch(parsedCmd, { explicitInterpreter: 'powershell' });
+    if (fallback) {
+      const retry = await launchAuxExec({ file: fallback.file, args: fallback.args, cwd, safeEnv, isWin, signal, engine, platform, timeoutMs });
+      delete retry._spawnErrorCode;
+      return retry;
+    }
+  }
+  delete result._spawnErrorCode;
+  return result;
 }
 
 function launchAuxExec({ file, args, cwd, safeEnv, isWin, signal, engine, platform, timeoutMs }) {

@@ -36,7 +36,7 @@ export class ChatroomService {
     this.attachments = attachments;
     this.#dataRoot = () => platform?.dataRoot;
     this.#describeRoomWorkspaces = room => platform?.roomWorkspaces?.(room) || { roomWorkspace: null, attachedWorkspaces: [] };
-    this.#describeRoomAttention = room => platform?.attentionSurface?.projectRoomAttention?.(room) || null;
+    this.#describeRoomAttention = (room, ctx) => platform?.attentionSurface?.projectRoomAttention?.(room, ctx) || null;
     this.#recordRoomEvidence = (roomId, evidence) => platform?.attentionSurface?.recordRoomEvidence?.(roomId, evidence);
     this.#noteRoomUserMessage = (roomId, message) => {
       try { platform?.inferenceSpeed?.noteRoomUserMessage?.(roomId); } catch {}
@@ -128,7 +128,7 @@ export class ChatroomService {
     return this.#prompts.open(room, userName);
   }
 
-  projectRoom(room, userName = this.currentUserName()) {
+  projectRoom(room, userName = this.currentUserName(), shared = null) {
     this.#lifecycle.ensureRoomsMigrated();
     const {
       id, name, members, mode, pins, revision, createdAt, updatedAt, lead_bot_id,
@@ -137,10 +137,26 @@ export class ChatroomService {
     const { initiative_policy, room_presentation } = migrateLegacyRoomPolicy(room);
     const lifecycle = room_lifecycle || defaultRoomLifecycle(id);
     const shelfPolicy = shelf_policy || defaultShelfPolicy(id);
-    const pendingPrompts = this.#prompts.pending(room, userName);
+    let openItems = null;
+    if (!archivedAt) {
+      if (shared?.openPromptsByRoom?.has(id)) {
+        openItems = shared.openPromptsByRoom.get(id);
+      } else {
+        openItems = this.#prompts.open(room, userName);
+        shared?.openPromptsByRoom?.set(id, openItems);
+      }
+    }
+    const pendingPrompts = archivedAt ? [] : this.#prompts.pending(room, userName, openItems);
     const pendingPrompt = pendingPrompts.length ? { ...pendingPrompts[0], count: pendingPrompts.length } : null;
     const { roomWorkspace, attachedWorkspaces } = this.#describeRoomWorkspaces(room);
-    const attention = !archivedAt ? this.#describeRoomAttention(room) : null;
+    const attentionCtx = shared
+      ? {
+          activeSessions: shared.activeSessions ?? null,
+          roomActivities: shared.roomActivitiesByRoom?.get(id) ?? null,
+          hasOpenPrompt: Array.isArray(openItems) ? openItems.length > 0 : null,
+        }
+      : { hasOpenPrompt: Array.isArray(openItems) ? openItems.length > 0 : null };
+    const attention = !archivedAt ? this.#describeRoomAttention(room, attentionCtx) : null;
     return { id, ref: { kind: 'room', id }, name, members, mode, pins,
       is_hub: id === summonHubRoomId,
       is_maintenance: id === botMaintenanceRoomId,
@@ -168,12 +184,12 @@ export class ChatroomService {
     return this.#access.project(row, userName);
   }
 
-  rooms(actor) {
+  rooms(actor, shared = null) {
     actor = identity(actor).id;
     const userName = this.currentUserName();
     return this.store.list('rooms')
       .filter(room => room.members.includes(actor))
-      .map(room => this.projectRoom(room, userName));
+      .map(room => this.projectRoom(room, userName, shared));
   }
 
   readableRooms(actor, { includeCrossRoomGroups = false } = {}) {

@@ -1,8 +1,143 @@
+import { spawnSync } from 'node:child_process';
+import { lstatSync } from 'node:fs';
+import { join } from 'node:path';
 import { windows, plain } from './exec-records.mjs';
 
 const SHELL_INTERPRETER_RE = /^(?:pwsh(?:\.exe)?|powershell(?:\.exe)?|cmd(?:\.exe)?|sh|bash|zsh)$/i;
 const BOT_SCRIPT_REL_RE = /^scripts\/[A-Za-z0-9_./-]+\.mjs$/;
-const OUTER_POWERSHELL_RE = /^\s*(?:pwsh|powershell)(?:\.exe)?(?:\s+(?:-NoProfile|-NonInteractive|-NoLogo|-ExecutionPolicy\s+\S+))*\s+(?:-Command|-c)\s+("([\s\S]+)"|'([\s\S]+)')\s*$/i;
+const OUTER_POWERSHELL_RE = /^\s*(pwsh|powershell)(?:\.exe)?(?:\s+(?:-NoProfile|-NonInteractive|-NoLogo|-ExecutionPolicy\s+\S+))*\s+(?:-Command|-c)\s+("([\s\S]+)"|'([\s\S]+)')\s*$/i;
+
+let cachedWindowsPowerShell = undefined;
+
+export function windowsSystemPowerShellPath() {
+  return join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+}
+
+export function invalidateWindowsPowerShellCache() {
+  cachedWindowsPowerShell = undefined;
+}
+
+function pathEntryExists(filePath) {
+  if (!filePath) return false;
+  try {
+    // Use lstatSync rather than existsSync/statSync so Windows Store App Execution Aliases
+    // (%LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe) are recognized instead of failing with ENOENT/EACCES.
+    lstatSync(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function probePwshBinary(candidate) {
+  if (!candidate) return null;
+  try {
+    const res = spawnSync(candidate, ['--version'], {
+      encoding: 'utf8',
+      timeout: 5000,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    if (!res.error && res.status === 0) {
+      const version = String(res.stdout || '').trim() || null;
+      return { file: candidate, kind: 'pwsh', version };
+    }
+  } catch {}
+  return null;
+}
+
+function collectPwshCandidates() {
+  const seen = new Set();
+  const list = [];
+  const add = candidate => {
+    const cleaned = String(candidate || '').trim().replace(/^"+|"+$/g, '');
+    if (!cleaned) return;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    list.push(cleaned);
+  };
+  for (const rawDir of String(process.env.PATH || '').split(';')) {
+    const dir = rawDir.trim().replace(/^"+|"+$/g, '');
+    if (dir) add(join(dir, 'pwsh.exe'));
+  }
+  if (process.env.ProgramFiles) add(join(process.env.ProgramFiles, 'PowerShell', '7', 'pwsh.exe'));
+  if (process.env['ProgramFiles(x86)']) add(join(process.env['ProgramFiles(x86)'], 'PowerShell', '7', 'pwsh.exe'));
+  if (process.env.LOCALAPPDATA) add(join(process.env.LOCALAPPDATA, 'Microsoft', 'WindowsApps', 'pwsh.exe'));
+  return list;
+}
+
+export function resolveWindowsPowerShell({ preferred = 'auto', refresh = false } = {}) {
+  if (!windows) return null;
+  if (preferred === 'powershell') {
+    return { file: windowsSystemPowerShellPath(), kind: 'powershell', explicit: true };
+  }
+  if (refresh || cachedWindowsPowerShell === undefined) {
+    let found = null;
+    for (const candidate of collectPwshCandidates()) {
+      if (!pathEntryExists(candidate)) continue;
+      found = probePwshBinary(candidate);
+      if (found) break;
+    }
+    if (!found) found = probePwshBinary('pwsh.exe');
+    cachedWindowsPowerShell = found || null;
+  }
+  if (preferred === 'pwsh') {
+    return cachedWindowsPowerShell ? { ...cachedWindowsPowerShell, explicit: true } : null;
+  }
+  if (cachedWindowsPowerShell) {
+    return { ...cachedWindowsPowerShell, explicit: false };
+  }
+  return { file: windowsSystemPowerShellPath(), kind: 'powershell', explicit: false };
+}
+
+export function parseWindowsPowerShellCommand(raw) {
+  if (!windows || typeof raw !== 'string') return { text: raw, explicitInterpreter: null };
+  let text = raw.trim();
+  let explicitInterpreter = null;
+  // Unwrap redundant outer `pwsh|powershell -NoProfile -Command "..."` wrapper while preserving
+  // which interpreter the caller explicitly selected.
+  const psMatch = text.match(OUTER_POWERSHELL_RE);
+  if (psMatch) {
+    const bin = String(psMatch[1] || '').toLowerCase();
+    const doubleQuoted = psMatch[3];
+    const singleQuoted = psMatch[4];
+    if (doubleQuoted !== undefined && !/[^\\]"/.test(doubleQuoted)) {
+      text = doubleQuoted.replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+      explicitInterpreter = bin === 'pwsh' ? 'pwsh' : 'powershell';
+    } else if (singleQuoted !== undefined && !singleQuoted.includes("'")) {
+      text = singleQuoted;
+      explicitInterpreter = bin === 'pwsh' ? 'pwsh' : 'powershell';
+    }
+  }
+  // Expand common Windows CMD-style %USERPROFILE% / %LOCALAPPDATA% / %APPDATA% tokens in local paths
+  const hostVars = {
+    USERPROFILE: process.env.USERPROFILE,
+    LOCALAPPDATA: process.env.LOCALAPPDATA,
+    APPDATA: process.env.APPDATA,
+  };
+  text = text.replace(/%(USERPROFILE|LOCALAPPDATA|APPDATA)%/gi, (match, key) => {
+    const val = hostVars[key.toUpperCase()];
+    return val ? val : match;
+  });
+  return { text, explicitInterpreter };
+}
+
+export function buildWindowsPowerShellLaunch(scriptText, { explicitInterpreter = null } = {}) {
+  const preferred = explicitInterpreter === 'pwsh' || explicitInterpreter === 'powershell'
+    ? explicitInterpreter
+    : 'auto';
+  const resolved = resolveWindowsPowerShell({ preferred });
+  if (!resolved) {
+    return null;
+  }
+  return {
+    file: resolved.file,
+    kind: resolved.kind,
+    explicit: resolved.explicit,
+    args: ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(wrapWindowsPowerShellUtf8(scriptText), 'utf16le').toString('base64')],
+  };
+}
 
 function unwrapJsonStringInput(raw) {
   if (typeof raw !== 'string') return raw;
@@ -18,31 +153,7 @@ function unwrapJsonStringInput(raw) {
 }
 
 export function sanitizeWindowsPowerShell(raw) {
-  if (!windows || typeof raw !== 'string') return raw;
-  let text = raw.trim();
-  // Safely unwrap redundant outer `powershell -NoProfile -Command "..."` wrapper
-  // (exec-runner already launches powershell.exe -NoProfile -NonInteractive -EncodedCommand)
-  const psMatch = text.match(OUTER_POWERSHELL_RE);
-  if (psMatch) {
-    const doubleQuoted = psMatch[2];
-    const singleQuoted = psMatch[3];
-    if (doubleQuoted !== undefined && !/[^\\]"/.test(doubleQuoted)) {
-      text = doubleQuoted.replace(/\\"/g, '"').replace(/\\\\/g, '\\');
-    } else if (singleQuoted !== undefined && !singleQuoted.includes("'")) {
-      text = singleQuoted;
-    }
-  }
-  // Expand common Windows CMD-style %USERPROFILE% / %LOCALAPPDATA% / %APPDATA% tokens in local paths
-  const hostVars = {
-    USERPROFILE: process.env.USERPROFILE,
-    LOCALAPPDATA: process.env.LOCALAPPDATA,
-    APPDATA: process.env.APPDATA,
-  };
-  text = text.replace(/%(USERPROFILE|LOCALAPPDATA|APPDATA)%/gi, (match, key) => {
-    const val = hostVars[key.toUpperCase()];
-    return val ? val : match;
-  });
-  return text;
+  return parseWindowsPowerShellCommand(raw).text;
 }
 
 export function cleanPowerShellCliXml(raw) {
@@ -80,6 +191,10 @@ export function normalizeExecInput(rawInput) {
   }
   if (data.engine === undefined && data.node === undefined && typeof data.shell === 'string' && typeof data.script === 'string' &&
       SHELL_INTERPRETER_RE.test(data.shell.trim()) && !BOT_SCRIPT_REL_RE.test(data.script.trim())) {
+    const bin = data.shell.trim().toLowerCase().replace(/\.exe$/, '');
+    if (bin === 'pwsh' || bin === 'powershell') {
+      data.shell_interpreter = bin;
+    }
     data.shell = data.script;
     delete data.script;
   }

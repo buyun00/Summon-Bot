@@ -63,6 +63,7 @@ private class MessageActions {
 private class MessageExpansion {
     var showDetails by mutableStateOf(false)
     var showHandoffs by mutableStateOf(false)
+    var showMentions by mutableStateOf(false)
 }
 
 @Composable
@@ -119,7 +120,7 @@ internal fun MessageRow(
                     val allMentionTargets = remember(store.bots) {
                         store.bots.map { SummonMentionParser.Target(it.id, it.name, it.resolvedAvatar.color) }
                     }
-                    MessageMentions(store, message, allMentionTargets)
+                    MessageMentions(store, room, message, allMentionTargets, expansion)
                     val hasBubbleContent = message.content.isNotEmpty() || message.trimmedDetails != null
                     if (hasBubbleContent) {
                         MessageBubble(store, message, saved, allMentionTargets, actions, expansion)
@@ -168,27 +169,133 @@ private fun MessageQuote(
     }
 }
 
+@Composable
+private fun MentionMiniAvatar(store: SummonStore, id: String) {
+    val palette = LocalSummonPalette.current
+    Surface(
+        shape = CircleShape,
+        color = palette.surface,
+        border = BorderStroke(1.2.dp, palette.surface),
+        modifier = Modifier.size(16.dp),
+    ) {
+        if (id == "user") {
+            OwnerAvatar(name = store.name("user"), signedIn = true, size = 16.dp)
+        } else {
+            val bot = store.bot(id)
+            if (bot != null) {
+                MemberAvatar(bot, 16.dp, animated = false)
+            } else {
+                Box(
+                    Modifier.size(16.dp).background(palette.ok.copy(alpha = 0.2f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        store.name(id).take(1),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.ok,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MentionPill(store: SummonStore, id: String) {
+    val palette = LocalSummonPalette.current
+    Surface(shape = RoundedCornerShape(8.dp), color = palette.ok.copy(alpha = 0.12f)) {
+        Row(
+            Modifier.padding(start = 4.dp, end = 8.dp, top = 3.dp, bottom = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            MentionMiniAvatar(store, id)
+            Text(
+                "@" + store.name(id),
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.ok,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun MessageMentions(
-    store: SummonStore, message: SummonMessage, allMentionTargets: List<SummonMentionParser.Target>,
+    store: SummonStore, room: SummonRoom?, message: SummonMessage, allMentionTargets: List<SummonMentionParser.Target>,
+    expansion: MessageExpansion,
 ) {
     val palette = LocalSummonPalette.current
     val inlineMentionIds = remember(message.content, allMentionTargets) {
         SummonMentionParser.extractMentionIDs(message.content, allMentionTargets).toSet()
     }
-    val topMentions = message.mentions.filterNot { it in inlineMentionIds }
-    if (topMentions.isNotEmpty()) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            topMentions.forEach { id ->
-                Surface(shape = CircleShape, color = palette.ok.copy(alpha = 0.14f)) {
-                    Text(
-                        "@" + store.name(id),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.ok,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    )
+    val topMentions = remember(message.mentions, inlineMentionIds) {
+        message.mentions.filterNot { it in inlineMentionIds }.distinct()
+    }
+    if (topMentions.isEmpty()) return
+    val otherMembers = remember(room?.members, message.senderId) {
+        room?.members.orEmpty().filter { it != message.senderId && it != "system" && it != "platform" }
+    }
+    val isAllMembers = otherMembers.size >= 3 && otherMembers.all { it in topMentions }
+
+    if (topMentions.size == 1 && !isAllMembers) {
+        MentionPill(store, topMentions[0])
+        return
+    }
+
+    if (!expansion.showMentions) {
+        val firstName = store.name(topMentions[0])
+        val label = if (isAllMembers) "@全体成员（${topMentions.size} 人）" else "@$firstName 等 ${topMentions.size} 人"
+        Surface(
+            shape = CircleShape,
+            color = palette.surface.copy(alpha = 0.85f),
+            border = BorderStroke(0.6.dp, palette.bubbleStroke),
+            modifier = Modifier.clip(CircleShape).clickable { expansion.showMentions = true },
+        ) {
+            Row(
+                Modifier.padding(start = 5.dp, end = 9.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy((-5).dp)) {
+                    topMentions.take(3).forEach { id ->
+                        MentionMiniAvatar(store, id)
+                    }
                 }
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Text(
+                    "▾",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary.copy(alpha = 0.75f),
+                )
+            }
+        }
+    } else {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            topMentions.forEach { id ->
+                MentionPill(store, id)
+            }
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = palette.surface.copy(alpha = 0.85f),
+                border = BorderStroke(0.6.dp, palette.bubbleStroke),
+                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { expansion.showMentions = false },
+            ) {
+                Text(
+                    "收起 ▴",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
             }
         }
     }
@@ -410,16 +517,21 @@ private fun MessageDelivery(
             )
         } else {
             Text(pending.error ?: "保存状态待确认", color = palette.warn, style = MaterialTheme.typography.labelSmall)
-            if (pending.status == "rejected") {
-                TextButton(onClick = {
-                    try { store.restoreRejectedMessage(pending) }
-                    catch (failure: Exception) { actions.error = failure.localizedMessage }
-                }) { Text("转回草稿") }
-            } else {
-                TextButton(
-                    enabled = store.protocolReady && roomID !in store.sendingRoomIDs,
-                    onClick = { scope.launch { store.retryMessage(pending.clientID) } },
-                ) { Text("查询并重试") }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (pending.status == "rejected") {
+                    TextButton(onClick = {
+                        try { store.restoreRejectedMessage(pending) }
+                        catch (failure: Exception) { actions.error = failure.localizedMessage }
+                    }) { Text("转回草稿") }
+                } else {
+                    TextButton(
+                        enabled = store.protocolReady && roomID !in store.sendingRoomIDs,
+                        onClick = { scope.launch { store.retryMessage(pending.clientID) } },
+                    ) { Text("查询并重试") }
+                }
+                TextButton(onClick = { store.discardPendingMessage(pending) }) {
+                    Text("取消", color = palette.textSecondary)
+                }
             }
         }
     }

@@ -52,6 +52,53 @@ function formatBubbleContent(raw, room) {
   }).join('');
 }
 
+function renderMentionChip(id) {
+  return id === 'user'
+    ? `<span class="bot-mention is-user-mention">@${esc(ownerName())}</span>`
+    : botMention(id);
+}
+
+function renderMentionAvatar(id) {
+  if (id === 'user') {
+    const label = ownerName() || '我';
+    return `<span class="mention-stack-dot is-user" title="${esc(label)}">${esc(label.slice(0, 1))}</span>`;
+  }
+  const bot = botById(id);
+  const color = bot ? botAvatar(bot).color : 'var(--accent)';
+  return `<span class="mention-stack-dot" style="--member-color:${esc(color)}">${avatar(id, 16, '')}</span>`;
+}
+
+function renderTopMentions(message, rawTopMentions, msgRoom) {
+  const unique = [...new Set(rawTopMentions || [])].filter(Boolean);
+  if (!unique.length) return '';
+  const members = Array.isArray(msgRoom?.members) ? msgRoom.members : [];
+  const otherMembers = members.filter(id => id && id !== message.senderId && id !== 'system' && id !== 'platform');
+  const isAllMembers = otherMembers.length >= 3 && otherMembers.every(id => unique.includes(id));
+  const shouldCollapse = isAllMembers || unique.length > 2;
+  const expanded = Boolean(ui.expandedMentionMessages?.has(message.id));
+
+  if (!shouldCollapse) {
+    return `<div class="bubble-target">${unique.map(renderMentionChip).join('')}</div>`;
+  }
+
+  if (!expanded) {
+    const firstId = unique[0];
+    const firstName = firstId === 'user' ? ownerName() : (botById(firstId)?.name || nameOf(firstId));
+    const stackIds = unique.slice(0, 3);
+    const label = isAllMembers
+      ? `@全体成员`
+      : `@${firstName} 等 ${unique.length} 人`;
+    const countSuffix = isAllMembers ? `<span class="mention-summary-count">${unique.length}人</span>` : '';
+    return `<div class="bubble-target is-collapsed"><button type="button" class="mention-summary-trigger" data-action="toggle-mentions" data-id="${esc(message.id)}" aria-expanded="false">
+      <span class="mention-avatar-stack" aria-hidden="true">${stackIds.map(renderMentionAvatar).join('')}</span>
+      <span class="mention-summary-label">${esc(label)}</span>${countSuffix}
+      <span class="mention-summary-chevron" aria-hidden="true">▾</span>
+    </button></div>`;
+  }
+
+  return `<div class="bubble-target is-expanded">${unique.map(renderMentionChip).join('')}<button type="button" class="mention-collapse-btn" data-action="toggle-mentions" data-id="${esc(message.id)}" aria-expanded="true">收起 ▴</button></div>`;
+}
+
 export function renderChatMessage(message, timeline, grouped, isGroup, previous = null, workingBotIds = null, roomId = ui.roomId, attachedHandoffs = [], ctx = null) {
   if (message?._hubVirtual === 'question') return renderHubQuestionBubble(message);
   if (message?._hubVirtual === 'idea') return renderHubIdeaBubble(message);
@@ -108,7 +155,7 @@ export function renderChatMessage(message, timeline, grouped, isGroup, previous 
       style="--member-color:${own || platform ? 'var(--accent)' : esc(botAvatar(sender).color)}">
     ${avatarSlot}
     <div class="bubble-column">${identity}<div class="message-bubble" tabindex="0">${supersededBanner}${supersedesBadge}${reply}
-      ${topMentions.length ? `<div class="bubble-target">${topMentions.map(id => id === 'user' ? `<span>@${esc(ownerName())}</span>` : botMention(id)).join('')}</div>` : ''}
+      ${renderTopMentions(message, topMentions, msgRoom)}
       ${formattedContent ? `<div class="message-content">${formattedContent}</div>` : ''}
       ${detailsHtml}
       ${promptHtml}

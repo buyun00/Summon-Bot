@@ -148,6 +148,11 @@ fun SummonStore.restoreRejectedMessage(item: SummonPendingMessage) {
     persistComposer()
 }
 
+fun SummonStore.discardPendingMessage(item: SummonPendingMessage) {
+    pendingMessages = pendingMessages.filterNot { it.clientID == item.clientID }
+    persistComposer()
+}
+
 internal suspend fun SummonStore.deliver(id: String, queryFirst: Boolean) {
     val api = client ?: return
     val item = pendingMessages.firstOrNull { it.clientID == id } ?: return

@@ -34,6 +34,31 @@ export function buildState({ platform, room, models, historyEpoch, userContext }
   const visible = platform.listBots().filter(bot => platform.visibleBot(bot, userContext));
   const activeSessions = platform.activeSessionRecords();
   const liveConvIds = platform.executions?.liveConversationIds?.() || new Set();
+  const openPromptsByRoom = new Map();
+  const roomActivitiesByRoom = new Map();
+  const dispatchBlocksByRoom = new Map();
+  for (const block of platform.store.list('dispatch-blocks') || []) {
+    if (!block?.room_id || !['blocked_by_update', 'ready_to_resume'].includes(block.status)) continue;
+    let bucket = dispatchBlocksByRoom.get(block.room_id);
+    if (!bucket) {
+      bucket = [];
+      dispatchBlocksByRoom.set(block.room_id, bucket);
+    }
+    bucket.push(block);
+  }
+  const getRoomActivities = roomId => {
+    if (roomActivitiesByRoom.has(roomId)) return roomActivitiesByRoom.get(roomId);
+    const list = platform.runtime?.roomActivities?.(roomId, activeSessions) || [];
+    roomActivitiesByRoom.set(roomId, list);
+    return list;
+  };
+  const shared = {
+    activeSessions,
+    liveConvIds,
+    openPromptsByRoom,
+    roomActivitiesByRoom,
+    dispatchBlocksByRoom,
+  };
   const enrichBot = bot => {
     const view = platform.manager.view(bot, user, { catalog, includeFolderFiles: false });
     const activity = platform.runtime?.botActivityState?.(bot, activeSessions) || (bot.enabled === false ? 'paused' : 'idle');
@@ -44,14 +69,23 @@ export function buildState({ platform, room, models, historyEpoch, userContext }
     if (roomItem.archived_at) {
       return { ...roomItem, activities: [], tasks: [], work_state: emptyWorkState(), inference_speed };
     }
-    const activities = platform.runtime?.roomActivities?.(roomItem.id, activeSessions) || [];
-    const { tasks: fullTasks, ...work_state } = platform.tasks.buildWorkState(roomItem.id, userContext, { activeSessions, liveConvIds, activities });
+    const activities = getRoomActivities(roomItem.id);
+    const { tasks: fullTasks, ...work_state } = platform.tasks.buildWorkState(roomItem.id, userContext, {
+      ...shared,
+      activities,
+    });
     const tasks = Array.isArray(fullTasks)
       ? fullTasks.filter(t => t && ['active', 'waiting'].includes(t.status)).map(slimTaskSummary)
       : [];
     return { ...roomItem, activities, tasks, work_state, inference_speed };
   };
-  const allRooms = room.rooms(user.id).map(enrichRoom);
+  // Pre-populate per-room activities once before projectRoom() so attention evaluation and work_state share one scan.
+  for (const rawRoom of platform.store.list('rooms')) {
+    if (rawRoom && !rawRoom.archivedAt && rawRoom.members?.includes(user.id)) {
+      getRoomActivities(rawRoom.id);
+    }
+  }
+  const allRooms = room.rooms(user.id, shared).map(enrichRoom);
   const engines = platform.engines.list();
   const modelSettings = models.summary(catalog, engines.filter(item => item.available));
   const rawOpenIdeas = platform.field?.listIdeas() || [];

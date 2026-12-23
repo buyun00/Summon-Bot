@@ -101,13 +101,27 @@ export function findSessions(platform, { scope, context, hasQuery, cursor, pageL
   if (!hasQuery) {
     const startAfter = cursor ? resolveRecordCursor(platform.store, 'platform-sessions', 'updated_at', cursor, acceptSession) : null;
     return scanBoundedRecords(platform.store, 'platform-sessions', { orderColumn: 'updated_at', direction: 'DESC', startAfter, targetCount: pageLimit + 1 }, acceptSession);
-  } else {
-    return platform.store.db.prepare(`SELECT data FROM records WHERE kind='platform-sessions' ORDER BY updated_at DESC,rowid DESC`).all()
-      .map(row => acceptSession(JSON.parse(row.data))).filter(Boolean);
   }
+  let rows;
+  if (scope?.kind === 'room' && scope.id) {
+    rows = platform.store.db.prepare(
+      `SELECT data FROM records WHERE kind='platform-sessions'
+        AND (json_extract(data,'$.origin_room.id')=? OR json_extract(data,'$.space.id')=? OR json_extract(data,'$.source_space.id')=?)
+       ORDER BY updated_at DESC,rowid DESC`,
+    ).all(scope.id, scope.id, scope.id);
+  } else if (scope?.kind === 'bot' && scope.id) {
+    rows = platform.store.db.prepare(
+      `SELECT data FROM records WHERE kind='platform-sessions'
+        AND (json_extract(data,'$.bot_id')=? OR json_extract(data,'$.space.id')=?)
+       ORDER BY updated_at DESC,rowid DESC`,
+    ).all(scope.id, scope.id);
+  } else {
+    rows = platform.store.db.prepare(`SELECT data FROM records WHERE kind='platform-sessions' ORDER BY updated_at DESC,rowid DESC`).all();
+  }
+  return rows.map(row => acceptSession(JSON.parse(row.data))).filter(Boolean);
 }
 
-export function findCalls(platform, { actor, scope, context, hasQuery, cursor, pageLimit }) {
+export function findCalls(platform, { actor, scope, context, hasQuery, query, cursor, pageLimit }) {
   const acceptCall = call => {
     if (!platform.calls.canRead(actor, call, context)) return null;
     if (scope && !sameRef(call.target, scope) && !(scope.kind === 'conversation' && call.origin?.conversation_id === scope.id)) return null;
@@ -116,10 +130,27 @@ export function findCalls(platform, { actor, scope, context, hasQuery, cursor, p
   if (!hasQuery) {
     const startAfter = cursor ? resolveRecordCursor(platform.store, 'platform-calls', 'updated_at', cursor, acceptCall) : null;
     return scanBoundedRecords(platform.store, 'platform-calls', { orderColumn: 'updated_at', direction: 'DESC', startAfter, targetCount: pageLimit + 1 }, acceptCall);
-  } else {
-    return platform.store.db.prepare(`SELECT data FROM records WHERE kind='platform-calls' ORDER BY updated_at DESC,rowid DESC`).all()
-      .map(row => acceptCall(JSON.parse(row.data))).filter(Boolean);
   }
+  const where = [`kind='platform-calls'`];
+  const bindings = [];
+  if (scope?.kind === 'conversation' && scope.id) {
+    where.push(`(json_extract(data,'$.origin.conversation_id')=? OR json_extract(data,'$.target.id')=?)`);
+    bindings.push(scope.id, scope.id);
+  } else if (scope?.id) {
+    where.push(`json_extract(data,'$.target.id')=?`);
+    bindings.push(scope.id);
+  }
+  // Pre-filter in SQL on the exact searchable call fields (id, tool, status, target.id) to avoid parsing tens of thousands of JSON blobs.
+  const tokens = (String(query || '').trim().toLowerCase()).split(/\s+/).filter(Boolean);
+  const haystackSql = `lower(id || char(10) || COALESCE(json_extract(data,'$.tool'),'') || char(10) || COALESCE(json_extract(data,'$.status'),'') || char(10) || COALESCE(json_extract(data,'$.target.id'),''))`;
+  for (const token of tokens) {
+    where.push(`instr(${haystackSql}, ?) > 0`);
+    bindings.push(token);
+  }
+  const rows = platform.store.db.prepare(
+    `SELECT data FROM records WHERE ${where.join(' AND ')} ORDER BY updated_at DESC,rowid DESC`,
+  ).all(...bindings);
+  return rows.map(row => acceptCall(JSON.parse(row.data))).filter(Boolean);
 }
 
 export function findWaits(platform, { actor, scope, context, hasQuery, cursor, pageLimit }) {

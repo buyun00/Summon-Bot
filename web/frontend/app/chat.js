@@ -49,10 +49,11 @@ function buildMessageStructuralSig(message, { grouped, isGroup, showReplyQuote, 
   const refPart = message.references?.length ? JSON.stringify(message.references) : '';
   const ackPart = acks.length ? acks.map(a => `${a.botId}:${a.label}`).join(',') : '';
   const handoffPart = attachedHandoffs.length ? attachedHandoffs.map(h => `${h.id}:${h.details?.length || 0}`).join(',') : '';
-  const delivPart = message._delivery ? JSON.stringify(message._delivery) : '';
+  const delivPart = message._delivery ? `${JSON.stringify(message._delivery)}:${message._sendError || ''}` : '';
   const cardPart = message.card ? JSON.stringify(message.card) : '';
   const replyPart = showReplyQuote ? `${message.replyTo}:${parent?.senderId || ''}:${(parent?.content || '').slice(0, 80)}` : '';
-  const metaPart = `${message.presentation || ''}|${message.supersedes || ''}|${message.correctionNote || ''}|${message.quiet ? 1 : 0}|${supersededInfo ? `${supersededInfo.messageId}:${supersededInfo.note}` : ''}`;
+  const mentionsExpanded = ui.expandedMentionMessages?.has(message.id) ? 1 : 0;
+  const metaPart = `${message.presentation || ''}|${message.supersedes || ''}|${message.correctionNote || ''}|${message.quiet ? 1 : 0}|${mentionsExpanded}|${supersededInfo ? `${supersededInfo.messageId}:${supersededInfo.note}` : ''}`;
   return `${message.id}|${message.clientId || ''}|${sender}|${senderLabel}|${senderAvatar}|${message.createdAt || ''}|${message.updatedAt || ''}|${grouped ? 1 : 0}|${isGroup ? 1 : 0}|${replyPart}|${(message.mentions || []).join(',')}|${message.content || ''}|${message.details || ''}|${attPart}|${refPart}|${ackPart}|${handoffPart}|${delivPart}|${cardPart}|${promptPart}|${metaPart}`;
 }
 

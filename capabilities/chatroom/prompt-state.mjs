@@ -120,9 +120,9 @@ export class RoomPrompts {
     };
   }
 
-  pending(room, userName) {
+  pending(room, userName, precomputedOpen = null) {
     if (!room?.id || room.archivedAt) return [];
-    const openItems = this.open(room, userName);
+    const openItems = Array.isArray(precomputedOpen) ? precomputedOpen : this.open(room, userName);
     if (openItems.length) return openItems;
     const locked = this.roomTasks(room.id).filter(t => t && t.gate?.locked);
     if (!locked.length) return [];

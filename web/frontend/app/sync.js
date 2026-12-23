@@ -314,7 +314,7 @@ export async function refresh(force = false, syncRoom = true) {
   let resolveRefresh;
   activeRefreshPromise = new Promise(resolve => { resolveRefresh = resolve; });
   try {
-    if (!await handshake()) {
+    if (!await handshake(force)) {
       if (generation !== ui.nodeGeneration) return;
       ui.loading = false;
       syncRetryAt = Date.now() + 3000;
@@ -371,8 +371,9 @@ export async function refresh(force = false, syncRoom = true) {
 }
 
 let loadedWebStamp = null;
+let lastHandshakeAt = 0;
 
-async function handshake() {
+async function handshake(force = false) {
   const generation = ui.nodeGeneration;
   const hub = window.SummonHub;
   if (hub?.state?.initialized) {
@@ -383,6 +384,12 @@ async function handshake() {
       ui.streamConnected = hub.state.sseConnected;
       return false;
     }
+  }
+  const streamReady = hub?.state?.initialized && hub.state.activeNodeId
+    ? Boolean(hub.state.sseConnected)
+    : Boolean(stream && ui.streamConnected);
+  if (!force && ui.protocolReady && streamReady && !ui.protocolNotice && (Date.now() - lastHandshakeAt) < 60_000) {
+    return true;
   }
   let startup;
   try { startup = await api('/api/bootstrap'); }
@@ -415,6 +422,7 @@ async function handshake() {
     }
   }
   ui.protocolReady = true;
+  lastHandshakeAt = Date.now();
   ui.protocolNotice = startup.updating ? protocolMessage('updating', startup) : '';
   if (hub?.state?.initialized && hub.state.activeNodeId) {
     ui.streamConnected = hub.state.sseConnected;
@@ -456,7 +464,7 @@ let stream = null;
 export function setProtocol(ready, notice = '') {
   ui.protocolReady = ready;
   ui.protocolNotice = notice;
-  if (!ready) { stream?.close(); stream = null; ui.streamConnected = false; }
+  if (!ready) { stream?.close(); stream = null; ui.streamConnected = false; lastHandshakeAt = 0; }
   showConnection(notice);
   if (!ui.loading) render();
 }

@@ -5,7 +5,7 @@ import { acpBridgeScriptPath, detectHostCommand, engineRootDir, validateEngineRe
 import { reject } from '../platform/contract.mjs';
 import { listRoomWorkspaceDocs } from '../platform/project-workspaces.mjs';
 import { windows, plain, validText, resolveExecTimeoutMs } from './exec-records.mjs';
-import { sanitizeWindowsPowerShell, normalizeExecInput, wrapWindowsPowerShellUtf8 } from './exec-shell.mjs';
+import { buildWindowsPowerShellLaunch, normalizeExecInput, parseWindowsPowerShellCommand } from './exec-shell.mjs';
 import { buildSafeEnv } from './exec-environment.mjs';
 
 function resolveBridge(runner, data) {
@@ -401,19 +401,30 @@ function prepareNode(data, launch) {
 
 function prepareShell(data, launch) {
   const { cwd, env, secrets, placeholderMap, rejectInlineSecrets, resolveVault } = launch;
-  const rawShellText = sanitizeWindowsPowerShell(data.shell);
+  const parsed = parseWindowsPowerShellCommand(data.shell);
+  const rawShellText = parsed.text;
+  const explicitInterpreter = data.shell_interpreter || parsed.explicitInterpreter || null;
   if (!validText(rawShellText, 65_536)) reject('invalid_exec_input', 'shell must be a non-empty command string');
   rejectInlineSecrets([rawShellText, data.stdin]);
   const shellText = resolveVault(rawShellText);
   const resolvedStdin = typeof data.stdin === 'string' ? resolveVault(data.stdin) : data.stdin;
   const shellKeepInput = data.keep_input === true;
+  let file = '/bin/sh';
+  let args = ['-c', shellText];
+  let shellInterpreterFallback = false;
+  if (windows) {
+    const psLaunch = buildWindowsPowerShellLaunch(shellText, { explicitInterpreter });
+    if (!psLaunch) {
+      reject('interpreter_unavailable', `Requested interpreter "${explicitInterpreter}" is not available on this host`, 400);
+    }
+    file = psLaunch.file;
+    args = psLaunch.args;
+    shellInterpreterFallback = psLaunch.kind === 'pwsh' && !psLaunch.explicit;
+  }
   return {
-    file: windows
-      ? join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-      : '/bin/sh',
-    args: windows
-      ? ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(wrapWindowsPowerShellUtf8(shellText), 'utf16le').toString('base64')]
-      : ['-c', shellText],
+    file,
+    args,
+    shellInterpreterFallback,
     cwd, env, secrets, placeholderMap,
     protocol: 'stdin',
     keepInput: shellKeepInput,

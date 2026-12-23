@@ -56,7 +56,7 @@ export const ui = {
   avatarSelectionRevision:0, searchOpen:false, roomQuery:'', archiveDrawerOpen:false, menu:null, sendingRooms:new Set(), navigationSeq:0,
   messageCache:new Map(), roomReads:new Map(),
   dismissingRooms:new Set(), promptDrafts:new Map(), promptSubmitting:new Set(), execPromptDrafts:new Map(), execPromptBusy:new Set(), execPromptMasked:new Map(),
-  collapsedPromptDocks:new Set(), expandedPromptDocks:new Set(),
+  collapsedPromptDocks:new Set(), expandedPromptDocks:new Set(), expandedMentionMessages:new Set(),
   nodeGeneration:0, historyEpoch:null, historyGeneration:0, retiredHistoryEpochs:new Set(), desktopUpdate:null,
   speedPanelData:{}, speedPanelLoading:false, speedBusy:false, speedPendingSync:{},
   canvasDesignModeByRoom:{}, canvasPrefillByRoom:{},
@@ -199,9 +199,32 @@ export function reconcileRoomMessages(roomId, remote) {
 
 export function mergedRoomMessages(roomId, remote = []) {
   const known = new Set(remote.map(item => item.id));
-  return remote.concat(localRoomMessages(roomId).filter(entry => !known.has(entry.message.id)).map(entry => ({
-    ...entry.message, _delivery: entry.status === 'saved' ? null : entry.status, _retryId: entry.clientId, _sendError: entry.error,
-  })));
+  const pending = localRoomMessages(roomId)
+    .filter(entry => !known.has(entry.message.id))
+    .map(entry => ({
+      ...entry.message,
+      _delivery: entry.status === 'saved' ? null : entry.status,
+      _retryId: entry.clientId,
+      _sendError: entry.error,
+    }));
+  if (!pending.length) return remote;
+  const inFlight = [];
+  const chronological = [];
+  for (const item of pending) {
+    if (item._delivery === 'sending' || item._delivery === 'queued') inFlight.push(item);
+    else chronological.push(item);
+  }
+  if (!chronological.length) return remote.concat(inFlight);
+  const tsOf = item => {
+    const ms = Date.parse(item?.createdAt || '');
+    return Number.isFinite(ms) ? ms : 0;
+  };
+  const indexed = [
+    ...remote.map((item, idx) => ({ item, ts: tsOf(item), isLocal: 0, idx })),
+    ...chronological.map((item, idx) => ({ item, ts: tsOf(item), isLocal: 1, idx })),
+  ];
+  indexed.sort((a, b) => (a.ts - b.ts) || (a.isLocal - b.isLocal) || (a.idx - b.idx));
+  return indexed.map(entry => entry.item).concat(inFlight);
 }
 
 function isBotPaused(bot) {

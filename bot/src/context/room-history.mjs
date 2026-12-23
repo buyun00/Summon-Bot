@@ -5,6 +5,7 @@ import { applyPersistedFoldWatermark } from './transcript-watermark.mjs';
 import { runtimeFailure } from '../storage/runtime-records.mjs';
 import { deduplicateGroupedFacts } from './transcript-folding.mjs';
 import { pruneOversizedTranscript } from './transcript-pruning.mjs';
+import { isEphemeralRoomMetaMessage, parseJsonFactType } from './transcript-units.mjs';
 
 export { supersededGroupedFactChars, compactResumedTranscript } from './transcript-folding.mjs';
 export { applyPersistedFoldWatermark } from './transcript-watermark.mjs';
@@ -13,6 +14,7 @@ export { pruneOversizedTranscript } from './transcript-pruning.mjs';
 export { LIVING_ROOM_MEMORY_RULES } from './living-memory.mjs';
 
 export const SYNC_ROOM_HISTORY_CAP_TOKENS = 250_000;
+const COMPACTION_HYSTERESIS_RATIO = 0.60;
 
 const PUBLIC_SUMMARY_PROMPT = [
   '你是 Summon Bot 的群活体记忆增量整理器。请对照上一版带编号的群活体记忆（`previous`）与新增公开对话（`history`），输出最小变更的增量编辑操作。',
@@ -139,10 +141,12 @@ function composeHistoryWindow({ system, room, active, originals, privateTurn, su
   return { suffix, staticPrefixMessages, dynamicPrivateTurn, prefix, coveredNotice, fixed };
 }
 
-function planCompressionChunk({ budget, calibrationRatio, userName, effectiveBudget, history, originals, summary, start, fixed, suffixTokens }) {
-  // 1) Compress older public Room history in a large ~50% hysteresis chunk via incremental patch ops.
+function planCompressionChunk({ budget, calibrationRatio, userName, effectiveBudget, targetBudget, history, originals, summary, start, fixed, suffixTokens }) {
+  // 1) Compress older public Room history in a large hysteresis chunk via incremental patch ops so one compaction
+  // leaves >= 35-40% append-only runway before the next ceiling hit.
   const fixedTokens = contextTokens(fixed, calibrationRatio);
-  const keep = Math.min(Math.floor(effectiveBudget * 0.45), Math.max(0, effectiveBudget - fixedTokens - 1024));
+  const goalBudget = Math.min(effectiveBudget, targetBudget || effectiveBudget);
+  const keep = Math.min(Math.floor(effectiveBudget * 0.35), Math.max(0, goalBudget - fixedTokens - 1024));
   let remaining = suffixTokens;
   const summarySystem = { role: 'system', timestamp: Date.now(), content: PUBLIC_SUMMARY_PROMPT };
   const formattedPrevious = formatLivingMemoryForPrompt(summary?.summary);
@@ -331,23 +335,159 @@ function compactTailAlerts(tail) {
   return result;
 }
 
+function rolloverForkPublicEvents({ currentTranscript, normalizedTail, publicRoom, history, originals, summary, start, active, userName, calibrationRatio }) {
+  if (!Array.isArray(currentTranscript) || !currentTranscript.length) return null;
+  const canAdvance = Boolean(publicRoom?.locked && typeof publicRoom.advancePrefix === 'function');
+  let maxForkSeq = 0;
+  const seqByMsgIndex = new Map();
+  for (let i = 0; i < currentTranscript.length; i++) {
+    const msg = currentTranscript[i];
+    if (!msg?.fork_public_event) continue;
+    const seq = Number.isSafeInteger(msg.public_event_sequence)
+      ? msg.public_event_sequence
+      : (publicRoom?.sequenceOf?.(msg.public_event_id) ?? null);
+    if (Number.isSafeInteger(seq)) {
+      seqByMsgIndex.set(i, seq);
+      if (seq > maxForkSeq) maxForkSeq = seq;
+    }
+  }
+  // Never advance publicRoom.end past brand-new fork_public_event messages still sitting in normalizedTail.
+  let minTailForkSeq = Infinity;
+  for (const msg of normalizedTail || []) {
+    if (!msg?.fork_public_event) continue;
+    const seq = Number.isSafeInteger(msg.public_event_sequence)
+      ? msg.public_event_sequence
+      : (publicRoom?.sequenceOf?.(msg.public_event_id) ?? null);
+    if (Number.isSafeInteger(seq) && seq < minTailForkSeq) minTailForkSeq = seq;
+  }
+  const safeRolloverEnd = Number.isFinite(minTailForkSeq) ? Math.min(maxForkSeq, minTailForkSeq - 1) : maxForkSeq;
+  let nextHistory = history;
+  let nextOriginals = originals;
+  let nextSummary = summary;
+  let nextStart = start;
+  let effectiveEnd = publicRoom?.end ?? 0;
+
+  if (canAdvance && safeRolloverEnd > effectiveEnd) {
+    const advanced = publicRoom.advancePrefix(safeRolloverEnd, summary);
+    if (advanced) {
+      nextHistory = advanced.history;
+      nextSummary = advanced.summary;
+      effectiveEnd = advanced.end;
+      nextOriginals = nextHistory.map(event => ({
+        ...roomChatMessage(event, userName),
+        public_event_id: event.id,
+      }));
+      nextStart = 0;
+    }
+  }
+
+  // Keep only the single newest incoming_message_details from currentTranscript; older details and stale room_meta
+  // are archived (full original messages + details remain permanently in the room DB and enter World A compression).
+  let lastIncomingDetailsIdx = -1;
+  for (let i = currentTranscript.length - 1; i >= 0; i--) {
+    if (parseJsonFactType(currentTranscript[i]) === 'incoming_message_details') {
+      lastIncomingDetailsIdx = i;
+      break;
+    }
+  }
+
+  const retained = [];
+  const droppedOriginIds = new Set();
+  let removedCount = 0;
+  for (let i = 0; i < currentTranscript.length; i++) {
+    const msg = currentTranscript[i];
+    if (msg?.fork_public_event) {
+      const seq = seqByMsgIndex.get(i);
+      if (Number.isSafeInteger(seq) && seq <= effectiveEnd) {
+        removedCount++;
+        for (const id of msg.origin_event_ids || []) droppedOriginIds.add(id);
+        continue;
+      }
+    }
+    if (isEphemeralRoomMetaMessage(msg)) {
+      const hasActiveOrigin = Array.isArray(msg.origin_event_ids) && msg.origin_event_ids.some(id => active.has(id));
+      const keepLatestDetails = i === lastIncomingDetailsIdx && effectiveEnd > 0;
+      if (!hasActiveOrigin && !keepLatestDetails) {
+        removedCount++;
+        for (const id of msg.origin_event_ids || []) droppedOriginIds.add(id);
+        continue;
+      }
+    }
+    retained.push(msg);
+  }
+
+  if (removedCount === 0 && nextEndUnchanged(effectiveEnd, publicRoom?.end ?? 0, nextHistory === history)) {
+    return null;
+  }
+
+  if (droppedOriginIds.size && retained.length) {
+    const targetIdx = retained.findIndex(m => m && m.static_prefix_fact !== true);
+    const idx = targetIdx >= 0 ? targetIdx : 0;
+    retained[idx] = {
+      ...retained[idx],
+      origin_event_ids: [...new Set([...(retained[idx].origin_event_ids || []), ...droppedOriginIds])],
+    };
+  }
+
+  const tokensBefore = contextTokens([...currentTranscript, ...normalizedTail], calibrationRatio);
+  const nextPrivateTurn = [...retained, ...normalizedTail];
+  return {
+    currentTranscript: retained,
+    compactedTranscriptPrefix: retained,
+    privateTurn: nextPrivateTurn,
+    history: nextHistory,
+    originals: nextOriginals,
+    summary: nextSummary,
+    start: nextStart,
+    lastPruneMeta: {
+      stage: 0,
+      reason: 'rollover_public_prefix',
+      tokens_before: tokensBefore,
+      tokens_after: contextTokens(nextPrivateTurn, calibrationRatio),
+      retained_call_ids: [],
+      continuation_saved: false,
+    },
+  };
+}
+
+function nextEndUnchanged(effectiveEnd, prevEnd, sameHistory) {
+  return effectiveEnd === prevEnd && sameHistory;
+}
+
 // Only public Room messages and the previous public summary enter compression.
 // Long-term user rules (selected_material_revisions) are preserved and never stripped first.
 export async function fitRoomHistory(job, compress, system, transcript, tail, budget, boundary, calibrationRatio = 1, userName, callByModelId = null) {
   let { effectiveBudget, normalizedTail, publicRoom, history, room, active, originals, currentTranscript,
     privateTurn, summary, start, pruneStage, lastPruneMeta, lastContinuationState, compactedTranscriptPrefix } = beginHistoryWindow({ job, transcript, tail, budget, boundary, userName, callByModelId });
+  const hysteresisTarget = Math.floor(effectiveBudget * COMPACTION_HYSTERESIS_RATIO);
+  let triggeredCompaction = false;
+  let rolloverAttempted = false;
 
   while (true) {
     while (start < history.length && history[start].sequence <= (summary?.sequence ?? 0)) start++;
     const { suffix, staticPrefixMessages, dynamicPrivateTurn, prefix, coveredNotice, fixed } = composeHistoryWindow({ system, room, active, originals, privateTurn, summary, start });
-    if (contextTokens(fixed, calibrationRatio) + contextTokens(suffix, calibrationRatio) <= effectiveBudget) {
+    const suffixTokens = contextTokens(suffix, calibrationRatio);
+    const totalTokens = contextTokens(fixed, calibrationRatio) + suffixTokens;
+
+    // Pure Append-Only fast path: never touch the historical prefix while still under the cap.
+    if (!triggeredCompaction && totalTokens <= effectiveBudget) {
       publicRoom.usedSummary = summary ?? null;
       job.lastPruneMeta = lastPruneMeta;
       job.lastCompactedTranscript = compactedTranscriptPrefix;
       return [system, ...staticPrefixMessages, ...prefix, ...suffix, ...dynamicPrivateTurn, ...coveredNotice];
     }
 
-    const suffixTokens = contextTokens(suffix, calibrationRatio);
+    triggeredCompaction = true;
+
+    // Hysteresis goal met: we carved out >= 40% fresh append-only runway — freeze & return!
+    if (totalTokens <= hysteresisTarget) {
+      publicRoom.usedSummary = summary ?? null;
+      job.lastPruneMeta = lastPruneMeta;
+      job.lastCompactedTranscript = compactedTranscriptPrefix;
+      return [system, ...staticPrefixMessages, ...prefix, ...suffix, ...dynamicPrivateTurn, ...coveredNotice];
+    }
+
+    // 0a) Deduplicate superseded grouped runtime_fact snapshots before heavier compaction.
     const deduped = pruneSupersededFacts(calibrationRatio, normalizedTail, currentTranscript, pruneStage);
     pruneStage = deduped.pruneStage;
     if (deduped.privateTurn) {
@@ -355,21 +495,40 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
       continue;
     }
 
-    // 0b) If overflow is driven by oversized tool outputs in the active transcript while only a tiny live room tail remains,
-    // prune the oversized tool transcript first instead of wiping the fresh room tail.
-    if (currentTranscript.length && pruneStage <= 4 && (suffix.length <= 15 || suffixTokens <= 12_000) &&
-        contextTokens(currentTranscript, calibrationRatio) > suffixTokens) {
-      const pruned = pruneOversizedTranscript(job, currentTranscript, normalizedTail, pruneStage, callByModelId);
-      pruneStage = pruned.nextStage;
-      lastPruneMeta = pruned.pruneMeta || lastPruneMeta;
-      if (pruned.continuationState) lastContinuationState = pruned.continuationState;
-      compactedTranscriptPrefix = pruned.compactedPrefix ?? pruned.transcript;
-      currentTranscript = pruned.collapsedAll ? [] : pruned.transcript;
-      privateTurn = pruned.privateTurn;
-      continue;
+    // 0b) Checkpoint rollover: fold mid-run fork_public_event messages back into World A (advancing public_prefix_end)
+    // and sweep stale room metadata so World A's incremental summarizer can cleanly compress long-lived waiting runs.
+    if (!rolloverAttempted) {
+      rolloverAttempted = true;
+      const rolled = rolloverForkPublicEvents({
+        currentTranscript, normalizedTail, publicRoom, history, originals, summary, start, active, userName, calibrationRatio,
+      });
+      if (rolled) {
+        ({ currentTranscript, compactedTranscriptPrefix, privateTurn, history, originals, summary, start, lastPruneMeta } = rolled);
+        continue;
+      }
     }
 
-    const { keep, remaining, summarySystem, formattedPrevious, compressAvailable, chunk } = planCompressionChunk({ budget, calibrationRatio, userName, effectiveBudget, history, originals, summary, start, fixed, suffixTokens });
+    // 0c) If overflow is driven by oversized tool outputs in the active transcript while only a tiny live room tail remains,
+    // gently fold older tool results (Stages 1..2) before compressing the fresh room tail.
+    if (currentTranscript.length && pruneStage <= 2 && (suffix.length <= 15 || suffixTokens <= 12_000) &&
+        contextTokens(currentTranscript, calibrationRatio) > suffixTokens) {
+      const pruned = pruneOversizedTranscript(job, currentTranscript, normalizedTail, pruneStage, callByModelId, { maxStage: 2 });
+      if (pruned) {
+        pruneStage = pruned.nextStage;
+        lastPruneMeta = pruned.pruneMeta || lastPruneMeta;
+        if (pruned.continuationState) lastContinuationState = pruned.continuationState;
+        compactedTranscriptPrefix = pruned.compactedPrefix ?? pruned.transcript;
+        currentTranscript = pruned.collapsedAll ? [] : pruned.transcript;
+        privateTurn = pruned.privateTurn;
+        continue;
+      }
+      pruneStage = 3;
+    }
+
+    // 1) Compress older public Room history in a large hysteresis chunk targeting ~60% total window usage.
+    const { keep, remaining, summarySystem, formattedPrevious, compressAvailable, chunk } = planCompressionChunk({
+      budget, calibrationRatio, userName, effectiveBudget, targetBudget: hysteresisTarget, history, originals, summary, start, fixed, suffixTokens,
+    });
 
     if (chunk.length) {
       summary = await compressHistoryChunk({ job, compress, publicRoom, history, summary, start, summarySystem, formattedPrevious, chunk });
@@ -383,22 +542,48 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
       continue;
     }
 
-    // 2) Only if public history is fully compacted and the active turn's own transcript still exceeds the physical ceiling,
-    // progressively prune older oversized tool outputs / call results while keeping recent action groups paired.
+    // 2a) Gentle tool folding (Stages 1..2) to achieve the hysteresis runway target when still above ~60%.
+    if (currentTranscript.length && pruneStage <= 2) {
+      const pruned = pruneOversizedTranscript(job, currentTranscript, normalizedTail, pruneStage, callByModelId, { maxStage: 2 });
+      if (pruned) {
+        pruneStage = pruned.nextStage;
+        lastPruneMeta = pruned.pruneMeta || lastPruneMeta;
+        if (pruned.continuationState) lastContinuationState = pruned.continuationState;
+        compactedTranscriptPrefix = pruned.compactedPrefix ?? pruned.transcript;
+        currentTranscript = pruned.collapsedAll ? [] : pruned.transcript;
+        privateTurn = pruned.privateTurn;
+        continue;
+      }
+      pruneStage = 3;
+    }
+
+    // Once gentle compaction (dedup + rollover + public summary + Stages 1..2) has already brought us under
+    // effectiveBudget, stop here rather than escalating into destructive Stages 3..4.
+    if (totalTokens <= effectiveBudget) {
+      publicRoom.usedSummary = summary ?? null;
+      job.lastPruneMeta = lastPruneMeta;
+      job.lastCompactedTranscript = compactedTranscriptPrefix;
+      return [system, ...staticPrefixMessages, ...prefix, ...suffix, ...dynamicPrivateTurn, ...coveredNotice];
+    }
+
+    // 2b) Destructive Stages 3..4 only if STILL over effectiveBudget after public history & gentle folding are exhausted.
     if (currentTranscript.length && pruneStage <= 4) {
-      const pruned = pruneOversizedTranscript(job, currentTranscript, normalizedTail, pruneStage, callByModelId);
-      pruneStage = pruned.nextStage;
-      lastPruneMeta = pruned.pruneMeta || lastPruneMeta;
-      if (pruned.continuationState) lastContinuationState = pruned.continuationState;
-      compactedTranscriptPrefix = pruned.compactedPrefix ?? pruned.transcript;
-      currentTranscript = pruned.collapsedAll ? [] : pruned.transcript;
-      privateTurn = pruned.privateTurn;
-      continue;
+      const pruned = pruneOversizedTranscript(job, currentTranscript, normalizedTail, pruneStage, callByModelId, { maxStage: 4 });
+      if (pruned) {
+        pruneStage = pruned.nextStage;
+        lastPruneMeta = pruned.pruneMeta || lastPruneMeta;
+        if (pruned.continuationState) lastContinuationState = pruned.continuationState;
+        compactedTranscriptPrefix = pruned.compactedPrefix ?? pruned.transcript;
+        currentTranscript = pruned.collapsedAll ? [] : pruned.transcript;
+        privateTurn = pruned.privateTurn;
+        continue;
+      }
+      pruneStage = 5;
     }
 
     // 3) Safety valve: if the soft sync cap (SYNC_ROOM_HISTORY_CAP_TOKENS) is smaller than the model's real input window
     // and we have already compacted history and pruned the transcript, allow fitting within the true physical budget.
-    if (effectiveBudget < budget && contextTokens(fixed, calibrationRatio) + contextTokens(suffix, calibrationRatio) <= budget) {
+    if (effectiveBudget < budget && totalTokens <= budget) {
       publicRoom.usedSummary = summary ?? null;
       job.lastPruneMeta = lastPruneMeta;
       job.lastCompactedTranscript = compactedTranscriptPrefix;

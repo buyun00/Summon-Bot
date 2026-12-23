@@ -1,6 +1,7 @@
 import { workGroup } from '../../../capabilities/platform/session-work.mjs';
+import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
 import { eventOrder, recordKey, runtimeRecords as R, sameRef, terminalCallStates, botRef, sessionRef, liveSessionStatuses } from '../storage/runtime-records.mjs';
-import { textMessage } from './projection.mjs';
+import { buildRoomMembers, textMessage } from './projection.mjs';
 import { roomWorkFacts } from './room-work-facts.mjs';
 
 const sortedIds = values => [...new Set(values || [])].sort();
@@ -141,6 +142,14 @@ function appendRoomOrigins(runtime, conversation, context, facts) {
     ? runtime.platform.store.get('rooms', conversation.space.id)
     : null;
   if (roomRecord) {
+    if (Array.isArray(roomRecord.members) && roomRecord.members.length) {
+      const userName = userDisplayName(runtime.platform.dataRoot);
+      facts.push(textMessage({
+        type: 'room_members',
+        room: roomRecord.id,
+        members: buildRoomMembers(roomRecord, userName, runtime.platform.store),
+      }));
+    }
     const rw = runtime.platform.roomWorkspaces?.(roomRecord.id) || { roomWorkspace: null, attachedWorkspaces: [] };
     if (rw.roomWorkspace || rw.attachedWorkspaces.length) {
       facts.push(textMessage({
@@ -237,14 +246,37 @@ function readPublicWindow({ runtime, job, inbox, conversation, runId, context, r
       }
     }
     publicRoom = {
+      room_id: roomId,
       summary: prefixSummary,
       end: prefixEnd,
       latestEnd,
       locked,
+      prefixAdvanced: false,
       tailMessages,
+      sequenceOf: eventId => {
+        if (!eventId) return null;
+        const row = runtime.platform.room.messageRow?.get(eventId);
+        return Number.isSafeInteger(row?.sequence) ? row.sequence : null;
+      },
+      advancePrefix: (nextEnd, currentSummary) => {
+        const targetEnd = Math.min(latestEnd, Math.max(publicRoom.end, Number(nextEnd) || 0));
+        if (targetEnd <= publicRoom.end) return null;
+        const storedSummary = runtime.platform.store.get('room-public-history', roomId);
+        let nextSummary = currentSummary ?? publicRoom.summary ?? null;
+        if (storedSummary && Number.isSafeInteger(storedSummary.sequence) &&
+            storedSummary.sequence <= targetEnd && storedSummary.sequence > (nextSummary?.sequence ?? 0)) {
+          nextSummary = storedSummary;
+        }
+        const nextHistory = runtime.platform.room.publicMessagesRange(roomId, context.actor.id, nextSummary?.sequence ?? 0, targetEnd)
+          .messages.map(roomEvent);
+        publicRoom.end = targetEnd;
+        publicRoom.summary = nextSummary;
+        publicRoom.prefixAdvanced = true;
+        return { history: nextHistory, summary: nextSummary, end: targetEnd };
+      },
       save: (previous, through, summary) => runtime.platform.room.savePublicSummary(roomId, context.actor, previous, through, summary),
       onSummaryUpdated: nextSummary => {
-        if (locked && nextSummary) inbox.putRun({ id: runId, public_prefix_summary: nextSummary });
+        if ((locked || publicRoom.prefixAdvanced) && nextSummary) inbox.putRun({ id: runId, public_prefix_summary: nextSummary });
       },
     };
     job.seenRoomSequence = Math.max(job.seenRoomSequence ?? 0, latestEnd);

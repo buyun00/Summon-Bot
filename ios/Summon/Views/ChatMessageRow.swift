@@ -17,6 +17,7 @@ struct MessageRow: View {
     @State private var failure: String?
     @State private var showDetails = false
     @State private var showHandoffs = false
+    @State private var expandMentions = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -111,18 +112,113 @@ struct MessageRow: View {
     }
 
     @ViewBuilder
-    private func mentionBadges(_ allMentionTargets: [SummonMentionParser.Target]) -> some View {
+    private func mentionMiniAvatar(for id: String) -> some View {
+        Group {
+            if id == "user" {
+                OwnerAvatarView(name: store.name(for: "user"), signedIn: true, size: 16)
+            } else if let bot = store.bot(id: id) {
+                MemberAvatar(bot: bot, size: 16, animated: false)
+            } else {
+                Circle()
+                    .fill(SummonTheme.ok.opacity(0.22))
+                    .overlay {
+                        Text(String(store.name(for: id).prefix(1)))
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(SummonTheme.ok)
+                    }
+                    .frame(width: 16, height: 16)
+            }
+        }
+        .frame(width: 16, height: 16)
+        .clipShape(Circle())
+        .overlay { Circle().stroke(SummonTheme.surface, lineWidth: 1.2) }
+    }
+
+    @ViewBuilder
+    private func mentionPill(for id: String) -> some View {
+        HStack(spacing: 4) {
+            mentionMiniAvatar(for: id)
+            Text("@" + store.name(for: id))
+                .summonFont(.caption2, weight: .medium)
+                .foregroundStyle(SummonTheme.ok)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .padding(.leading, 4)
+        .padding(.trailing, 8)
+        .padding(.vertical, 3)
+        .background(SummonTheme.ok.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func deduplicatedTopMentions(_ allMentionTargets: [SummonMentionParser.Target]) -> [String] {
         let inlineMentionIDs = Set(SummonMentionParser.extractMentionIDs(from: message.content, targets: allMentionTargets))
-        let topMentions = message.mentions.filter { !inlineMentionIDs.contains($0) }
+        var seen = Set<String>()
+        return message.mentions.filter { !inlineMentionIDs.contains($0) && seen.insert($0).inserted }
+    }
+
+    @ViewBuilder
+    private func mentionBadges(_ allMentionTargets: [SummonMentionParser.Target]) -> some View {
+        let topMentions = deduplicatedTopMentions(allMentionTargets)
         if !topMentions.isEmpty {
-            HStack(spacing: 6) {
-                ForEach(topMentions, id: \.self) { id in
-                    Text("@" + store.name(for: id))
-                        .summonFont(.caption2, weight: .medium)
-                        .foregroundStyle(SummonTheme.ok)
+            let roomMembers = store.room(id: roomID)?.members ?? []
+            let otherMembers = roomMembers.filter { $0 != message.senderId && $0 != "system" && $0 != "platform" }
+            let isAllMembers = otherMembers.count >= 3 && otherMembers.allSatisfy { topMentions.contains($0) }
+
+            if topMentions.count == 1 && !isAllMembers {
+                mentionPill(for: topMentions[0])
+            } else if !expandMentions {
+                let firstName = store.name(for: topMentions[0])
+                let label = isAllMembers ? "@全体成员（\(topMentions.count) 人）" : "@\(firstName) 等 \(topMentions.count) 人"
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) { expandMentions = true }
+                } label: {
+                    HStack(spacing: 6) {
+                        HStack(spacing: -5) {
+                            ForEach(Array(topMentions.prefix(3).enumerated()), id: \.offset) { _, id in
+                                mentionMiniAvatar(for: id)
+                            }
+                        }
+                        Text(label)
+                            .summonFont(.caption2, weight: .medium)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.secondary.opacity(0.75))
+                    }
+                    .padding(.leading, 5)
+                    .padding(.trailing, 9)
+                    .padding(.vertical, 4)
+                    .background(SummonTheme.surface.opacity(0.85), in: Capsule())
+                    .overlay { Capsule().stroke(SummonTheme.bubbleStroke, lineWidth: 0.6) }
+                }
+                .buttonStyle(.plain)
+            } else {
+                MentionFlowLayout(
+                    horizontalSpacing: 6,
+                    verticalSpacing: 5,
+                    alignment: message.isOwn ? .trailing : .leading
+                ) {
+                    ForEach(topMentions, id: \.self) { id in
+                        mentionPill(for: id)
+                    }
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) { expandMentions = false }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("收起")
+                                .summonFont(.caption2, weight: .medium)
+                            Image(systemName: "chevron.up")
+                                .font(.system(size: 8.5, weight: .semibold))
+                        }
+                        .foregroundStyle(.secondary)
                         .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(SummonTheme.ok.opacity(0.14), in: Capsule())
+                        .padding(.vertical, 4)
+                        .background(SummonTheme.surface.opacity(0.85), in: RoundedRectangle(cornerRadius: 8))
+                        .overlay { RoundedRectangle(cornerRadius: 8).stroke(SummonTheme.bubbleStroke, lineWidth: 0.6) }
+                    }
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -278,14 +374,22 @@ struct MessageRow: View {
             } else {
                 VStack(alignment: .trailing, spacing: 6) {
                     Text(pending.error ?? "保存状态待确认").summonFont(.caption2).foregroundStyle(SummonTheme.warn)
-                    if pending.status == "rejected" {
-                        Button("转回草稿") {
-                            do { try store.restoreRejectedMessage(pending) }
-                            catch { failure = error.localizedDescription }
-                        }.summonFont(.caption).buttonStyle(.glass)
-                    } else {
-                        Button("查询并重试") { Task { await store.retryMessage(clientID: pending.clientID) } }
-                            .summonFont(.caption).buttonStyle(.glass).disabled(!store.protocolReady || store.sendingRoomIDs.contains(roomID))
+                    HStack(spacing: 8) {
+                        if pending.status == "rejected" {
+                            Button("转回草稿") {
+                                do { try store.restoreRejectedMessage(pending) }
+                                catch { failure = error.localizedDescription }
+                            }.summonFont(.caption).buttonStyle(.glass)
+                        } else {
+                            Button("查询并重试") { Task { await store.retryMessage(clientID: pending.clientID) } }
+                                .summonFont(.caption).buttonStyle(.glass).disabled(!store.protocolReady || store.sendingRoomIDs.contains(roomID))
+                        }
+                        Button("取消") {
+                            store.discardPendingMessage(pending)
+                        }
+                        .summonFont(.caption)
+                        .buttonStyle(.glass)
+                        .foregroundStyle(.secondary)
                     }
                 }
             }
@@ -322,5 +426,77 @@ private struct SendingProgressBar: View {
         .clipShape(Capsule())
         .padding(.top, 2)
         .accessibilityLabel("正在发送")
+    }
+}
+
+private struct MentionFlowLayout: Layout {
+    var horizontalSpacing: CGFloat = 6
+    var verticalSpacing: CGFloat = 5
+    var alignment: HorizontalAlignment = .leading
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        let rows = computeRows(maxWidth: maxWidth, subviews: subviews)
+        let width = rows.map(\.width).max() ?? 0
+        let height = rows.reduce(CGFloat(0)) { $0 + $1.height } + CGFloat(max(0, rows.count - 1)) * verticalSpacing
+        return CGSize(width: min(width, maxWidth), height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let rows = computeRows(maxWidth: bounds.width, subviews: subviews)
+        var y = bounds.minY
+        for row in rows {
+            var x: CGFloat
+            switch alignment {
+            case .trailing:
+                x = bounds.maxX - row.width
+            case .center:
+                x = bounds.minX + (bounds.width - row.width) / 2
+            default:
+                x = bounds.minX
+            }
+            for item in row.items {
+                let subview = subviews[item.index]
+                let itemProposal = ProposedViewSize(width: item.size.width, height: item.size.height)
+                subview.place(at: CGPoint(x: x, y: y + (row.height - item.size.height) / 2), proposal: itemProposal)
+                x += item.size.width + horizontalSpacing
+            }
+            y += row.height + verticalSpacing
+        }
+    }
+
+    private struct RowItem {
+        let index: Int
+        let size: CGSize
+    }
+
+    private struct Row {
+        var items: [RowItem] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    private func computeRows(maxWidth: CGFloat, subviews: Subviews) -> [Row] {
+        let childProposal = ProposedViewSize(width: maxWidth.isFinite ? maxWidth : nil, height: nil)
+        var rows: [Row] = []
+        var current = Row()
+        for index in subviews.indices {
+            let rawSize = subviews[index].sizeThatFits(childProposal)
+            let size = CGSize(
+                width: maxWidth.isFinite ? min(rawSize.width, maxWidth) : rawSize.width,
+                height: rawSize.height
+            )
+            let nextWidth = current.items.isEmpty ? size.width : current.width + horizontalSpacing + size.width
+            if !current.items.isEmpty && nextWidth > maxWidth {
+                rows.append(current)
+                current = Row(items: [RowItem(index: index, size: size)], width: size.width, height: size.height)
+            } else {
+                current.items.append(RowItem(index: index, size: size))
+                current.width = nextWidth
+                current.height = max(current.height, size.height)
+            }
+        }
+        if !current.items.isEmpty { rows.append(current) }
+        return rows
     }
 }

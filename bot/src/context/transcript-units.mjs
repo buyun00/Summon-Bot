@@ -1,3 +1,26 @@
+const EPHEMERAL_META_FACT_TYPES = new Set([
+  'incoming_message_details',
+  'fast_read_notice',
+  'parallel_work_slice',
+  'unsent_text_check',
+  'context_status',
+  'summarized_room_inputs',
+]);
+
+export function parseJsonFactType(msg) {
+  const raw = msg?.content?.[0]?.text;
+  if (typeof raw !== 'string' || !raw.startsWith('{')) return null;
+  const match = raw.match(/^\s*\{\s*"type"\s*:\s*"([^"]+)"/);
+  return match ? match[1] : null;
+}
+
+export function isEphemeralRoomMetaMessage(msg) {
+  if (!msg || msg.static_prefix_fact === true) return false;
+  if (msg.room_input_pointer === true || msg.unsent_check === true) return true;
+  const factType = parseJsonFactType(msg);
+  return Boolean(factType && EPHEMERAL_META_FACT_TYPES.has(factType));
+}
+
 export function segmentTranscriptUnits(messages) {
   const units = [];
   let i = 0;
@@ -33,8 +56,17 @@ export function segmentTranscriptUnits(messages) {
       i++;
       continue;
     }
-    const isEssential = Boolean(msg?.origin_event_ids?.length || msg?.runtime_fact || msg?.fork_public_event || msg?.room_input_pointer);
-    units.push({ kind: isEssential ? 'essential' : 'other', messages: [msg] });
+    if (msg?.static_prefix_fact === true) {
+      units.push({ kind: 'static_fact', messages: [msg] });
+    } else if (msg?.fork_public_event === true) {
+      units.push({ kind: 'fork_public', messages: [msg] });
+    } else if (isEphemeralRoomMetaMessage(msg)) {
+      units.push({ kind: 'room_meta', messages: [msg] });
+    } else if (msg?.origin_event_ids?.length || msg?.runtime_fact) {
+      units.push({ kind: 'essential', messages: [msg] });
+    } else {
+      units.push({ kind: 'other', messages: [msg] });
+    }
     i++;
   }
   return units;

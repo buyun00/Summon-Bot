@@ -386,7 +386,7 @@ export class ModelConnections {
   }
   recentEngineStats() {
     const nowMs = Date.now();
-    if (this._recentEngineStatsCache && nowMs - this._recentEngineStatsCache.at < 30_000) {
+    if (this._recentEngineStatsCache && nowMs - this._recentEngineStatsCache.at < 120_000) {
       return this._recentEngineStatsCache.stats;
     }
     const stats = new Map();

@@ -299,10 +299,8 @@ function collectRoomInputDetails(events, roomMembers, store) {
   return { resolvedMentions, fallbackRequests, incomingDetails };
 }
 
-export function projectRoomInputs({ events, roomId, userName, store, boundary, viewRevision }) {
-  const messageIds = events.map(event => event.id);
-  const roomRecord = store.get('rooms', roomId);
-  const roomMembers = (roomRecord?.members || []).map(memberId => {
+export function buildRoomMembers(roomRecord, userName, store) {
+  return (roomRecord?.members || []).map(memberId => {
     if (memberId === 'user') return { id: 'user', name: userName };
     const memberBot = store.get('platform-bots', memberId);
     const publicDuty = defaultPublicDuty(memberBot);
@@ -313,6 +311,12 @@ export function projectRoomInputs({ events, roomId, userName, store, boundary, v
       ...(publicDuty ? { duty: publicDuty } : {}),
     };
   });
+}
+
+export function projectRoomInputs({ events, roomId, userName, store, boundary, viewRevision }) {
+  const messageIds = events.map(event => event.id);
+  const roomRecord = store.get('rooms', roomId);
+  const roomMembers = buildRoomMembers(roomRecord, userName, store);
   const { resolvedMentions, fallbackRequests, incomingDetails } = collectRoomInputDetails(events, roomMembers, store);
   const isMaintenanceRoom = roomId === botMaintenanceRoomId;
   const hasSpecialistMember = roomMembers.some(member => member.id !== 'user' && member.role !== groupLeadRole && member.role !== eggbotRole);
@@ -337,7 +341,6 @@ export function projectRoomInputs({ events, roomId, userName, store, boundary, v
         kickoff_guidance: '本轮消息是来源群建群时交办给本新群的开场任务；请直接在本新群上下文中承接并启动实际工作，不要误以为已处理或退回来源群。',
       } : {}),
       message_ids: messageIds,
-      ...(roomMembers.length ? { members: roomMembers } : {}),
       ...(Object.keys(resolvedMentions).length ? { mentions: resolvedMentions } : {}),
       ...(Object.keys(fallbackRequests).length ? { fallback: fallbackRequests } : {}),
       ...(boundary.observation ? { observation_since: boundary.observation.from } : {}),

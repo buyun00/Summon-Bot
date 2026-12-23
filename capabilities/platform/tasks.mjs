@@ -136,7 +136,7 @@ export class TaskManager {
       .sort(compareTaskPriority);
   }
 
-  view(taskOrId, roomActivities = null, activeTasks = null, activeSessions = null) {
+  view(taskOrId, roomActivities = null, activeTasks = null, activeSessions = null, precomputedPrompts = null) {
     const task = typeof taskOrId === 'string' ? this.get(taskOrId) : taskOrId;
     if (!task) return null;
     const steps = Array.isArray(task.steps) ? task.steps : [];
@@ -150,7 +150,7 @@ export class TaskManager {
     const activities = roomActivities ?? (this.platform.runtime?.roomActivities?.(task.room_id, activeSessions) || []);
     const liveness = this.computeTaskLiveness(task, activities, activeTasks, liveForTask);
     return taskView(task, { sessionIds, sessions, liveness, steps, done, total, active, activeIndex }, {
-      prompts: () => this.platform.room?.listOpenPrompts?.(task.room_id) || [],
+      prompts: () => (Array.isArray(precomputedPrompts) ? precomputedPrompts : (this.platform.room?.listOpenPrompts?.(task.room_id) || [])),
       listHandoffs: (id, roomId) => this.listHandoffs(id, roomId),
     });
   }
@@ -163,10 +163,13 @@ export class TaskManager {
     }
     const activeSessions = shared?.activeSessions || null;
     const activities = shared?.activities || this.platform.runtime?.roomActivities?.(roomId, activeSessions) || [];
+    const precomputedPrompts = shared?.openPromptsByRoom?.has(roomId)
+      ? shared.openPromptsByRoom.get(roomId)
+      : null;
     const raw = this.rawForRoom(roomId).filter(t => t.status !== 'cancelled');
     const activeTasks = raw.filter(t => t.status === 'active');
     const tasks = raw
-      .map(t => this.view(t, activities, activeTasks, activeSessions))
+      .map(t => this.view(t, activities, activeTasks, activeSessions, precomputedPrompts))
       .filter(Boolean)
       .sort(compareTaskPriority);
 

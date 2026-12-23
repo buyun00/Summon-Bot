@@ -4,7 +4,7 @@ import { insertInlineMention } from '../composer.js';
 import { $, esc, formatTime } from '../dom.js';
 import { nameOf } from '../identity.js';
 import { closeImageLightbox, openImageLightbox, stepImageLightbox, syncCarouselState } from '../media.js';
-import { sendLocalMessage } from '../outbox.js';
+import { discardLocalMessage, sendLocalMessage } from '../outbox.js';
 import { addReference, configurePin, openReference, restoreMessageDraft } from '../references.js';
 import { persistClientSession } from '../session.js';
 import { attachmentDrafts, botById, composerKey, mergedRoomMessages, roomById, sameRef, ui } from '../state.js';
@@ -54,6 +54,14 @@ export const composerActions = {
   },
   'retry-message'({ id }) { return sendLocalMessage(ui.localMessages[composerKey(ui.roomId)]?.[id]); },
   'restore-message-draft'({ id }) { return restoreMessageDraft(ui.localMessages[composerKey(ui.roomId)]?.[id]); },
+  'cancel-local-message'({ id }) { return discardLocalMessage(id); },
+  'toggle-mentions'({ id }) {
+    if (!id) return;
+    if (!ui.expandedMentionMessages) ui.expandedMentionMessages = new Set();
+    if (ui.expandedMentionMessages.has(id)) ui.expandedMentionMessages.delete(id);
+    else ui.expandedMentionMessages.add(id);
+    return render();
+  },
   'attach-image'() { return chooseAttachments('image/*'); },
   'attach-file'() { return chooseAttachments(''); },
   'remove-attachment'({ id }) { return removeAttachment(id); },

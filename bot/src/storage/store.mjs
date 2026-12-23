@@ -14,11 +14,11 @@ export class BotStore {
     this.closed = false;
     this._nextSeq = new Map();
     try {
-      this.db.exec('PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;');
+      this.db.exec('PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA cache_size=-32000; PRAGMA temp_store=MEMORY;');
       const version = this.db.prepare('PRAGMA user_version').get().user_version;
       if (version > 2) throw new Error(`Unsupported Bot data schema ${version}`);
       if (!readOnly) {
-        this.db.exec(`PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL;
+        this.db.exec(`PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=1000;
           CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(kind,id));
           CREATE TABLE IF NOT EXISTS transcript_entries(
             run_id TEXT NOT NULL,

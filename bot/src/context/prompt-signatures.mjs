@@ -229,6 +229,22 @@ function workbenchLiveSignature(parsed) {
   };
 }
 
+function roomMembersSignature(parsed) {
+  return {
+    group: `room_members:${parsed.room ?? ''}`,
+    key: JSON.stringify({
+      type: 'room_members',
+      room: parsed.room ?? null,
+      members: (parsed.members || []).map(member => [
+        member.id ?? null,
+        member.name ?? null,
+        member.role ?? null,
+        member.duty ?? null,
+      ]),
+    }),
+  };
+}
+
 function roomPinsSignature(parsed) {
   return {
     group: `room_pins:${parsed.room?.id ?? ''}`,
@@ -290,6 +306,7 @@ export function runtimeFactSignature(text) {
     case 'self_clones': return selfClonesSignature(parsed);
     case 'workbench_static': return workbenchStaticSignature(parsed);
     case 'workbench_live': return workbenchLiveSignature(parsed);
+    case 'room_members': return roomMembersSignature(parsed);
     case 'room_pins': return roomPinsSignature(parsed);
     case 'project_workspace':
     case 'room_origin':

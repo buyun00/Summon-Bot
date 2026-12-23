@@ -49,7 +49,10 @@ export function roomWorkItems(platform, roomId, context, shared) {
     is_heavy: e.execution_ref?.kind === 'session' ? isHeavySession(e, nowMs) : false,
   }));
 
-  const open_prompts = (platform.room?.listOpenPrompts?.(roomId) || []).map(p => ({
+  const rawOpenPrompts = shared?.openPromptsByRoom?.has(roomId)
+    ? shared.openPromptsByRoom.get(roomId)
+    : (platform.room?.listOpenPrompts?.(roomId) || []);
+  const open_prompts = (rawOpenPrompts || []).map(p => ({
     message_id: p.message_id,
     kind: p.kind,
     sender_id: p.sender_id,
@@ -64,8 +67,10 @@ export function roomWorkItems(platform, roomId, context, shared) {
     bot_name: platform.actorLabel?.(w.bot_id) || w.bot_id,
   }));
 
-  const blocked_dispatches = (platform.store.list('dispatch-blocks') || [])
-    .filter(b => b?.room_id === roomId && ['blocked_by_update', 'ready_to_resume'].includes(b.status))
+  const roomDispatchBlocks = shared?.dispatchBlocksByRoom
+    ? (shared.dispatchBlocksByRoom.get(roomId) || [])
+    : (platform.store.list('dispatch-blocks') || []).filter(b => b?.room_id === roomId && ['blocked_by_update', 'ready_to_resume'].includes(b.status));
+  const blocked_dispatches = roomDispatchBlocks
     .slice(-8)
     .map(b => ({
       id: b.id,

@@ -1,32 +1,70 @@
-import { segmentTranscriptUnits, ACTION_RECEIPT_TOOLS } from './transcript-units.mjs';
+import { segmentTranscriptUnits, ACTION_RECEIPT_TOOLS, parseJsonFactType } from './transcript-units.mjs';
 import { foldOversizedToolAndCallResults, readWatermarkEntries, persistFoldWatermark } from './transcript-watermark.mjs';
 import { textMessage, contextTokens } from './projection.mjs';
 import { extractToolTargetAndVersion, deduplicateGroupedFacts } from './transcript-folding.mjs';
 
-function compactEmergencyTurn({ job, tail, callByModelId, finish, base }) {
-  // Stage 4: Tightest emergency compaction — shrink even the last retained group's payloads while preserving atomic pairing & continuation state.
+function isContinuationStateMessage(msg) {
+  return parseJsonFactType(msg) === 'context_continuation_state';
+}
+
+function compactEmergencyTurn({ job, tail, callByModelId, finish, base, preservedEntries }) {
+  // Stage 4: Emergency compaction — ALWAYS keep the latest tool_group intact (keepRecentGroups = 1, even if
+  // followed by an assistant_text message) so the model can read the tool output it just requested without
+  // falling into a re-read loop. Drop linearly growing fork_public / room_meta chatter, older action units,
+  // and older call_result facts while preserving ALL non-call_result essential facts (such as Pi current_event
+  // task inputs, user corrections, bot_memory, open_children, and room_material_sources).
   const tightUnits = segmentTranscriptUnits(
-    foldOversizedToolAndCallResults(base, 0, callByModelId, { threshold: 240, maxPreview: 180, forceAll: true }).messages,
+    foldOversizedToolAndCallResults(base, 1, callByModelId, {
+      threshold: 600,
+      maxPreview: 320,
+      forceAll: false,
+      preservedEntries,
+    }).messages,
   );
+  const tightToolGroupIndices = [];
   const tightActionIndices = [];
+  const callResultIndices = [];
   for (let u = 0; u < tightUnits.length; u++) {
-    if (tightUnits[u].kind === 'tool_group' || tightUnits[u].kind === 'assistant_text') tightActionIndices.push(u);
+    if (tightUnits[u].kind === 'tool_group') {
+      tightToolGroupIndices.push(u);
+      tightActionIndices.push(u);
+    } else if (tightUnits[u].kind === 'assistant_text') {
+      tightActionIndices.push(u);
+    } else if (tightUnits[u].kind === 'essential' && tightUnits[u].messages.length === 1 && callResultFactCallId(tightUnits[u].messages[0])) {
+      callResultIndices.push(u);
+    }
   }
-  const keepLastUnit = new Set(tightActionIndices.slice(-1));
+  const keepLastUnits = new Set([
+    ...tightToolGroupIndices.slice(-1),
+    ...tightActionIndices.slice(-1),
+  ]);
+  const keepRecentCallResults = new Set(callResultIndices.slice(-1));
   const coveredTightCallIds = collectRetainedCallResultIds(base);
+  const staticMessages = [];
   const emergencyMessages = [];
   const droppedUnits = [];
   const retainedCallIds = [];
   const migratedByCallId = new Map();
   const fallbackOriginIds = new Set();
+  let priorContinuationMsg = null;
+
   for (let u = 0; u < tightUnits.length; u++) {
     const unit = tightUnits[u];
+    if (unit.kind === 'static_fact') {
+      staticMessages.push(...unit.messages);
+      continue;
+    }
+    if (unit.messages.length === 1 && isContinuationStateMessage(unit.messages[0])) {
+      priorContinuationMsg = unit.messages[0];
+      collectUnitOriginIds(unit, fallbackOriginIds);
+      continue;
+    }
     if (unit.messages.length === 1 && extractPriorLedgerEntries(unit.messages[0])) {
       collectUnitOriginIds(unit, fallbackOriginIds);
       droppedUnits.push(unit);
       continue;
     }
-    const redundantCallId = unit.kind === 'essential' && unit.messages.length === 1
+    const redundantCallId = (unit.kind === 'essential' || unit.kind === 'room_meta') && unit.messages.length === 1
       ? redundantCallReceiptStubCallId(unit.messages[0], coveredTightCallIds)
       : null;
     if (redundantCallId) {
@@ -34,28 +72,39 @@ function compactEmergencyTurn({ job, tail, callByModelId, finish, base }) {
       droppedUnits.push(unit);
       continue;
     }
-    if (unit.kind === 'essential' || unit.unfinished || keepLastUnit.has(u)) {
+    if (unit.unfinished || keepLastUnits.has(u)) {
       emergencyMessages.push(...unit.messages);
       if (unit.callIds?.length) retainedCallIds.push(...unit.callIds);
-    } else {
-      collectUnitOriginIds(unit, fallbackOriginIds);
-      droppedUnits.push(unit);
+      continue;
     }
+    if (unit.kind === 'essential') {
+      const isCallResult = unit.messages.length === 1 && Boolean(callResultFactCallId(unit.messages[0]));
+      if (!isCallResult || keepRecentCallResults.has(u)) {
+        emergencyMessages.push(...unit.messages);
+        continue;
+      }
+    }
+    // Drop obsolete fork_public, room_meta, older action groups, and older call_result facts (preserving origin_event_ids).
+    collectUnitOriginIds(unit, fallbackOriginIds);
+    droppedUnits.push(unit);
   }
-  const continuationState = buildContinuationState(job, droppedUnits, retainedCallIds);
-  const compactedPrefix = migrateOriginIdsToRetained(
-    [textMessage(continuationState), ...emergencyMessages],
+
+  const reusePriorContinuation = droppedUnits.length === 0 && Boolean(priorContinuationMsg);
+  const continuationState = reusePriorContinuation ? null : buildContinuationState(job, droppedUnits, retainedCallIds);
+  const continuationMessage = reusePriorContinuation ? priorContinuationMsg : textMessage(continuationState);
+  const dynamicPrefix = migrateOriginIdsToRetained(
+    [continuationMessage, ...emergencyMessages],
     migratedByCallId,
     fallbackOriginIds,
     0,
   );
-  const migratedEmergencyMessages = compactedPrefix.slice(1);
+  const compactedPrefix = [...staticMessages, ...dynamicPrefix];
   const privateTurn = [
     ...compactedPrefix,
     ...tail,
   ];
   return finish(
-    { transcript: migratedEmergencyMessages, compactedPrefix, privateTurn, collapsedAll: true, nextStage: 5 },
+    { transcript: compactedPrefix, compactedPrefix, privateTurn, collapsedAll: true, nextStage: 5 },
     4, 'emergency_continuation_compact', retainedCallIds, continuationState,
   );
 }
@@ -63,29 +112,49 @@ function compactEmergencyTurn({ job, tail, callByModelId, finish, base }) {
 function pruneNarrativeTurn({ tail, callByModelId, stage, finish, base, preservedEntries }) {
   const foldedBase = foldOversizedToolAndCallResults(base, 2, callByModelId, { threshold: 800, maxPreview: 360, preservedEntries }).messages;
   const units = segmentTranscriptUnits(foldedBase);
+  const toolGroupIndices = [];
   const actionIndices = [];
+  const callResultIndices = [];
   let lastActionReceiptIdx = -1;
   for (let u = 0; u < units.length; u++) {
     if (units[u].kind === 'tool_group' || units[u].kind === 'assistant_text') {
+      if (units[u].kind === 'tool_group') toolGroupIndices.push(u);
       actionIndices.push(u);
       if (units[u].toolNames?.some(name => ACTION_RECEIPT_TOOLS.has(name))) {
         lastActionReceiptIdx = u;
       }
+    } else if (units[u].kind === 'essential' && units[u].messages.length === 1 && callResultFactCallId(units[u].messages[0])) {
+      callResultIndices.push(u);
     }
   }
 
   if (stage <= 3) {
-    const keepActionUnits = new Set(actionIndices.slice(-2));
+    const keepActionUnits = new Set([
+      ...toolGroupIndices.slice(-1),
+      ...actionIndices.slice(-2),
+    ]);
     if (lastActionReceiptIdx >= 0) keepActionUnits.add(lastActionReceiptIdx);
+    const keepCallResultUnits = new Set(callResultIndices.slice(-2));
     const coveredCallIds = collectRetainedCallResultIds(foldedBase);
+    const staticMessages = [];
     const retainedMessages = [];
     const priorLedgerEntries = [];
     const summarizedLedger = [];
     const retainedCallIds = [];
     const migratedByCallId = new Map();
     const fallbackOriginIds = new Set();
+    let droppedCount = 0;
     for (let u = 0; u < units.length; u++) {
       const unit = units[u];
+      if (unit.kind === 'static_fact') {
+        staticMessages.push(...unit.messages);
+        continue;
+      }
+      if (unit.messages.length === 1 && isContinuationStateMessage(unit.messages[0])) {
+        // Keep existing continuation state intact across Stage 3 so Stage 4 can reuse it verbatim if nothing new drops.
+        retainedMessages.push(...unit.messages);
+        continue;
+      }
       const priorLedger = unit.messages.length === 1
         ? extractPriorLedgerEntries(unit.messages[0])
         : null;
@@ -94,18 +163,22 @@ function pruneNarrativeTurn({ tail, callByModelId, stage, finish, base, preserve
         priorLedgerEntries.push(...priorLedger);
         continue;
       }
-      const redundantCallId = unit.kind === 'essential' && unit.messages.length === 1
+      const redundantCallId = (unit.kind === 'essential' || unit.kind === 'room_meta') && unit.messages.length === 1
         ? redundantCallReceiptStubCallId(unit.messages[0], coveredCallIds)
         : null;
       if (redundantCallId) {
         addOriginIdsForCall(migratedByCallId, redundantCallId, unit.messages[0].origin_event_ids);
+        droppedCount++;
         continue;
       }
-      const keep = unit.kind === 'essential' || unit.unfinished || keepActionUnits.has(u);
+      const isCallResult = unit.kind === 'essential' && unit.messages.length === 1 && Boolean(callResultFactCallId(unit.messages[0]));
+      const keepEssential = unit.kind === 'essential' && (!isCallResult || keepCallResultUnits.has(u));
+      const keep = keepEssential || unit.unfinished || keepActionUnits.has(u);
       if (keep) {
         retainedMessages.push(...unit.messages);
         if (unit.callIds?.length) retainedCallIds.push(...unit.callIds);
       } else {
+        droppedCount++;
         collectUnitOriginIds(unit, fallbackOriginIds);
         const entry = buildPrunedLedgerEntry(unit, callByModelId);
         if (entry) summarizedLedger.push(entry);
@@ -115,17 +188,19 @@ function pruneNarrativeTurn({ tail, callByModelId, stage, finish, base, preserve
     const ledgerNotice = mergedLedger.length
       ? [textMessage({ type: 'pruned_turn_ledger', summarized_turns: mergedLedger.slice(-24) })]
       : [];
-    const compactedPrefix = migrateOriginIdsToRetained(
-      [...ledgerNotice, ...retainedMessages],
-      migratedByCallId,
-      fallbackOriginIds,
-      0,
-    );
-    const migratedRetained = ledgerNotice.length ? compactedPrefix.slice(ledgerNotice.length) : compactedPrefix;
+    const dynamicBase = [...ledgerNotice, ...retainedMessages];
+    const migratedDynamic = dynamicBase.length
+      ? migrateOriginIdsToRetained(dynamicBase, migratedByCallId, fallbackOriginIds, 0)
+      : (fallbackOriginIds.size
+          ? [attachOriginEventIds(textMessage({ type: 'pruned_turn_ledger', summarized_turns: [] }), fallbackOriginIds)]
+          : []);
+    const compactedPrefix = [...staticMessages, ...migratedDynamic];
     const privateTurn = [...compactedPrefix, ...tail];
-    if (summarizedLedger.length > 0 || retainedMessages.length < foldedBase.length) {
+    if (droppedCount > 0 || summarizedLedger.length > 0 || retainedMessages.length + staticMessages.length < foldedBase.length) {
+      // Pass full compactedPrefix (including ledgerNotice with migrated origin_event_ids) into transcript
+      // so a same-turn escalation into Stage 4 preserves every migrated origin_event_id cleanly.
       return finish(
-        { transcript: migratedRetained, compactedPrefix, privateTurn, collapsedAll: false, nextStage: 4 },
+        { transcript: compactedPrefix, compactedPrefix, privateTurn, collapsedAll: false, nextStage: 4 },
         3, 'summarize_older_keep_recent_actions', retainedCallIds,
       );
     }
@@ -292,14 +367,14 @@ function migrateOriginIdsToRetained(messages, migratedByCallId, fallbackOriginId
   return result;
 }
 
-export function pruneOversizedTranscript(job, transcript, tail, stageOrKeep = 0, callByModelId = null) {
+export function pruneOversizedTranscript(job, transcript, tail, stageOrKeep = 0, callByModelId = null, { maxStage = 4 } = {}) {
   // Progressive action-preserving pruning stages (0 -> 1 -> 2 -> 3 -> 4):
   // 0: Deduplicate superseded grouped runtime_fact snapshots only.
   // 1: Fold oversized older toolResult & call_result facts while keeping the last 4 atomic tool groups intact (and stripping bloated details).
   // 2: Fold oversized older toolResult & call_result facts while keeping the last 2 atomic tool groups intact.
-  // 3: Summarize older narrative/tool units into a structured ledger while STILL preserving essential facts, unfinished ops,
-  //    the latest 2 complete assistant/tool groups, and the most recent send/dispatch receipt group.
-  // 4: Emergency tight compaction of retained recent groups + structured continuation_state record so recent actions stay paired & visible.
+  // 3: Summarize older narrative/tool units and obsolete room metadata into a structured ledger while preserving static prefix facts,
+  //    active state facts, unfinished ops, the latest 2 complete assistant/tool groups, and the most recent send/dispatch receipt group.
+  // 4: Emergency compaction while ALWAYS keeping the latest complete tool group intact so the model can read the result it just requested.
   const stage = typeof stageOrKeep === 'number' ? stageOrKeep : 0;
   const tokensBefore = contextTokens([...transcript, ...tail]);
 
@@ -332,7 +407,7 @@ export function pruneOversizedTranscript(job, transcript, tail, stageOrKeep = 0,
   const base = deduplicateGroupedFacts(transcript, tail).messages;
   const preservedEntries = readWatermarkEntries(job?.inbox?.run?.(job.runId)?.fold_watermark);
 
-  if (stage <= 1) {
+  if (stage <= 1 && maxStage >= 1) {
     const folded = foldOversizedToolAndCallResults(base, 4, callByModelId, { threshold: 1200, maxPreview: 520, preservedEntries });
     if (folded.foldedAny || base.length < transcript.length) {
       persistFoldWatermark(job, 1, folded.foldedKeys, { threshold: 1200, maxPreview: 520 }, folded.activeKeys);
@@ -343,7 +418,7 @@ export function pruneOversizedTranscript(job, transcript, tail, stageOrKeep = 0,
     }
   }
 
-  if (stage <= 2) {
+  if (stage <= 2 && maxStage >= 2) {
     const folded2 = foldOversizedToolAndCallResults(base, 2, callByModelId, { threshold: 800, maxPreview: 360, preservedEntries });
     if (folded2.foldedAny) {
       persistFoldWatermark(job, 2, folded2.foldedKeys, { threshold: 800, maxPreview: 360 }, folded2.activeKeys);
@@ -354,8 +429,11 @@ export function pruneOversizedTranscript(job, transcript, tail, stageOrKeep = 0,
     }
   }
 
+  if (maxStage <= 2) return null;
+
   const narrative = pruneNarrativeTurn({ tail, callByModelId, stage, finish, base, preservedEntries });
 
   if (narrative) return narrative;
-  return compactEmergencyTurn({ job, tail, callByModelId, finish, base });
+  if (maxStage < 4) return null;
+  return compactEmergencyTurn({ job, tail, callByModelId, finish, base, preservedEntries });
 }

@@ -19,8 +19,9 @@ const L1_PRE_FACT_ORDER = new Map([
   ['shared_knowledge_index', 5],
   ['project_workspace', 6],
   ['room_origin', 7],
-  ['project_memory', 8],
-  ['room_pins', 9],
+  ['room_members', 8],
+  ['project_memory', 9],
+  ['room_pins', 10],
 ]);
 
 const L1_POST_FACT_TYPES = new Set(['bot_memory']);

@@ -25,6 +25,8 @@ export class Executions {
       CREATE INDEX IF NOT EXISTS session_owner_id ON records(json_extract(data,'$.owner.id')) WHERE kind='platform-sessions';
       CREATE INDEX IF NOT EXISTS session_exec_actor_id ON records(json_extract(data,'$.execution_actor.id')) WHERE kind='platform-sessions';
       CREATE INDEX IF NOT EXISTS session_origin_room_id ON records(json_extract(data,'$.origin_room.id')) WHERE kind='platform-sessions';
+      CREATE INDEX IF NOT EXISTS session_origin_room_created ON records(json_extract(data,'$.origin_room.id'),created_at) WHERE kind='platform-sessions';
+      CREATE INDEX IF NOT EXISTS session_bot_created ON records(json_extract(data,'$.bot_id'),created_at) WHERE kind='platform-sessions';
       CREATE INDEX IF NOT EXISTS session_shared_room ON records(json_extract(data,'$.space.id')) WHERE kind='platform-sessions' AND json_extract(data,'$.sharing') IS NOT NULL AND json_extract(data,'$.space.kind')='room'`);
   }
 
@@ -263,10 +265,13 @@ export class Executions {
         ? args.workspace.trim().toLowerCase()
         : (args.workspace?.id ? String(args.workspace.id).trim().toLowerCase() : null);
       const nowMs = Date.now();
-      const candidateSessions = (this.store.list(sessionRecords) || []).filter(s => {
+      const candidateSessions = this.store.db.prepare(
+        `SELECT data FROM records INDEXED BY session_status WHERE kind='platform-sessions'
+          AND json_extract(data,'$.status') IN ('opening','running','submitted','unknown')
+         ORDER BY created_at,rowid`,
+      ).all().map(row => JSON.parse(row.data)).filter(s => {
         if (!s || s.authority_revoked || s.access === 'read') return false;
-        if (s.origin_room?.id !== originRoomId && !(s.space?.kind === 'room' && s.space.id === originRoomId)) return false;
-        return ['opening', 'running', 'submitted', 'unknown'].includes(s.status);
+        return s.origin_room?.id === originRoomId || (s.space?.kind === 'room' && s.space.id === originRoomId);
       });
       const duplicateLive = candidateSessions.find(s => {
         if ((s.bot_id || s.owner?.id) !== context.actor.id) return false;
