@@ -13,6 +13,11 @@ on:
         type: choice
         default: release
         options: [release, resume, compile]
+      build_host:
+        description: GitHub macOS host for iOS packaging
+        type: choice
+        default: macos-26
+        options: [macos-26, macos-26-intel]
       version:
         description: Marketing version for a resumed build
         type: string
@@ -30,7 +35,7 @@ concurrency:
 jobs:
   release:
     if: vars.SUMMON_IOS_RELEASE_ENABLED == 'true' || (github.event_name == 'workflow_dispatch' && inputs.action == 'compile')
-    runs-on: macos-26
+    runs-on: ${{ inputs.build_host == 'macos-26-intel' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 90
     env:
       ACTION: ${{ github.event_name == 'workflow_dispatch' && inputs.action || 'release' }}
