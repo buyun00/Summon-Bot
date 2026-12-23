@@ -67,6 +67,28 @@ export function normalizeDeliveryMeta(raw) {
   return { result_id, result_revision };
 }
 
+export function normalizeDelegatedBy(raw) {
+  if (raw === undefined || raw === null || raw === false) return undefined;
+  if (typeof raw === 'string') {
+    const id = raw.trim().slice(0, 120);
+    return id ? { kind: 'external_agent', id } : undefined;
+  }
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    const id = typeof raw.id === 'string' ? raw.id.trim().slice(0, 120) : '';
+    const label = typeof raw.label === 'string' ? raw.label.trim().slice(0, 120) : '';
+    const kind = typeof raw.kind === 'string' && raw.kind.trim() ? raw.kind.trim().slice(0, 60) : 'external_agent';
+    const scope = typeof raw.scope === 'string' ? raw.scope.trim().slice(0, 160) : '';
+    if (!id && !label) return undefined;
+    return {
+      kind,
+      id: id || label,
+      ...(label ? { label } : {}),
+      ...(scope ? { scope } : {}),
+    };
+  }
+  return undefined;
+}
+
 export function defaultInitiativePolicy(roomId) {
   return roomId === summonHubRoomId ? 'ambient' : 'important_only';
 }
@@ -227,7 +249,7 @@ export function rowMessage(row, userName) {
   const { id, roomId, senderId, senderName, content, details, createdAt, clientId, replyTo, replyAuthorId, callId,
     forSessionId, originMessageId, taskId, awaitingReply, prompt, promptResponse, promptAnswer, card, excludeFromContext,
     roomKickoff, handoffSourceRoomId, detachedFromMessageId, foldedIntoRoomId,
-    presentation, supersedes, correctionNote, directed, quiet, canvasDesign } = message;
+    presentation, supersedes, correctionNote, directed, quiet, canvasDesign, delegatedBy } = message;
   const author = message.author ?? message.source ?? identity(senderId);
   const resolvedSenderName = senderId === 'user'
     ? (typeof userName === 'string' && userName.trim() ? userName.trim() : '用户')
@@ -254,6 +276,7 @@ export function rowMessage(row, userName) {
     ...(directed ? { directed: true } : {}),
     ...(quiet ? { quiet: true } : {}),
     ...(canvasDesign ? { canvasDesign: true } : {}),
+    ...(delegatedBy ? { delegatedBy } : {}),
     ...(awaitingReply ? { awaitingReply: true } : {}),
     ...(prompt ? { prompt } : {}),
     ...(promptResponse ? { promptResponse } : {}),
@@ -280,6 +303,7 @@ export function messageEvent(message) {
     ...(message.directed ? { directed: true } : {}),
     ...(message.quiet ? { quiet: true } : {}),
     ...(message.canvasDesign ? { canvas_design: true } : {}),
+    ...(message.delegatedBy ? { delegated_by: message.delegatedBy } : {}),
     ...(message.awaitingReply ? { awaiting_reply: true } : {}),
     ...(message.roomKickoff ? { room_kickoff: true } : {}),
     ...(message.handoffSourceRoomId ? { handoff_source_room_id: message.handoffSourceRoomId } : {}),

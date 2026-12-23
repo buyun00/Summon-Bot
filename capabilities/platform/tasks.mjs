@@ -568,18 +568,57 @@ export class TaskManager {
     }
   }
 
-  resolveAlert(taskId) {
+  resolveAlert(taskId, { sessionId = null, action = 'resolve', force = false } = {}) {
     const task = this.get(taskId);
-    if (!task?.alert || task.alert.resolved) return;
+    if (!task) return false;
+    const pool = Array.isArray(task.active_alerts) && task.active_alerts.length
+      ? task.active_alerts.map(a => ({ ...a }))
+      : (task.alert && !task.alert.resolved ? [{ ...task.alert }] : []);
+    const unresolved = pool.filter(a => a && !a.resolved);
+    if (!unresolved.length) return false;
+
+    const matches = a => force
+      ? (!sessionId || !a.target_session_id || a.target_session_id === sessionId)
+      : (!a.target_session_id || (sessionId && a.target_session_id === sessionId));
+    const matched = unresolved.filter(matches);
+    if (!matched.length) return false;
+
+    const nowIso = new Date().toISOString();
+    if (action === 'acknowledge' && !force) {
+      const updatedAlerts = unresolved.map(a => (matches(a)
+        ? { ...a, acknowledged_at: nowIso, ...(sessionId ? { acknowledged_session_id: sessionId } : {}) }
+        : a));
+      const displayAlert = updatedAlerts.at(-1) || task.alert;
+      this.platform.store.save(taskRecords, {
+        id: task.id,
+        alert: displayAlert,
+        active_alerts: updatedAlerts,
+        updated_at: nowIso,
+      });
+      notifyTaskState(this.platform, task.room_id, task.id);
+      return true;
+    }
+
+    const remaining = [];
+    let lastResolved = null;
+    for (const a of unresolved) {
+      if (matches(a)) {
+        lastResolved = { ...a, resolved: true, resolved_at: nowIso };
+        if (a.open_question_id) {
+          try { this.platform.cognitionStore?.resolveOpenQuestion?.(a.open_question_id, { reason: 'alert_resolved' }); } catch {}
+        }
+      } else {
+        remaining.push(a);
+      }
+    }
     this.platform.store.save(taskRecords, {
       id: task.id,
-      alert: { ...task.alert, resolved: true, resolved_at: new Date().toISOString() },
-      updated_at: new Date().toISOString(),
+      alert: remaining.at(-1) || lastResolved || task.alert,
+      active_alerts: remaining,
+      updated_at: nowIso,
     });
-    if (task.alert.open_question_id) {
-      try { this.platform.cognitionStore?.resolveOpenQuestion?.(task.alert.open_question_id, { reason: 'alert_resolved' }); } catch {}
-    }
     notifyTaskState(this.platform, task.room_id, task.id);
+    return true;
   }
 
   // User reply records observational fact only (NEVER auto-unlocks locked stage gates!)

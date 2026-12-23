@@ -68,6 +68,10 @@ function originalRequest(cognition, task, existing, originMessage, nowIso) {
   };
 }
 
+function sortTurnsChronologically(turns) {
+  return [...turns].sort((a, b) => String(a?.recorded_at || '').localeCompare(String(b?.recorded_at || '')));
+}
+
 function mergeTurns(existing, sessions, nowIso) {
   const existingTurns = Array.isArray(existing?.turns) ? [...existing.turns] : [];
   if (Array.isArray(sessions)) {
@@ -95,7 +99,7 @@ function mergeTurns(existing, sessions, nowIso) {
       }
     }
   }
-  return existingTurns;
+  return sortTurnsChronologically(existingTurns);
 }
 
 function saveWorkCase(cognition, task, id, {
@@ -122,6 +126,8 @@ function saveWorkCase(cognition, task, id, {
   const resolvedTerminal = isReopenedActive
     ? null
     : (terminalStatus || (['completed', 'cancelled', 'failed', 'stopped'].includes(task.status) ? task.status : existing?.terminal_status || null));
+  const failedTurnCount = existingTurns.filter(t => t.status === 'failed').length;
+  const repairTurnCount = existingTurns.filter(t => t.is_repair === true).length;
   const reworkCount = existingTurns.filter(t => t.status === 'failed' || t.is_repair === true).length;
   const existingRejectedVersions = Array.isArray(existing?.rejected_versions) ? existing.rejected_versions : [];
   const firstPassTurn = existingTurns.find(t => t.first_pass) || existingTurns[0] || null;
@@ -153,8 +159,10 @@ function saveWorkCase(cognition, task, id, {
     constraint_changes: constraintChanges,
     steps_snapshot: Array.isArray(task.steps) ? task.steps.map(s => ({ id: s.id, title: s.title, owner: s.owner, status: s.status })) : (existing?.steps_snapshot || []),
     session_ids: mergedSessionIds,
-    turns: existingTurns.slice(-60),
+    turns: existingTurns,
     first_pass_status: existing?.first_pass_status || firstPassTurn?.status || null,
+    failed_turn_count: failedTurnCount,
+    repair_turn_count: repairTurnCount,
     repair_count: Math.max(existing?.repair_count || 0, reworkCount, existingRejectedVersions.length),
     ...(existingRejectedVersions.length ? { rejected_versions: existingRejectedVersions } : {}),
     terminal_status: resolvedTerminal,
@@ -247,6 +255,15 @@ export function recordEngineTurnReceipt(cognition, session, callId, facts = {}) 
     const reportedEffort = typeof facts.reported_effort === 'string' && facts.reported_effort.trim()
       ? facts.reported_effort.trim()
       : (typeof facts.effort === 'string' && facts.effort.trim() ? facts.effort.trim() : 'unknown');
+    // Check ONLY the immediately preceding turn of the SAME session so a resolved failure does not taint
+    // later unrelated work in the same long-lived session, and preserve prior is_repair on duplicate receipts.
+    const prevSameSessionTurn = (() => {
+      const limitIdx = idx >= 0 ? idx - 1 : turns.length - 1;
+      for (let i = limitIdx; i >= 0; i--) {
+        if (turns[i]?.session_id === session.id) return turns[i];
+      }
+      return null;
+    })();
     const entry = {
       turn_key: turnKey,
       session_id: session.id,
@@ -259,7 +276,11 @@ export function recordEngineTurnReceipt(cognition, session, callId, facts = {}) 
       reported_model: reportedModel,
       reported_effort: reportedEffort,
       status: factStatus,
-      is_repair: Boolean(facts.is_repair || (idx < 0 && turns.some(t => t.status === 'failed'))),
+      is_repair: Boolean(
+        facts.is_repair
+        || (idx >= 0 && turns[idx]?.is_repair === true)
+        || (idx < 0 && prevSameSessionTurn?.status === 'failed'),
+      ),
       first_pass: idx === 0 || (idx < 0 && turns.length === 0),
       artifacts: Array.isArray(facts.artifacts) ? facts.artifacts.slice(0, 20) : (idx >= 0 ? turns[idx].artifacts || [] : []),
       tokens_measured: Number.isSafeInteger(facts.tokens_measured) ? facts.tokens_measured : (idx >= 0 ? turns[idx].tokens_measured ?? null : null),
@@ -271,9 +292,12 @@ export function recordEngineTurnReceipt(cognition, session, callId, facts = {}) 
     };
     if (idx >= 0) turns[idx] = { ...turns[idx], ...entry };
     else turns.push(entry);
+    const orderedTurns = sortTurnsChronologically(turns);
 
     const sessionIds = [...new Set([...(existing?.session_ids || []), session.id])];
-    const reworkCount = turns.filter(t => t.status === 'failed' || t.is_repair).length;
+    const failedTurnCount = orderedTurns.filter(t => t.status === 'failed').length;
+    const repairTurnCount = orderedTurns.filter(t => t.is_repair === true).length;
+    const reworkCount = orderedTurns.filter(t => t.status === 'failed' || t.is_repair === true).length;
     const originMessageId = existing?.origin_message_id || session.origin_message_id || null;
     const originMessage = originMessageId
       ? cognition.store.get('messages', originMessageId)
@@ -306,9 +330,11 @@ export function recordEngineTurnReceipt(cognition, session, callId, facts = {}) 
       original_request_gap: origResolved.gap,
       ...(origSnap ? { original_request_snapshot: origSnap } : {}),
       session_ids: sessionIds,
-      turns: turns.slice(-60),
-      first_pass_status: existing?.first_pass_status || turns[0]?.status || null,
-      repair_count: Math.max(existing?.repair_count || 0, reworkCount),
+      turns: orderedTurns,
+      first_pass_status: existing?.first_pass_status || orderedTurns[0]?.status || null,
+      failed_turn_count: failedTurnCount,
+      repair_turn_count: repairTurnCount,
+      repair_count: Math.max(existing?.repair_count || 0, reworkCount, Array.isArray(existing?.rejected_versions) ? existing.rejected_versions.length : 0),
       ...(resolvedTerminal ? { terminal_status: resolvedTerminal } : {}),
       usability_status: resolvedUsability,
       capability_tags: tags,

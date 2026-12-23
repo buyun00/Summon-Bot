@@ -203,15 +203,25 @@ export function publishAlert(manager, task, room, alert, sessionId) {
     at: nowIso,
     resolved: false,
   };
+  const prevActiveAlerts = Array.isArray(task.active_alerts)
+    ? task.active_alerts.filter(a => a && !a.resolved)
+    : (task.alert && !task.alert.resolved ? [task.alert] : []);
+  const slotKey = resolvedSessionId || '__task__';
+  const nextActiveAlerts = [
+    ...prevActiveAlerts.filter(a => (a.target_session_id || '__task__') !== slotKey),
+    alertRecord,
+  ].slice(-12);
   const trackedOqs = [...new Set([
     ...(Array.isArray(task.alert_open_question_ids) ? task.alert_open_question_ids : []),
     ...(task.alert?.open_question_id ? [task.alert.open_question_id] : []),
+    ...prevActiveAlerts.map(a => a.open_question_id).filter(Boolean),
     ...(openQuestionId ? [openQuestionId] : []),
   ])].slice(-12);
   const milestones = manager.appendMilestone(task, `观察提示：${summary.slice(0, 80)}`, 'alert');
   platform.store.save(taskRecords, {
     id: task.id,
     alert: alertRecord,
+    active_alerts: nextActiveAlerts,
     ...(trackedOqs.length ? { alert_open_question_ids: trackedOqs } : {}),
     milestones,
     updated_at: nowIso,

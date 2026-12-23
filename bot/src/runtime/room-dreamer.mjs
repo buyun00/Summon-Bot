@@ -9,11 +9,18 @@ import { runPromote } from './dream-promotion.mjs';
 import { runConsolidate } from './dream-consolidation.mjs';
 import { runDigest } from './dream-digest.mjs';
 
+const STOPPED_SETTLE_MS = 60_000;
+
 function digestTriggerReason({ dream, nowMs, userName, room, stamp, snapshot }) {
   const lastMsgMs = Date.parse(snapshot.messages.at(-1)?.createdAt || 0) || 0;
   const idleMs = lastMsgMs > 0 ? Math.max(0, nowMs - lastMsgMs) : 0;
   const anchors = dream.collectActiveAnchors(room.id);
-  const roomIsSettledIdle = idleMs >= IDLE_THRESHOLD_MS
+  const roomStopped = Boolean(dream.platform.deliveries?.isRoomStopped?.(room.id));
+  // If the user explicitly stopped the room and no tasks/sessions remain, settle immediately after a brief 60s
+  // cooldown so wrap-up digest captures the stop command and final clarifications in ONE complete pass instead of
+  // slicing off the last 15 messages and running a redundant second pass 20 minutes later.
+  const settledIdleThresholdMs = roomStopped ? STOPPED_SETTLE_MS : IDLE_THRESHOLD_MS;
+  const roomIsSettledIdle = idleMs >= settledIdleThresholdMs
     && anchors.active_tasks.length === 0
     && anchors.active_sessions.length === 0;
 
@@ -26,7 +33,7 @@ function digestTriggerReason({ dream, nowMs, userName, room, stamp, snapshot }) 
       return null;
     }
     if (!roomIsSettledIdle) {
-      dream.quietRooms.set(room.id, { stamp, until: lastMsgMs ? lastMsgMs + IDLE_THRESHOLD_MS : Infinity });
+      dream.quietRooms.set(room.id, { stamp, until: lastMsgMs ? lastMsgMs + settledIdleThresholdMs : Infinity });
       return null;
     }
     triggerReason = 'idle_finalize';
@@ -37,7 +44,7 @@ function digestTriggerReason({ dream, nowMs, userName, room, stamp, snapshot }) 
     const prefixTokenCost = contextTokens(
       candidates.map(msg => roomChatMessage(dream.platform.room.messageEventFor(msg), userName)),
     );
-    const idleTriggered = idleMs >= IDLE_THRESHOLD_MS && (
+    const idleTriggered = idleMs >= settledIdleThresholdMs && (
       roomIsSettledIdle || candidates.length >= IDLE_MIN_MESSAGES || prefixTokenCost >= IDLE_MIN_TOKENS
     );
     const busyTriggered = prefixTokenCost >= BUSY_SOFT_WATERMARK_TOKENS;
@@ -48,10 +55,10 @@ function digestTriggerReason({ dream, nowMs, userName, room, stamp, snapshot }) 
         || prefixTokenCost >= IDLE_MIN_TOKENS
         || Boolean(snapshot.summary?.summary)
       );
-      dream.quietRooms.set(room.id, { stamp, until: eligibleWhenIdle ? lastMsgMs + IDLE_THRESHOLD_MS : Infinity });
+      dream.quietRooms.set(room.id, { stamp, until: eligibleWhenIdle ? lastMsgMs + settledIdleThresholdMs : Infinity });
       return null;
     }
-    triggerReason = busyTriggered ? 'busy_watermark' : (roomIsSettledIdle ? 'idle_finalize' : 'idle');
+    triggerReason = roomIsSettledIdle ? 'idle_finalize' : (busyTriggered ? 'busy_watermark' : 'idle');
   }
   return triggerReason;
 }
@@ -176,7 +183,9 @@ export class RoomDreamer {
       const latest = this.platform.room.lastSavedMessage.get(room.id);
       if (!latest) continue;
       const summary = this.platform.store.get('room-public-history', room.id) || null;
-      const stamp = [latest.sequence, summary?.sequence ?? 0, this.platform.room.lastMessageChange.get(room.id)?.updated_at, userName].join('/');
+      const roomStoppedFlag = this.platform.deliveries?.isRoomStopped?.(room.id) ? 1 : 0;
+      const roomStopEpoch = this.platform.deliveries?.roomStopEpoch?.(room.id) ?? 0;
+      const stamp = [latest.sequence, summary?.sequence ?? 0, this.platform.room.lastMessageChange.get(room.id)?.updated_at, userName, roomStoppedFlag, roomStopEpoch].join('/');
       const quiet = this.quietRooms.get(room.id);
       if (quiet?.stamp === stamp && nowMs < quiet.until) continue;
 

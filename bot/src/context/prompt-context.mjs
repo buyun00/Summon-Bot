@@ -10,21 +10,28 @@ import { appendAttentionFacts, appendClearedFacts } from './prompt-attention.mjs
 
 export { runtimeFactSignature } from './prompt-signatures.mjs';
 
+// Truly near-immutable host/room invariants safe to anchor BEFORE the shared public room history.
+// Mutable catalogs/memories (project_memory, host_profile, host_experience, shared_knowledge_index,
+// room_pins, room_workspace_docs) live in L1_POST_FACT_TYPES AFTER public history so a single
+// record_memory/knowledge/pin write never busts the 80k-150k public history KV cache across runs.
 const L1_PRE_FACT_ORDER = new Map([
   ['user_profile', 0],
-  ['host_profile', 1],
-  ['host_experience', 2],
-  ['vault_index', 3],
-  ['workbench_static', 4],
-  ['shared_knowledge_index', 5],
-  ['project_workspace', 6],
-  ['room_origin', 7],
-  ['room_members', 8],
-  ['project_memory', 9],
-  ['room_pins', 10],
+  ['vault_index', 1],
+  ['workbench_static', 2],
+  ['room_workspaces', 3],
+  ['room_origin', 4],
+  ['room_members', 5],
 ]);
 
-const L1_POST_FACT_TYPES = new Set(['bot_memory']);
+const L1_POST_FACT_TYPES = new Set([
+  'host_profile',
+  'host_experience',
+  'shared_knowledge_index',
+  'project_memory',
+  'room_pins',
+  'room_workspace_docs',
+  'bot_memory',
+]);
 
 function orderAndTagLayeredFacts(newFacts, sameRun) {
   const prefixAnchored = sameRun.some(msg => msg?.static_prefix_fact === true || msg?.role === 'assistant');

@@ -169,6 +169,8 @@ function postSpeedQuotaTension(nerves, ctx, { triggerType = 'speed_quota_update'
   return tension;
 }
 
+const QUOTA_TENSION_MIN_GAP_MS = 10 * 60_000;
+
 export function onQuotaUsageUpdated(nerves) {
   if (nerves.closed || nerves.platform.draining || !nerves.platform.field || !nerves.platform.inferenceSpeed) return [];
   let contexts = [];
@@ -178,41 +180,36 @@ export function onQuotaUsageUpdated(nerves) {
     return [];
   }
   if (!contexts.length) return [];
+  if (!nerves.quotaTensionLastPostedAt) nerves.quotaTensionLastPostedAt = new Map();
+  const nowMs = Date.now();
   const posted = [];
   for (const ctx of contexts) {
     if (!ctx?.tank_id || !ctx.primary_room_id) continue;
     if (!ctx.changed || !ctx.has_activity) continue;
+    const lastMs = nerves.quotaTensionLastPostedAt.get(ctx.tank_id) || 0;
+    const bypassCooldown = Boolean(ctx.reset_detected || ctx.reset_credits_changed);
+    if (!bypassCooldown && (nowMs - lastMs) < QUOTA_TENSION_MIN_GAP_MS) {
+      // Do NOT call markTankEvaluated during cooldown so any quota drop is preserved and evaluated once cooldown expires.
+      continue;
+    }
     const tension = postSpeedQuotaTension(nerves, ctx, {
       triggerType: 'speed_quota_update',
       fingerprint: ctx.snapshot_signature,
     });
-    if (tension) posted.push(tension);
+    if (tension) {
+      nerves.quotaTensionLastPostedAt.set(ctx.tank_id, nowMs);
+      posted.push(tension);
+    }
     nerves.platform.inferenceSpeed.markTankEvaluated(ctx.tank_id, ctx.snapshot_signature);
   }
   return posted;
 }
 
-export function onAcceleratedRoomUserMessage(nerves, roomId, message = null) {
-  if (nerves.closed || nerves.platform.draining || !roomId || !nerves.platform.field || !nerves.platform.inferenceSpeed) return [];
-  let contexts = [];
-  try {
-    contexts = nerves.platform.inferenceSpeed.getActiveTankContextsForRoom?.(roomId) || [];
-  } catch {
-    return [];
-  }
-  if (!contexts.length) return [];
-  const posted = [];
-  for (const ctx of contexts) {
-    const msgKey = message?.id || String(Date.now());
-    const tension = postSpeedQuotaTension(nerves, ctx, {
-      triggerType: 'speed_user_message',
-      evidenceId: message?.id || `speed_user_msg:${roomId}:${msgKey}`,
-      fingerprint: `user_msg:${roomId}:${msgKey}`,
-      userMessageNote: '用户在加速群发送了新消息，请结合最新上下文判断其日程或额度预留需求是否发生变化。',
-    });
-    if (tension) posted.push(tension);
-  }
-  return posted;
+export function onAcceleratedRoomUserMessage(_nerves, _roomId, _message = null) {
+  // Do not spam speed:quota tensions & pulse_glance runs on every user chat message in an accelerated room.
+  // The user's message already wakes the lead Bot (which can inspect get_inference_speed on demand),
+  // while quota-level transitions are handled single-source by onQuotaUsageUpdated.
+  return [];
 }
 
 export function onCapabilityFailure(nerves, kind, id, errorCode, detail = '', meta = {}) {

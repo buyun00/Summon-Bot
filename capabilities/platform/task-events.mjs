@@ -114,14 +114,29 @@ export function sessionChange(manager, task, sessionId, status, meta) {
     if (status === 'failed' && meta.error) {
       patch.milestones = manager.appendMilestone(task, `会话异常结束：${cleanErrorSummary(meta.error, 80)}`, 'alert');
     }
-    if (task.alert && !task.alert.resolved) {
-      const alertMatchesSession = !task.alert.target_session_id || task.alert.target_session_id === sessionId;
+    const unresolvedAlerts = Array.isArray(task.active_alerts) && task.active_alerts.length
+      ? task.active_alerts.filter(a => a && !a.resolved)
+      : (task.alert && !task.alert.resolved ? [task.alert] : []);
+    if (unresolvedAlerts.length) {
       const anySiblingLive = siblingSessions.some(s => LIVE_SESSION_STATUSES.has(s.status));
-      if (alertMatchesSession || !anySiblingLive) {
-        patch.alert = { ...task.alert, resolved: true, resolved_at: nowIso };
-        if (task.alert.open_question_id) {
-          try { platform.cognitionStore?.resolveOpenQuestion?.(task.alert.open_question_id, { reason: `session_${status}` }); } catch {}
+      const remaining = [];
+      let lastResolved = null;
+      for (const a of unresolvedAlerts) {
+        const alertMatchesSession = a.target_session_id
+          ? a.target_session_id === sessionId
+          : !anySiblingLive;
+        if (alertMatchesSession) {
+          lastResolved = { ...a, resolved: true, resolved_at: nowIso };
+          if (a.open_question_id) {
+            try { platform.cognitionStore?.resolveOpenQuestion?.(a.open_question_id, { reason: `session_${status}` }); } catch {}
+          }
+        } else {
+          remaining.push(a);
         }
+      }
+      if (lastResolved) {
+        patch.active_alerts = remaining;
+        patch.alert = remaining.at(-1) || lastResolved;
       }
     }
   }

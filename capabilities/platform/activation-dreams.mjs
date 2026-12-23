@@ -206,7 +206,22 @@ export function noteTaskDelivered(nerves, task) {
 
 function trackDeliveredTask(nerves, task) {
   try {
+    let deliveryMsgId = null;
+    try {
+      const row = nerves.platform.store?.db?.prepare?.(
+        `SELECT id FROM records WHERE kind='messages'
+          AND json_extract(data,'$.roomId')=?
+          AND json_extract(data,'$.taskId')=?
+          AND json_extract(data,'$.senderId') NOT IN ('user','system')
+          AND COALESCE(TRIM(json_extract(data,'$.content')), '') != ''
+         ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+      )?.get(task.room_id, task.id);
+      if (row?.id) deliveryMsgId = row.id;
+    } catch {}
     const viewingSource = nerves.isUserActivelyViewingRoom(task.room_id);
+    const effectiveStatus = deliveryMsgId
+      ? (viewingSource ? 'displayed' : 'delivered')
+      : 'generated';
     nerves.platform.cognitionStore?.registerDeliveryResult?.({
       user_id: 'user',
       result_id: `task:${task.id}`,
@@ -216,7 +231,8 @@ function trackDeliveredTask(nerves, task) {
       goal_revision: task.goal_revision || 1,
       title: String(task.title || '').slice(0, 120),
       channel: 'source_room',
-      status: viewingSource ? 'displayed' : 'delivered',
+      message_id: deliveryMsgId,
+      status: effectiveStatus,
     });
   } catch {}
 }

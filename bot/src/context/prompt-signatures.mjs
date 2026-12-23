@@ -309,6 +309,8 @@ export function runtimeFactSignature(text) {
     case 'room_members': return roomMembersSignature(parsed);
     case 'room_pins': return roomPinsSignature(parsed);
     case 'project_workspace':
+    case 'room_workspaces':
+    case 'room_workspace_docs':
     case 'room_origin':
     case 'user_profile':
     case 'host_profile':

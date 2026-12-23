@@ -74,7 +74,7 @@ function updateTask(match, { args, clientId }, { platform, room, mutation }) {
     return platform.tasks.cancel(id, taskId, user);
   }
   if (args.action === 'dismiss_alert' && taskId) {
-    platform.tasks.resolveAlert(taskId);
+    platform.tasks.resolveAlert(taskId, { force: true });
     return platform.tasks.view(taskId);
   }
   return mutation('update_task', { ...args, room: { kind: 'room', id }, ...(taskId ? { task_id: taskId } : {}) }, clientId);

@@ -19,7 +19,8 @@ const CONSOLIDATE_SYSTEM_PROMPT = [
   '   - **合并同义槽位**：把语义重叠或分裂的多条 `[topic]`（例如多个同主题旧槽位）合并为 1 条最新完整口径，并对冗余旧槽位显式输出 `{"topic":"旧槽位","remove":true}`；',
   '   - **淘汰已失效过程项**：删除已经完结的临时“待验/待主程通知/待接包/阶段中间状态”（临时过程项属于短期 `open_loops`，不应滞留项目活规矩板），以及已被正式版明确取代的旧样机口径；',
   '   - **L1 → L2 无损详略下沉**：对于仍然有效、但无需每轮全量注入上下文的大段技术细节（如多卷坐标清单、长关卡 ID 表、完整部署核对表、参数矩阵），先通过 `knowledge_updates`（`projects/<slug>/<topic>.md`）或 `room_doc_updates`（群工作区 `docs/<topic>.md`）完整归档，再把 L1 槽位精炼为 **1 句核心断言 + 精确文件路径指针**；',
-  '   - **补齐结案新基线**：把近期结案任务刚确立且板面遗漏的稳定线上基线、用户拍板红线或实操避坑补进对应分区（`项目基线与现状` | `生效口径与红线` | `实操避坑与探针口径`）。',
+  '   - **补齐结案新基线**：把近期结案任务刚确立且板面遗漏的稳定线上基线、用户拍板红线或实操避坑补进对应分区（`项目基线与现状` | `生效口径与红线` | `实操避坑与探针口径`）；',
+  '   - **严格尊重平台实时生效设置（`live_platform_settings`）**：关于本群当前是否开启推理加速、默认引擎与停工状态，必须以 `live_platform_settings` 为唯一现行事实，严禁把聊天历史里早先已被关闭的加速（如“最快档/Fast”）或已撤销偏好复活写进 `project_memory`！',
   '2. **`knowledge_updates` 与 `room_doc_updates`（L2 详略归档，原地合并，严禁按轮次/日期建流水账文件名）**：',
   '   - `knowledge_updates`：仅写 `projects/<slug>/<topic>.md`（单项目长手册/完整参数归档）；',
   '   - `room_doc_updates`：当群存在 `room_workspace` 时，可将项目协作文档原地合并写入 `docs/<topic>.md`；',
@@ -104,6 +105,38 @@ function buildConsolidationPrompt(dream, roomId, tension, room) {
 
   const { activeAnchors, recentFormatted } = collectConsolidationTail(dream, roomId, userName, summaryRec);
 
+  const roomStopped = Boolean(dream.platform.deliveries?.isRoomStopped?.(roomId));
+  const roomStopEpoch = dream.platform.deliveries?.roomStopEpoch?.(roomId) ?? 0;
+  const speedSummary = dream.platform.inferenceSpeed?.roomSpeedSummary?.(roomId, { includePanel: false }) || null;
+  const speedItems = Array.isArray(speedSummary?.items) ? speedSummary.items : [];
+  const projectSpeedItem = it => ({
+    scope_kind: it.scope_kind,
+    ...(it.engine_id ? { engine_id: it.engine_id } : {}),
+    ...(it.task_id ? { task_id: String(it.task_id).slice(0, 8) } : {}),
+    speed: it.speed || null,
+    label: it.label || null,
+    eligibility: it.eligibility || 'unknown',
+    ...(it.last_result?.status ? { last_result_status: it.last_result.status } : {}),
+  });
+  const roomChatSpeeds = speedItems.filter(it => it.scope_kind === 'room_chat').map(projectSpeedItem);
+  const roomEngineSpeeds = speedItems.filter(it => it.scope_kind === 'room_engine').map(projectSpeedItem);
+  const taskEngineSpeeds = speedItems.filter(it => it.scope_kind === 'task_engine').map(projectSpeedItem);
+  const livePlatformSettings = {
+    room_stopped_by_user: roomStopped,
+    stop_epoch: roomStopEpoch,
+    inference_speed: speedSummary
+      ? {
+          active: Boolean(speedSummary.active),
+          primary_speed: speedSummary.primary_speed || null,
+          downgraded: Boolean(speedSummary.downgraded),
+          paused: Boolean(speedSummary.paused),
+          room_chat: roomChatSpeeds,
+          room_engine: roomEngineSpeeds,
+          task_engines: taskEngineSpeeds,
+        }
+      : { status: 'unknown' },
+  };
+
   const payload = {
     room: {
       id: roomId,
@@ -114,6 +147,7 @@ function buildConsolidationPrompt(dream, roomId, tension, room) {
       ...(roomWs?.roomWorkspace?.path ? { room_workspace_docs_dir: join(roomWs.roomWorkspace.path, 'docs') } : {}),
     },
     trigger: tension.meta?.trigger_reason || 'consolidate',
+    live_platform_settings: livePlatformSettings,
     soft_watermark: { chars: ROOM_GC_SOFT_CHARS, entries: ROOM_GC_SOFT_ENTRIES },
     current_project_memory_file: roomMemorySnap.file_path,
     current_project_memory_stats: {

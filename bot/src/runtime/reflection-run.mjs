@@ -47,6 +47,12 @@ function buildReflectionPacket({ reflection, problemId, kind, roomId, record, st
   }));
   const envBudget = reflection._buildCapabilitiesAndBudget(problemId, shadow);
 
+  const rawEvidenceRefs = Array.isArray(record?.evidence_refs) && record.evidence_refs.length
+    ? record.evidence_refs
+    : null;
+  const rawRelatedCases = Array.isArray(record?.related_case_ids) && record.related_case_ids.length
+    ? record.related_case_ids
+    : null;
   const inputPacket = {
     type: 'reflection_input',
     mode: shadow ? 'l4_shadow' : 'reflection',
@@ -54,7 +60,12 @@ function buildReflectionPacket({ reflection, problemId, kind, roomId, record, st
     kind,
     evidence_version: evidenceVersion,
     decision_to_change: record?.decision_impact || record?.summary || '',
-    trigger_evidence: kind === 'cognitive_tension' ? (record?.evidence_refs || []) : (record?.evidence_refs || record?.related_case_ids || []),
+    ...(record?.unresolved_reason ? { unresolved_reason: record.unresolved_reason } : {}),
+    ...(record?.target_session_id ? { target_session_id: record.target_session_id } : {}),
+    trigger_evidence: kind === 'cognitive_tension'
+      ? (rawEvidenceRefs || [])
+      : (rawEvidenceRefs || rawRelatedCases || []),
+    ...(rawRelatedCases ? { related_case_ids: rawRelatedCases } : {}),
     ...(Array.isArray(record?.pending_reactivation_signals) && record.pending_reactivation_signals.length
       ? { reactivation_signals: record.pending_reactivation_signals }
       : {}),
@@ -119,8 +130,8 @@ async function requestReflection({ reflection, roomId, controller, shadow, actio
     totalTokens = Number.isSafeInteger(auxRes.totalTokens)
       ? auxRes.totalTokens
       : (Number.isSafeInteger(answer?.usage?.totalTokens) ? answer.usage.totalTokens : null);
-    parsed = extractJsonObject(auxRes.text || '');
-    lease.finish({ outcome: parsed ? 'complete' : 'unparseable', tokens: totalTokens });
+    parsed = controller.signal.aborted ? null : extractJsonObject(auxRes.text || '');
+    lease.finish({ outcome: controller.signal.aborted ? 'aborted' : (parsed ? 'complete' : 'unparseable'), tokens: totalTokens });
   } catch (error) {
     lease.finish({ outcome: controller.signal.aborted ? 'aborted' : 'failed', tokens: totalTokens });
     if (actionId) {
@@ -137,8 +148,8 @@ async function requestReflection({ reflection, roomId, controller, shadow, actio
 }
 
 function commitReflection({ reflection, problemId, kind, roomId, record, controller, shadow, evidenceVersion, actionId, parentDecisionId,
-  actor, runId, parsed, totalTokens, executedToolCallIds }) {
-  // Re-check live abort, cancellation, and shadow toggle AFTER async model work finishes!
+  actor, runId, parsed, totalTokens, executedToolCallIds, startStopEpoch = 0 }) {
+  // Re-check live abort, cancellation, target terminal status, room stop_epoch, and shadow toggle AFTER async model work finishes!
   if (controller.signal.aborted) return null;
   if (actionId) {
     const liveAct = reflection.platform.cognitionStore?.getFollowUpAction?.(actionId);
@@ -147,6 +158,55 @@ function commitReflection({ reflection, problemId, kind, roomId, record, control
     }
   }
   const effectiveShadow = Boolean(shadow || reflection.platform.nerves?.readProactiveSettings?.()?.l4_shadow_enabled === true);
+
+  let staleReason = null;
+  if (kind === 'open_question') {
+    const liveQ = reflection.platform.store.get('open-questions', problemId);
+    if (liveQ && ['resolved', 'abandoned'].includes(liveQ.status)) {
+      staleReason = `stale_target_already_${liveQ.status}`;
+    } else if (liveQ && (liveQ.evidence_version || 1) > evidenceVersion) {
+      staleReason = 'stale_evidence_version';
+    }
+  } else if (kind === 'cognitive_tension') {
+    const liveT = reflection.platform.field?.getTension?.(problemId);
+    if (liveT && ['resolved', 'dismissed', 'expired'].includes(liveT.status)) {
+      staleReason = `stale_target_already_${liveT.status}`;
+    } else if (liveT && (liveT.evidence_version || 1) > evidenceVersion) {
+      staleReason = 'stale_evidence_version';
+    }
+  }
+  if (!staleReason && roomId) {
+    const liveStopEpoch = reflection.platform.deliveries?.roomStopEpoch?.(roomId) ?? 0;
+    if (liveStopEpoch > startStopEpoch || reflection.platform.deliveries?.isRoomStopped?.(roomId)) {
+      staleReason = 'room_stopped_during_reflection';
+    }
+  }
+  if (staleReason) {
+    reflection.platform.cognitionStore?.recordDecision?.({
+      decision_type: effectiveShadow ? 'l4_shadow' : 'cognition',
+      shadow: effectiveShadow,
+      actor,
+      room_id: roomId,
+      question_id: kind === 'open_question' ? problemId : null,
+      tension_id: kind === 'cognitive_tension' ? problemId : null,
+      parent_decision_id: parentDecisionId,
+      evidence_version: evidenceVersion,
+      allowed_options: ['silent'],
+      chosen_option: 'silent',
+      chosen_actions: [],
+      stop_reason: staleReason,
+      rationale: `${parsed.conclusion || ''}（反思完成时目标状态已收口或房间已停止，保留只读审计记录，不覆写终态）`.trim(),
+      evidence_refs: Array.isArray(parsed.evidence_refs) ? parsed.evidence_refs : [],
+      actual_cost: { measured_tokens: totalTokens },
+    });
+    if (actionId) {
+      reflection.platform.cognitionStore?.updateFollowUpAction?.(actionId, {
+        status: 'superseded',
+        outcome_summary: `目标在反思期间已变更为终态（${staleReason}），跳过写回`,
+      });
+    }
+    return null;
+  }
 
   const nowMs = Date.now();
   if (effectiveShadow) {
@@ -242,6 +302,7 @@ export async function _runReflection(reflection, {
   }
 
   const actor = bot ? { kind: 'bot', id: bot.id } : { kind: 'platform', id: 'reflection_runtime' };
+  const startStopEpoch = roomId ? (reflection.platform.deliveries?.roomStopEpoch?.(roomId) ?? 0) : 0;
   const { envBudget, inputPacket } = buildReflectionPacket({ reflection, problemId, kind, roomId, record, structuralFacts, shadow, evidenceVersion, bot });
 
   const runId = randomUUID();
@@ -262,6 +323,17 @@ export async function _runReflection(reflection, {
   const { parsed, totalTokens, executedToolCallIds } = await requestReflection({ reflection, roomId, controller, shadow, actionId, bot, selection, actor, envBudget, inputPacket, runId,
     convId, lease });
 
+  if (controller.signal.aborted) {
+    if (actionId) {
+      reflection.platform.cognitionStore?.updateFollowUpAction?.(actionId, {
+        status: 'failed_retryable',
+        retry_reason: 'aborted',
+        next_run_at: new Date(Date.now() + 5 * 60_000).toISOString(),
+      });
+    }
+    return null;
+  }
+
   if (!parsed) {
     if (actionId) {
       reflection.platform.cognitionStore?.updateFollowUpAction?.(actionId, {
@@ -274,5 +346,5 @@ export async function _runReflection(reflection, {
   }
 
   return commitReflection({ reflection, problemId, kind, roomId, record, controller, shadow, evidenceVersion, actionId, parentDecisionId,
-    actor, runId, parsed, totalTokens, executedToolCallIds });
+    actor, runId, parsed, totalTokens, executedToolCallIds, startStopEpoch });
 }

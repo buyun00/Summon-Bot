@@ -91,6 +91,12 @@ const sendWorkspaceAttachment = object({
   name: text,
 }, ['source', 'path']);
 const sendAttachmentItem = { anyOf: [refOrId, sendWorkspaceAttachment] };
+const delegatedByValue = {
+  anyOf: [
+    text,
+    object({ kind: text, id: text, label: text, scope: text }),
+  ],
+};
 const roomMessageFields = {
   text,
   details: text,
@@ -107,6 +113,8 @@ const roomMessageFields = {
   directed: flag,
   quiet: flag,
   canvas_design: flag,
+  delegated_by: delegatedByValue,
+  delegatedBy: delegatedByValue,
   awaiting_reply: flag,
   urgent: flag,
   severity: text,

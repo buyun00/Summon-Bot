@@ -22,8 +22,9 @@ export class ReflectionRuntime {
   constructor(runtime) {
     this.runtime = runtime;
     this.platform = runtime.platform;
-    this.active = new Map(); // jobKey -> { controller, done, roomId, mode, shadow }
+    this.active = new Map(); // jobKey -> { controller, done, roomId, mode, shadow, cooldownKey }
     this.cooldownUntil = new Map(); // cooldownKey -> timestampMs
+    this.preemptCounts = new Map(); // cooldownKey -> consecutive preemption count
     this.closed = false;
   }
 
@@ -68,8 +69,18 @@ export class ReflectionRuntime {
 
   abortAutonomous({ reason = 'foreground_preempt' } = {}) {
     let aborted = 0;
+    const nowMs = Date.now();
     for (const entry of this.active.values()) {
+      // Skip runs already aborted (not yet settled) so bursty foreground calls never multiply backoff counts.
+      if (entry.controller.signal.aborted) continue;
       try {
+        const key = entry.cooldownKey || entry.problemId;
+        if (key) {
+          const nextCount = (this.preemptCounts.get(key) || 0) + 1;
+          this.preemptCounts.set(key, nextCount);
+          const backoffMs = Math.min(20, 5 * (2 ** Math.min(2, nextCount - 1))) * 60_000;
+          this.cooldownUntil.set(key, Math.max(this.cooldownUntil.get(key) || 0, nowMs + backoffMs));
+        }
         entry.controller.abort(new Error(reason));
         aborted++;
       } catch {}
@@ -143,7 +154,7 @@ export class ReflectionRuntime {
     }
 
     const controller = new AbortController();
-    const entry = { problemId, roomId, actionId: actionId || null, controller, done: null, shadow: isShadow, mode: 'reflection' };
+    const entry = { problemId, cooldownKey, roomId, actionId: actionId || null, controller, done: null, shadow: isShadow, mode: 'reflection' };
     entry.done = _runReflection(this, {
       problemId,
       kind,
@@ -158,7 +169,12 @@ export class ReflectionRuntime {
       actionId,
       parentDecisionId,
     })
+      .then(res => {
+        if (!controller.signal.aborted && res) this.preemptCounts.delete(cooldownKey);
+        return res;
+      })
       .catch(error => {
+        if (controller.signal.aborted) return;
         this.runtime.emit('reflection.error', {
           problem_id: problemId,
           message: error?.message || 'reflection_failed',
@@ -176,7 +192,8 @@ export class ReflectionRuntime {
     roomId = null,
     sinceIso = null,
     afterId = null,
-    caseOffset = 0,
+    caseCursorAt = null,
+    caseCursorId = null,
     triggerReason = 'idle_discovery',
     botId = null,
     shadow = false,
@@ -203,20 +220,26 @@ export class ReflectionRuntime {
     }
 
     const controller = new AbortController();
-    const entry = { problemId: key, roomId, controller, done: null, shadow: isShadow, mode: 'discovery' };
+    const entry = { problemId: key, cooldownKey, roomId, controller, done: null, shadow: isShadow, mode: 'discovery' };
     entry.done = _runDiscovery(this, {
       batchId: key,
       roomId,
       sinceIso,
       afterId,
-      caseOffset,
+      caseCursorAt,
+      caseCursorId,
       triggerReason,
       botId,
       controller,
       shadow: isShadow,
       cooldownKey,
     })
+      .then(res => {
+        if (!controller.signal.aborted && res) this.preemptCounts.delete(cooldownKey);
+        return res;
+      })
       .catch(error => {
+        if (controller.signal.aborted) return;
         this.runtime.emit('discovery.error', {
           batch_id: key,
           message: error?.message || 'discovery_failed',
@@ -299,6 +322,7 @@ export class ReflectionRuntime {
     runId,
     totalTokens,
     executedToolCallIds = null,
+    startStopEpochs = null,
     nowMs,
   }) {
     const nowIso = new Date(nowMs).toISOString();
@@ -340,7 +364,7 @@ export class ReflectionRuntime {
         requiredAuthority });
 
       const { hasInvestigate, hasWait, hasResolve, hasAbandon, waitPayload } = persistFollowups({ platform: this.platform, parsed, decisionType, actor, roomId, targetKind, targetId, record, evidenceVersion,
-        parentDecisionId, batchId, nowMs, nowIso, chosenActions, createdActionIds, liveStopEpoch,
+        parentDecisionId, batchId, nowMs, nowIso, chosenActions, createdActionIds, liveStopEpoch, startStopEpochs,
         privateEvidenceRooms, decisionId, decisionRec });
 
       advanceReflectionTarget({ platform: this.platform, parsed, actor, roomId, targetKind, targetId, record, evidenceVersion, nowMs, nowIso,

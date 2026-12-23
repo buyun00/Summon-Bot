@@ -108,7 +108,17 @@ function routePush({ method, path, args }, push) {
 
 export function createApi({ platform, room, attachments, models, exec, secrets, push, sync, historyEpoch, emit, getUsage }) {
   return async function route(method, path, params, body, clientHeader) {
-    const { clientId: bodyClientId, ...args } = body;
+    const {
+      clientId: rawClientId,
+      clientMessageId: rawClientMessageId,
+      client_message_id: rawSnakeClientMessageId,
+      ...args
+    } = body;
+    const bodyCandidates = [rawClientId, rawClientMessageId, rawSnakeClientMessageId].filter(v => v !== undefined);
+    if (bodyCandidates.length > 1 && new Set(bodyCandidates).size > 1) {
+      reject('client_id_conflict', 'Client request IDs do not match', 409);
+    }
+    const bodyClientId = bodyCandidates[0];
     const clientId = idempotency(clientHeader, bodyClientId);
     const userContext = { actor: user };
     const request = { method, path, params, args, clientId, userContext };

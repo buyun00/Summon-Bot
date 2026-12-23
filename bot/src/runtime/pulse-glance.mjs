@@ -14,6 +14,7 @@ export class PulseGlanceRuntime {
     this.runtime = runtime;
     this.platform = runtime.platform;
     this.active = new Map();
+    this.activeBySubject = new Map();
   }
 
   needsPulseGlance(route) {
@@ -25,10 +26,40 @@ export class PulseGlanceRuntime {
     if (!route || this.runtime.closed || this.runtime.draining || this.platform.draining) return;
     const key = recordKey('pulse', bot.id, route.event_id);
     if (this.active.has(key)) return;
+    const event = route.event || inbox.event(route.event_id);
+    const tension = event?.tension_id ? this.platform.field?.getTension(event.tension_id) : null;
+    const subjectKey = tension?.id
+      ? recordKey('pulse_tension', bot.id, tension.id)
+      : (tension?.subject ? recordKey('pulse_subject', bot.id, tension.room_id || 'global', tension.subject) : null);
+    const evidenceVersion = Number(event?.evidence_version ?? tension?.evidence_version ?? 1) || 1;
+    if (subjectKey) {
+      const prev = this.activeBySubject.get(subjectKey);
+      if (prev && prev.key !== key) {
+        if (evidenceVersion < prev.evidenceVersion) {
+          // Late/stale event for an older evidence version: drop quietly without aborting the newer glance.
+          try {
+            const { finishRoute } = createGlanceRoute(this, inbox, route);
+            finishRoute('processed', { pulse_glance_decision: 'sleep', pulse_glance_reason: 'stale_evidence_version' });
+          } catch {}
+          return;
+        }
+        try {
+          prev.supersede?.();
+          prev.controller.abort(runtimeFailure('pulse_superseded', 'Superseded by newer event on same tension', 409));
+        } catch {}
+      }
+    }
     const controller = new AbortController();
-    const entry = { key, botId: bot.id, eventId: route.event_id, controller, done: null };
+    const supersede = () => {
+      try {
+        const { finishRoute } = createGlanceRoute(this, inbox, route);
+        finishRoute('processed', { pulse_glance_decision: 'sleep', pulse_glance_reason: 'superseded_by_newer_event' });
+      } catch {}
+    };
+    const entry = { key, subjectKey, evidenceVersion, botId: bot.id, eventId: route.event_id, controller, supersede, done: null };
     entry.done = this.runGlance(inbox, bot, route, controller)
       .catch(error => {
+        if (controller.signal.aborted) return;
         this.runtime.emit('pulse_glance.error', {
           bot_id: bot.id,
           event_id: route.event_id,
@@ -37,9 +68,13 @@ export class PulseGlanceRuntime {
       })
       .finally(() => {
         this.active.delete(key);
+        if (subjectKey && this.activeBySubject.get(subjectKey) === entry) {
+          this.activeBySubject.delete(subjectKey);
+        }
         if (!this.runtime.closed && !this.runtime.draining) this.runtime.wake();
       });
     this.active.set(key, entry);
+    if (subjectKey) this.activeBySubject.set(subjectKey, entry);
   }
 
   resolveCheapModel(bot) {

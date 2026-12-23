@@ -72,7 +72,7 @@ export function applyPromptAndIdeaClosures(dream, roomId, parsed, openPrompts, o
   }
 }
 
-export function applyCognitionExtractions(dream, roomId, parsed, candidates, throughMessage) {
+export function applyCognitionExtractions(dream, roomId, parsed, candidates, throughMessage, { roomStopped = false } = {}) {
   if (!dream.platform.cognitionStore || !parsed) return;
   const resolveBatchMessage = createMessageResolver(dream, roomId, candidates);
 
@@ -82,24 +82,29 @@ export function applyCognitionExtractions(dream, roomId, parsed, candidates, thr
       if (dream.hasSecret(item.subject) || dream.hasSecret(item.proposition)) continue;
       try {
         const verifiedMsg = resolveBatchMessage(item.source_message_id);
-        const isVerifiedUserMsg = Boolean(verifiedMsg && verifiedMsg.roomId === roomId && verifiedMsg.senderId === 'user');
+        const isUserSender = Boolean(verifiedMsg && verifiedMsg.roomId === roomId && verifiedMsg.senderId === 'user');
+        const isDelegatedUserMsg = Boolean(isUserSender && verifiedMsg.delegatedBy);
+        const isDirectUserMsg = Boolean(isUserSender && !isDelegatedUserMsg);
         const evRef = [{
-          source_kind: isVerifiedUserMsg ? 'user_message' : 'external_event',
-          source_id: isVerifiedUserMsg ? verifiedMsg.id : `dream:${roomId}:${throughMessage.id}`,
+          source_kind: isDirectUserMsg ? 'user_message' : (isDelegatedUserMsg ? 'delegated_user_message' : 'external_event'),
+          source_id: isUserSender ? verifiedMsg.id : `dream:${roomId}:${throughMessage.id}`,
           room_id: roomId,
-          derived: !isVerifiedUserMsg,
+          derived: !isDirectUserMsg,
+          ...(isDelegatedUserMsg ? { delegated_by: verifiedMsg.delegatedBy } : {}),
         }];
         const rawClaimType = item.claim_type || 'fact';
-        const effectiveClaimType = (rawClaimType === 'instruction' && !isVerifiedUserMsg) ? 'hypothesis' : rawClaimType;
+        const effectiveClaimType = (rawClaimType === 'instruction' && !isDirectUserMsg) ? 'hypothesis' : rawClaimType;
         const isNeg = item.polarity === 'negative' || effectiveClaimType === 'counterexample';
+        const effectiveScope = (item.scope === 'global' && isDirectUserMsg) ? { kind: 'global', id: null } : { kind: 'room', id: roomId };
+        const effectiveVisibility = (item.scope === 'global' && isDirectUserMsg) ? 'shared_signal' : 'domain_private';
         dream.platform.cognitionStore.upsertClaim({
           claim_type: effectiveClaimType,
           subject: item.subject,
           proposition: item.proposition,
-          scope: item.scope === 'global' ? { kind: 'global', id: null } : { kind: 'room', id: roomId },
+          scope: effectiveScope,
           source_room_id: roomId,
-          visibility: item.scope === 'global' ? 'shared_signal' : 'domain_private',
-          allowed_reuse: item.scope === 'global' && isVerifiedUserMsg,
+          visibility: effectiveVisibility,
+          allowed_reuse: item.scope === 'global' && isDirectUserMsg,
           capability_tags: Array.isArray(item.capability_tags) ? item.capability_tags : [],
           ...(isNeg ? { negative_evidence: evRef } : { positive_evidence: evRef }),
         });
@@ -113,19 +118,21 @@ export function applyCognitionExtractions(dream, roomId, parsed, candidates, thr
       } catch {}
     }
   }
-  if (Array.isArray(parsed.open_questions)) {
+  // Never spawn fresh open_questions for an explicitly stopped/paused room during wrap-up digest.
+  if (!roomStopped && Array.isArray(parsed.open_questions)) {
     for (const q of parsed.open_questions) {
       if (!q?.decision_impact || dream.hasSecret(q.decision_impact)) continue;
       try {
         const qMsg = resolveBatchMessage(q.source_message_id);
         const hasNewIndependentEvidence = Boolean(qMsg && qMsg.roomId === roomId);
+        const isDirectUserCorrection = Boolean(hasNewIndependentEvidence && qMsg.senderId === 'user' && !qMsg.delegatedBy);
         const savedQ = dream.platform.cognitionStore.upsertOpenQuestion({
           decision_impact: q.decision_impact,
           unresolved_reason: q.unresolved_reason || '',
           room_id: roomId,
           visibility: 'domain_private',
           capability_tags: Array.isArray(q.capability_tags) ? q.capability_tags : [],
-          explicit_correction: Boolean(q.explicit_correction && hasNewIndependentEvidence && qMsg.senderId === 'user'),
+          explicit_correction: Boolean(q.explicit_correction && isDirectUserCorrection),
           bump_evidence: hasNewIndependentEvidence,
         });
         if (hasNewIndependentEvidence && savedQ) {

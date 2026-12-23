@@ -52,6 +52,7 @@ export function upsertOpenQuestion(cognition, input = {}) {
       abandon_conditions: Array.isArray(input.abandon_conditions) ? input.abandon_conditions : (existing?.abandon_conditions || []),
       linked_idea_id: input.linked_idea_id ?? existing?.linked_idea_id ?? null,
       linked_tension_id: input.linked_tension_id ?? existing?.linked_tension_id ?? null,
+      target_session_id: input.target_session_id ?? existing?.target_session_id ?? null,
       last_decision_id: input.last_decision_id ?? existing?.last_decision_id ?? null,
       room_id: input.room_id ?? existing?.room_id ?? null,
       visibility: input.visibility || existing?.visibility || 'domain_private',
@@ -80,6 +81,7 @@ export function resolveOpenQuestion(cognition, id, { reason = '', status = 'reso
     const rec = cognition.store.save(openQuestionRecords, {
       id: existing.id,
       status: nextStatus,
+      evidence_version: (existing.evidence_version || 1) + 1,
       ...(reason ? { resolution_reason: cleanShort(reason, 240) } : {}),
       resolved_at: nowIso,
       updated_at: nowIso,

@@ -106,7 +106,7 @@ export class CognitionResolver {
         subject: c.subject,
         scope: c.scope,
         visibility: c.visibility || (c.source_room_id ? 'domain_private' : 'shared_signal'),
-        allowed_reuse: Boolean(c.allowed_reuse || c.visibility === 'shared_signal'),
+        allowed_reuse: c.allowed_reuse === true,
         proposition: c.proposition,
         estimate: c.bayesian?.unknown ? null : (c.bayesian?.estimate ?? c.confidence ?? null),
         unknown: Boolean(c.bayesian?.unknown || c.confidence == null),

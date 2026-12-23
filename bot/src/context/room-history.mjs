@@ -525,7 +525,23 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
       pruneStage = 3;
     }
 
-    // 1) Compress older public Room history in a large hysteresis chunk targeting ~60% total window usage.
+    // 1) Before calling the compression LLM, adopt a newer persisted DB room summary at zero LLM cost
+    //    (e.g. when a sticky cross-run summary hits budget and another Bot has already compressed further).
+    if (typeof publicRoom.adoptStoredSummary === 'function') {
+      const adopted = publicRoom.adoptStoredSummary(summary);
+      if (adopted) {
+        history = adopted.history;
+        summary = adopted.summary;
+        originals = history.map(event => ({
+          ...roomChatMessage(event, userName),
+          public_event_id: event.id,
+        }));
+        start = 0;
+        continue;
+      }
+    }
+
+    // 1b) Compress older public Room history in a large hysteresis chunk targeting ~60% total window usage.
     const { keep, remaining, summarySystem, formattedPrevious, compressAvailable, chunk } = planCompressionChunk({
       budget, calibrationRatio, userName, effectiveBudget, targetBudget: hysteresisTarget, history, originals, summary, start, fixed, suffixTokens,
     });

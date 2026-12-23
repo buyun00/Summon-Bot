@@ -45,6 +45,8 @@ const DIGEST_SYSTEM_PROMPT = [
   '',
   '## 任务三：`cognition_claims`、`open_questions` 与 `needs_consolidate`',
   '- 若本段对话出现明确的用户指令、反例、可复验偏好（须有明确正/反用户反馈，静默与系统默认选择不计）或尚未解决的跨轮根因问题，输出精简结构化条目。',
+  '- 若输入附带只读 `newer_tail_context`（尚未合入摘要的更晚群消息）：**不要把 `newer_tail_context` 的内容提前总结进 `memory_ops`**，但必须拿它做事实校对——凡已被 `newer_tail_context` 澄清、解决、取消或推翻的旧问题/旧阻塞，严禁写入 `open_loops` 或 `open_questions`！',
+  '- 若输入标记 `room_stopped: true`（用户已显式喊停本群），仅归档事实总结与停工状态，**`open_questions` 必须输出 `[]`**，绝不为已停项目新建未解待办。',
   '- 若本段对话形成了值得沉淀或修订到项目活规矩板（`project_memory`）的**新稳定基线、用户拍板口径或关键排障教训**，将 `needs_consolidate` 设为 `true`（否则 `false`），由后续空闲深梦整板整理。',
   '',
   '## 严格输出格式（只输出单个合法 JSON 对象，不加 Markdown 代码块或任何额外说明）',
@@ -82,7 +84,7 @@ function formatDigestChunk(dream, model, userName, candidates) {
   return { formattedChunk, chunkCount };
 }
 
-function buildDigestPrompt({ dream, roomId, userName, snapshot, triggerReason, anchors, candidates, formattedChunk, chunkCount }) {
+function buildDigestPrompt({ dream, roomId, userName, snapshot, triggerReason, anchors, candidates, formattedChunk, chunkCount, newerTailFormatted, roomStopped }) {
   const throughMessage = candidates[chunkCount - 1];
   const roomMemorySnap = readRoomMemory(dream.platform.dataRoot, roomId);
   const roomMemoryCatalog = summarizeMemoryCatalog(dream.platform.dataRoot, 'room', { roomId });
@@ -107,12 +109,14 @@ function buildDigestPrompt({ dream, roomId, userName, snapshot, triggerReason, a
   const payload = {
     room: { id: roomId, short_id: roomShortId, name: snapshot.room?.name || roomShortId },
     trigger: triggerReason,
+    ...(roomStopped ? { room_stopped: true } : {}),
     previous_room_memory: formatLivingMemoryForPrompt(snapshot.summary?.summary),
     current_project_memory_index: roomMemoryCatalog.exists ? roomMemoryCatalog : null,
     active_anchors: anchors,
     ...(openPrompts.length ? { open_prompts: openPrompts } : {}),
     ...(openIdeas.length ? { open_ideas: openIdeas } : {}),
     new_messages: formattedChunk,
+    ...(newerTailFormatted.length ? { newer_tail_context: newerTailFormatted } : {}),
   };
 
   const messages = [
@@ -123,7 +127,7 @@ function buildDigestPrompt({ dream, roomId, userName, snapshot, triggerReason, a
 }
 
 function commitDigest({ dream, roomId, tension, snapshot, triggerReason, candidates, chunkCount, throughMessage, roomMemorySnap,
-  roomShortId, openPrompts, openIdeas, auxRes }) {
+  roomShortId, openPrompts, openIdeas, auxRes, roomStopped }) {
   const raw = auxRes.text || '';
   const applied = applyLivingMemoryResponse(raw, snapshot.summary?.summary, {
     maxChars: MAX_LIVING_MEMORY_CHARS,
@@ -145,8 +149,17 @@ function commitDigest({ dream, roomId, tension, snapshot, triggerReason, candida
     return;
   }
 
+  const liveRoomStopped = Boolean(roomStopped || dream.platform.deliveries?.isRoomStopped?.(roomId));
+  const latestSavedMsg = dream.platform.room.lastSavedMessage.get(roomId);
+  const newerMessageArrivedDuringDigest = Boolean(
+    latestSavedMsg && snapshot.messages.at(-1)?.sequence != null
+    && latestSavedMsg.sequence > snapshot.messages.at(-1).sequence,
+  );
+
   applyPromptAndIdeaClosures(dream, roomId, parsed, openPrompts, openIdeas);
-  applyCognitionExtractions(dream, roomId, parsed, candidates, throughMessage);
+  applyCognitionExtractions(dream, roomId, parsed, candidates, throughMessage, {
+    roomStopped: liveRoomStopped || newerMessageArrivedDuringDigest,
+  });
 
   const saved = dream.platform.room.savePublicSummary(
     roomId,
@@ -210,7 +223,9 @@ export async function runDigest(dream, roomId, tension, controller) {
   const anchors = dream.collectActiveAnchors(roomId);
   const lastMsgMs = Date.parse(snapshot.messages.at(-1)?.createdAt || 0) || 0;
   const idleMs = lastMsgMs > 0 ? Math.max(0, Date.now() - lastMsgMs) : 0;
-  const roomIsSettledIdle = idleMs >= IDLE_THRESHOLD_MS
+  const roomStopped = Boolean(dream.platform.deliveries?.isRoomStopped?.(roomId));
+  const settledIdleThresholdMs = roomStopped ? 60_000 : IDLE_THRESHOLD_MS;
+  const roomIsSettledIdle = idleMs >= settledIdleThresholdMs
     && anchors.active_tasks.length === 0
     && anchors.active_sessions.length === 0;
   const candidates = (roomIsSettledIdle || snapshot.messages.length <= KEEP_LIVE_TAIL_MESSAGES)
@@ -227,7 +242,32 @@ export async function runDigest(dream, roomId, tension, controller) {
     return;
   }
 
-  const { throughMessage, roomMemorySnap, roomShortId, openPrompts, openIdeas, messages } = buildDigestPrompt({ dream, roomId, userName, snapshot, triggerReason, anchors, candidates, formattedChunk, chunkCount });
+  // Collect the LATEST live-tail messages backward from the newest message (up to 8k tokens), then reverse back
+  // into chronological order so recent clarifications / stop commands are NEVER dropped by backlog overflow.
+  const newerTailMsgs = snapshot.messages.slice(chunkCount);
+  const newerTailReversed = [];
+  let newerTailTokens = 0;
+  for (let i = newerTailMsgs.length - 1; i >= 0; i--) {
+    const msg = newerTailMsgs[i];
+    const rawEvent = dream.platform.room.messageEventFor(msg);
+    const boundedEvent = { ...rawEvent };
+    if (typeof boundedEvent.text === 'string' && boundedEvent.text.length > MAX_SINGLE_DETAILS_INLINE_CHARS) {
+      boundedEvent.text = spillDreamMessageField(dream.platform.dataRoot, msg.id, 'text', boundedEvent.text);
+    }
+    if (typeof boundedEvent.details === 'string' && boundedEvent.details.length > MAX_SINGLE_DETAILS_INLINE_CHARS) {
+      boundedEvent.details = spillDreamMessageField(dream.platform.dataRoot, msg.id, 'details', boundedEvent.details);
+    }
+    const line = formatRoomMessage(boundedEvent, userName, { includeDetails: false });
+    const cost = contextTokens([textMessage(line)]);
+    if (newerTailReversed.length > 0 && newerTailTokens + cost > 8_000) break;
+    newerTailReversed.push(line);
+    newerTailTokens += cost;
+  }
+  const newerTailFormatted = newerTailReversed.reverse();
+
+  const { throughMessage, roomMemorySnap, roomShortId, openPrompts, openIdeas, messages } = buildDigestPrompt({
+    dream, roomId, userName, snapshot, triggerReason, anchors, candidates, formattedChunk, chunkCount, newerTailFormatted, roomStopped,
+  });
 
   const reasoning = lowestThinkingLevel(model);
   const auxRes = await runAuxModelWithTools({
@@ -260,5 +300,5 @@ export async function runDigest(dream, roomId, tension, controller) {
   }
 
   return commitDigest({ dream, roomId, tension, snapshot, triggerReason, candidates, chunkCount, throughMessage, roomMemorySnap,
-    roomShortId, openPrompts, openIdeas, auxRes });
+    roomShortId, openPrompts, openIdeas, auxRes, roomStopped });
 }

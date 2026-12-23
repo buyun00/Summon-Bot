@@ -80,13 +80,35 @@ export class DeliveryCleanup {
     return Number.isSafeInteger(rec?.stop_epoch) ? rec.stop_epoch : 0;
   }
 
+  isRoomStopped(roomId) {
+    if (!roomId) return false;
+    const rec = this.store.get(roomControlRecords, roomId);
+    return rec?.stopped_by_user === true;
+  }
+
+  clearRoomStopped(roomId) {
+    if (!roomId) return false;
+    const rec = this.store.get(roomControlRecords, roomId);
+    if (!rec?.stopped_by_user) return false;
+    this.store.save(roomControlRecords, {
+      id: roomId,
+      stopped_by_user: false,
+      resumed_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+    return true;
+  }
+
   bumpRoomStopEpoch(roomId) {
     if (!roomId) return 0;
     const next = this.roomStopEpoch(roomId) + 1;
+    const nowIso = new Date().toISOString();
     this.store.save(roomControlRecords, {
       id: roomId,
       stop_epoch: next,
-      updated_at: new Date().toISOString(),
+      stopped_by_user: true,
+      stopped_at: nowIso,
+      updated_at: nowIso,
     });
     return next;
   }

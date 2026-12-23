@@ -156,6 +156,8 @@ function advanceQuestion({ platform, targetId, record, evidenceVersion, nowIso, 
   restartConds, reactSources, waitReason, nextCheckAt }) {
   const liveQ = platform.store.get('open-questions', targetId) || record;
   if (liveQ) {
+    // Terminal guard: a late reflection must NEVER reopen or overwrite an already resolved/abandoned question.
+    if (['resolved', 'abandoned'].includes(liveQ.status)) return;
     const liveEv = liveQ.evidence_version || 1;
     const concurrentNewer = liveEv > evidenceVersion;
     // CRITICAL FIX (Section 4.3 #4): Empty restart_conditions NEVER implies resolved!
@@ -187,6 +189,8 @@ function advanceTension({ platform, parsed, actor, targetId, record, evidenceVer
   restartConds, reactSources, waitReason, nextCheckAt }) {
   const liveT = platform.field?.getTension?.(targetId) || record;
   if (liveT) {
+    // Terminal guard: never mutate a tension already closed while reflection was in flight.
+    if (['resolved', 'dismissed', 'expired'].includes(liveT.status)) return;
     const liveEv = liveT.evidence_version || 1;
     const concurrentNewer = liveEv > evidenceVersion;
     if (!concurrentNewer && (hasAbandon || hasResolve) && !hasInvestigate) {
@@ -241,7 +245,7 @@ function persistDiscoveryWait({ platform, parsed, actor, roomId, nowMs, privateE
 }
 
 export function persistFollowups({ platform, parsed, decisionType, actor, roomId, targetKind, targetId, record, evidenceVersion,
-  parentDecisionId, batchId, nowMs, nowIso, chosenActions, createdActionIds, liveStopEpoch,
+  parentDecisionId, batchId, nowMs, nowIso, chosenActions, createdActionIds, liveStopEpoch, startStopEpochs = null,
   privateEvidenceRooms, decisionId, decisionRec }) {
   // 3. Persist durable follow-up actions for EVERY actionable choice
   let hasInvestigate = false;
@@ -263,6 +267,15 @@ export function persistFollowups({ platform, parsed, decisionType, actor, roomId
     }
     const actRoomId = rawActRoom || (actPrivateRooms.size === 1 ? [...actPrivateRooms][0] : null);
     const actStopEpoch = actRoomId ? (platform.deliveries?.roomStopEpoch?.(actRoomId) ?? 0) : liveStopEpoch;
+    // Guard against stale discovery/reflection queuing new work for a room that was stopped while the model was running.
+    if (actRoomId && ['investigate', 'handoff_main', 'autonomous_experiment'].includes(act.kind)) {
+      const startedEpoch = startStopEpochs instanceof Map && startStopEpochs.has(actRoomId)
+        ? startStopEpochs.get(actRoomId)
+        : null;
+      if ((startedEpoch !== null && actStopEpoch > startedEpoch) || platform.deliveries?.isRoomStopped?.(actRoomId)) {
+        continue;
+      }
+    }
     const idempKey = `${decisionId}:${act.kind}:${idx}`;
 
     if (act.kind === 'investigate') {

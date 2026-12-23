@@ -70,8 +70,12 @@ export function registerDeliveryResult(cognition, {
       ...(Array.isArray(artifacts) && artifacts.length ? { artifacts } : (existing?.artifacts ? { artifacts: existing.artifacts } : {})),
       deliveries,
       generated_at: existing?.generated_at || nowIso,
-      delivered_at: status === 'delivered' ? (existing?.delivered_at || nowIso) : (existing?.delivered_at || null),
-      displayed_at: status === 'displayed' ? (existing?.displayed_at || nowIso) : (existing?.displayed_at || null),
+      delivered_at: ((status === 'delivered' || status === 'displayed') && deliveries.length > 0)
+        ? (existing?.delivered_at || nowIso)
+        : (existing?.delivered_at || null),
+      displayed_at: (status === 'displayed' && deliveries.length > 0)
+        ? (existing?.displayed_at || nowIso)
+        : (existing?.displayed_at || null),
       displayed_devices: existing?.displayed_devices || [],
       read_at: existing?.read_at || null,
       confirmed_at: existing?.confirmed_at || null,

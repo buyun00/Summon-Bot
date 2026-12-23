@@ -58,6 +58,25 @@ export class AttentionScheduler {
     return checkExternalQuotaAdmission(this.platform, engineId, options);
   }
 
+  _reflectionQuotaState(tank_id = null) {
+    try {
+      const reflModel = this.platform.runtime?.reflection?.resolveReflectionModel?.();
+      if (!reflModel?.connection_id || !this.platform.models?.buildQuotaTanks || !this.platform.models?.catalog) {
+        return { quotaTight: false, sameReflTank: false };
+      }
+      const tanks = this.platform.models.buildQuotaTanks(
+        this.platform.models.catalog(),
+        this.platform.engines?.list?.({ fresh: false }) || [],
+      );
+      const tank = tanks.find(t => Array.isArray(t.connectionIds) && t.connectionIds.includes(reflModel.connection_id));
+      const sameReflTank = Boolean(tank_id && tank?.id === tank_id);
+      const quotaTight = Boolean(tank?.usage?.windows?.some(w => Number.isFinite(Number(w.remainingPercent)) && Number(w.remainingPercent) <= DEFAULT_FOREGROUND_RESERVE_PCT));
+      return { quotaTight, sameReflTank };
+    } catch {
+      return { quotaTight: false, sameReflTank: false };
+    }
+  }
+
   preemptForForeground({ kind = 'models', engine_id = null, tank_id = null } = {}) {
     const preempted = [];
     for (const [expId, exp] of this.activeExperiments.entries()) {
@@ -79,24 +98,10 @@ export class AttentionScheduler {
     // Also yield active autonomous discovery/reflection when foreground competes for tight shared model quota
     let abortedAutonomousReflection = 0;
     if (kind === 'models' || kind === 'external') {
-      try {
-        const reflModel = this.platform.runtime?.reflection?.resolveReflectionModel?.();
-        let sameReflTank = false;
-        const quotaTight = reflModel?.connection_id && this.platform.models?.buildQuotaTanks && this.platform.models?.catalog
-          ? (() => {
-              const tanks = this.platform.models.buildQuotaTanks(
-                this.platform.models.catalog(),
-                this.platform.engines?.list?.({ fresh: false }) || [],
-              );
-              const tank = tanks.find(t => Array.isArray(t.connectionIds) && t.connectionIds.includes(reflModel.connection_id));
-              if (tank_id && tank?.id === tank_id) sameReflTank = true;
-              return Boolean(tank?.usage?.windows?.some(w => Number.isFinite(Number(w.remainingPercent)) && Number(w.remainingPercent) <= DEFAULT_FOREGROUND_RESERVE_PCT));
-            })()
-          : false;
-        if ((quotaTight || sameReflTank) && this.platform.runtime?.reflection?.abortAutonomous) {
-          abortedAutonomousReflection = this.platform.runtime.reflection.abortAutonomous({ reason: 'foreground_priority' }) || 0;
-        }
-      } catch {}
+      const { quotaTight, sameReflTank } = this._reflectionQuotaState(tank_id);
+      if ((quotaTight || sameReflTank) && this.platform.runtime?.reflection?.abortAutonomous) {
+        abortedAutonomousReflection = this.platform.runtime.reflection.abortAutonomous({ reason: 'foreground_priority' }) || 0;
+      }
     }
     return { preempted, aborted_autonomous_reflection: abortedAutonomousReflection };
   }
@@ -139,32 +144,53 @@ export class AttentionScheduler {
     const cursor = this.cognitionStore.getCursor(cursorKey);
     const sinceIso = cursor?.last_reviewed_at || cursor?.since_iso || null;
     const afterId = cursor?.last_signal_id || null;
-    const caseOffset = Number.isSafeInteger(cursor?.case_offset) && cursor.case_offset > 0 ? cursor.case_offset : 0;
+    const caseCursorAt = cursor?.case_cursor_at || sinceIso || null;
+    const caseCursorId = cursor?.case_cursor_id || null;
+    const consecutiveSilent = Number.isSafeInteger(cursor?.consecutive_silent) && cursor.consecutive_silent > 0
+      ? cursor.consecutive_silent
+      : 0;
+    const lastDiscoveryMs = Math.max(
+      this.lastDiscoveryDispatchMs,
+      cursor?.last_discovery_at ? (Date.parse(cursor.last_discovery_at) || 0) : 0,
+    );
 
-    // Zero-token check: only wake discovery LLM if genuinely new signals, new work cases (incl. successes), continuing page, or due plans exist!
+    // Zero-token check: only wake discovery LLM if genuinely new signals, genuinely updated work cases
+    // (tracked with an independent ascending cursor so >25 updates are never skipped!), or time-due questions exist!
     const newSignals = this.cognitionStore.listDiscoverySignals?.({ sinceIso, afterId, limit: 20 }) || [];
-    const recentCases = this.cognitionStore.listWorkCases?.({ limit: 30 }) || [];
-    const newCases = sinceIso
-      ? recentCases.filter(c => String(c.updated_at || c.created_at || '') > sinceIso)
+    const recentCases = this.cognitionStore.listWorkCases?.({ limit: 500 }) || [];
+    const newCases = caseCursorAt
+      ? recentCases.filter(c => {
+          const ts = String(c.updated_at || c.created_at || '');
+          if (ts > caseCursorAt) return true;
+          if (ts === caseCursorAt && caseCursorId && String(c.id || '') > String(caseCursorId)) return true;
+          return false;
+        })
       : recentCases;
     const dueQuestions = (this.cognitionStore.listOpenQuestions?.({ status: ['open', 'waiting'] }) || []).filter(q => {
       const nextMs = q.next_check_at ? Date.parse(q.next_check_at) : 0;
-      const due = Number.isFinite(nextMs) && nextMs > 0 && nextMs <= nowMs;
-      const newer = !sinceIso || String(q.updated_at || '') > sinceIso;
-      return due || newer;
+      return Number.isFinite(nextMs) && nextMs > 0 && nextMs <= nowMs;
     });
 
-    if (!newSignals.length && !newCases.length && !dueQuestions.length && caseOffset === 0) {
+    if (!newSignals.length && !newCases.length && !dueQuestions.length) {
       return { triggered: false, reason: 'nothing_new_or_due' };
+    }
+
+    // Back off after consecutive silent discovery runs (15m -> 30m -> 60m) unless genuinely new signals/cases arrived.
+    if (consecutiveSilent > 0 && !newSignals.length && !newCases.length) {
+      const backoffMs = Math.min(60, 15 * (2 ** Math.min(2, consecutiveSilent - 1))) * 60_000;
+      if (nowMs - lastDiscoveryMs < backoffMs) {
+        return { triggered: false, reason: 'silent_backoff' };
+      }
     }
 
     const res = this.platform.runtime.reflection.enqueueDiscovery({
       shadow,
       sinceIso,
       afterId,
-      caseOffset,
+      caseCursorAt,
+      caseCursorId,
       roomId: null,
-      triggerReason: newSignals.length ? 'new_signals' : (newCases.length ? 'new_work_cases' : (caseOffset > 0 ? 'next_case_page' : 'due_questions')),
+      triggerReason: newSignals.length ? 'new_signals' : (newCases.length ? 'new_work_cases' : 'due_questions'),
     });
     if (res?.queued) {
       this.lastDiscoveryDispatchMs = nowMs;
@@ -247,7 +273,21 @@ export class AttentionScheduler {
       };
     }
 
-    // 5. Gather open questions & non-dream cognitive tensions with unprocessed evidence, reactivation signals, or due re-check
+    // 5. Gather open questions & non-dream cognitive tensions with unprocessed evidence, reactivation signals, or due re-check.
+    // Reuse the same foreground/quota admission check as preemptForForeground so we never dispatch and immediately abort in a 30s loop!
+    const activeRuns = this.platform.runtime?.activeRuns?.() || [];
+    const reflQuota = this._reflectionQuotaState();
+    if (reflQuota.quotaTight && activeRuns.length > 0) {
+      return {
+        polled: subRes.checked,
+        screened: 0,
+        dispatched: 0,
+        actions_dispatched: actionRes.dispatched,
+        dreams: dreamRes.dispatched,
+        skipped_reason: 'foreground_quota_tight',
+      };
+    }
+
     const candidates = collectIdleCandidates(this, nowMs);
 
     const l4ShadowMode = settings.l4_shadow_enabled === true;

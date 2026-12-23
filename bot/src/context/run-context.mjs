@@ -51,6 +51,7 @@ const roomEvent = message => ({
   ...(message.promptResponse ? { prompt_response: message.promptResponse } : {}),
   ...(message.promptAnswer ? { prompt_answer: message.promptAnswer } : {}),
   ...(message.card ? { card: message.card } : {}),
+  ...(message.delegatedBy ? { delegated_by: message.delegatedBy } : {}),
 });
 
 const wRoomOf = work => work?.origin_room || (work?.space?.kind === 'room' ? work.space : null);
@@ -229,12 +230,34 @@ function readPublicWindow({ runtime, job, inbox, conversation, runId, context, r
       .filter(event => event.type === 'message' && event.space?.id === roomId && Number.isSafeInteger(event.sequence))
       .map(event => event.sequence);
     const latestEnd = Math.max(runtime.platform.room.observationEnd(roomId, context.actor.id), ...currentRoomSeqs);
+    const HOT_CACHE_WINDOW_MS = 15 * 60_000;
     let prefixEnd, prefixSummary, tailMessages = [];
     if (!locked) {
       const snapshot = runtime.platform.room.publicHistory(roomId, context.actor.id, latestEnd);
-      history = snapshot.messages.map(roomEvent);
-      prefixSummary = snapshot.summary;
-      prefixEnd = snapshot.end;
+      const conv = inbox.conversation(conversation.id);
+      const isHotCache = Boolean(conv?.last_model_call_at && (Date.now() - conv.last_model_call_at) < HOT_CACHE_WINDOW_MS);
+      const hasStickySummary = Boolean(isHotCache && Object.hasOwn(conv || {}, 'last_public_prefix_summary'));
+      const sticky = hasStickySummary ? conv.last_public_prefix_summary : undefined;
+      const stickySeq = sticky ? (sticky.sequence ?? null) : 0;
+      const dbSeq = snapshot.summary?.sequence ?? 0;
+      // Preserve hot cross-run KV cache prefix when another Bot advanced the DB summary recently:
+      // keep the prior summary anchor so [system, staticPrefix, prefix, suffix] stays byte-stable
+      // and strictly append-only until cold (>=15m) or until compaction adopts the newer DB summary.
+      const canReuseSticky = hasStickySummary
+        && Number.isSafeInteger(stickySeq)
+        && stickySeq >= 0
+        && stickySeq <= latestEnd
+        && stickySeq < dbSeq
+        && (sticky === null || (sticky && typeof sticky.summary === 'string'));
+      if (canReuseSticky) {
+        prefixSummary = sticky;
+        prefixEnd = latestEnd;
+        history = runtime.platform.room.publicMessagesRange(roomId, context.actor.id, stickySeq, latestEnd).messages.map(roomEvent);
+      } else {
+        history = snapshot.messages.map(roomEvent);
+        prefixSummary = snapshot.summary;
+        prefixEnd = snapshot.end;
+      }
     } else {
       prefixEnd = run.public_prefix_end;
       prefixSummary = run.public_prefix_summary ?? null;
@@ -257,6 +280,16 @@ function readPublicWindow({ runtime, job, inbox, conversation, runId, context, r
         if (!eventId) return null;
         const row = runtime.platform.room.messageRow?.get(eventId);
         return Number.isSafeInteger(row?.sequence) ? row.sequence : null;
+      },
+      adoptStoredSummary: currentSummary => {
+        const storedSummary = runtime.platform.store.get('room-public-history', roomId);
+        if (!storedSummary || !Number.isSafeInteger(storedSummary.sequence)) return null;
+        const curSeq = currentSummary?.sequence ?? 0;
+        if (storedSummary.sequence <= curSeq || storedSummary.sequence > publicRoom.end) return null;
+        const nextHistory = runtime.platform.room.publicMessagesRange(roomId, context.actor.id, storedSummary.sequence, publicRoom.end)
+          .messages.map(roomEvent);
+        publicRoom.onSummaryUpdated?.(storedSummary);
+        return { history: nextHistory, summary: storedSummary };
       },
       advancePrefix: (nextEnd, currentSummary) => {
         const targetEnd = Math.min(latestEnd, Math.max(publicRoom.end, Number(nextEnd) || 0));

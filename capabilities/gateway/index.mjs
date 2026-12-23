@@ -505,7 +505,16 @@ async function serveGatewayApi(req, res, path, params, services) {
       reject('updating', 'Summon Bot is being updated', 503);
     }
   }
-  const result = await api(req.method, path, params, body, req.headers['x-summon-client-id']);
+  const clientHeaders = [
+    req.headers['x-summon-client-id'],
+    req.headers['x-client-id'],
+    req.headers['idempotency-key'],
+    req.headers['x-idempotency-key'],
+  ].filter(v => v !== undefined);
+  if (clientHeaders.length > 1 && new Set(clientHeaders).size > 1) {
+    reject('client_id_conflict', 'Client request ID headers do not match', 409);
+  }
+  const result = await api(req.method, path, params, body, clientHeaders[0]);
   if (result === undefined) reject('not_found', 'Route not found', 404);
   if (Buffer.isBuffer(result.bytes)) {
     res.writeHead(200, result.headers);

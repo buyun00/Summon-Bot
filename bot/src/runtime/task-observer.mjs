@@ -36,7 +36,7 @@ const observerSystemPrompt = [
   '   注意：阶段内部的日常返修、专员互 @ 接力、常规单步报错自修、或群主刚刚自己说过正在处理的事，**严禁**触发 escalate_to_lead！',
   '3. `alert`（对象或 null，私有异常吹哨，仅投递给目标主责 Bot；默认必须为 null，极度克制）：',
   '   仅在确凿发现 `drift`（偏离目标/触红线/发布指纹错误）、`stall`（同一错误连撞 3+ 次死循环）、`conflict`（多写会话同时重叠修改同一文件/交付包）或 `scope_violation`（擅自缩水需求）时输出：',
-  '   `{"task_id":"<8位id>","severity":"warn"|"critical","kind":"drift"|"stall"|"conflict"|"scope_violation","summary":"具体证据（<=120字）","suggested_action":"steer"|"hard_redirect"|"ask_user"|"inspect"}`',
+  '   `{"task_id":"<8位id>","session_id":"<8位出错会话id>"|null,"severity":"warn"|"critical","kind":"drift"|"stall"|"conflict"|"scope_violation","summary":"具体证据（<=120字）","suggested_action":"steer"|"hard_redirect"|"ask_user"|"inspect"}`',
   '严格只输出单个合法 JSON 对象，不加 Markdown 代码块或任何额外解释：',
   '{"panel_updates":[],"escalate_to_lead":null,"alert":null}',
 ].join('\n');
@@ -680,20 +680,36 @@ export class TaskObserver {
       if (alert && typeof alert === 'object' && typeof alert.summary === 'string' && alert.summary.trim()) {
         const targetId = this.resolveTaskIdInRoom(tasks, alert.task_id);
         if (targetId) {
+          const targetTask = tasks.find(t => t.id === targetId) || null;
+          const rawAlertSess = typeof alert.session_id === 'string' ? alert.session_id.trim().toLowerCase() : '';
+          let taskSessionId = null;
+          if (rawAlertSess) {
+            // Restrict session_id matching strictly to sessions belonging to THIS targetTask so sibling tasks cannot cross-contaminate.
+            const taskOwnedIds = [...new Set(Array.isArray(targetTask?.session_ids) ? targetTask.session_ids : [])];
+            const matches = taskOwnedIds.filter(sid => String(sid).toLowerCase() === rawAlertSess || String(sid).toLowerCase().startsWith(rawAlertSess));
+            if (matches.length === 1) taskSessionId = matches[0];
+          }
+          if (!taskSessionId) {
+            const snapSid = sessionByTaskSnapshot.get(targetId) || null;
+            if (snapSid && (!Array.isArray(targetTask?.session_ids) || !targetTask.session_ids.length || targetTask.session_ids.includes(snapSid))) {
+              taskSessionId = snapSid;
+            }
+          }
           const kind = String(alert.kind || 'drift');
           const severity = alert.severity === 'critical' ? 'critical' : 'warn';
-          const alertKey = `${targetId}:${kind}`;
+          const alertKey = `${targetId}:${taskSessionId || 'task'}:${kind}`;
           const lastAlertAt = track.lastAlertAtByKind.get(alertKey) || 0;
           if (severity === 'critical' || Date.now() - lastAlertAt >= ALERT_COOLDOWN_MS) {
             track.lastAlertAtByKind.set(alertKey, Date.now());
-            const taskSessionId = sessionByTaskSnapshot.get(targetId) || null;
             // Opportunistically record counterexample / open question from TaskObserver alert and link its ID to task.alert for automatic closure.
             let linkedOpenQuestionId = null;
             try {
+              const sessTag = taskSessionId ? `（会话 ${String(taskSessionId).slice(0, 8)}）` : '';
               const oq = this.platform.cognitionStore?.upsertOpenQuestion?.({
-                decision_impact: `避免任务「${tasks.find(t => t.id === targetId)?.title || targetId.slice(0, 8)}」同类 ${kind} 问题复发`,
+                decision_impact: `避免任务「${targetTask?.title || targetId.slice(0, 8)}」${sessTag}同类 ${kind} 问题复发`,
                 unresolved_reason: alert.summary.trim(),
                 related_case_ids: [this.platform.cognitionStore.workCaseIdForGoal(targetId)],
+                ...(taskSessionId ? { target_session_id: taskSessionId } : {}),
                 room_id: track.roomId,
                 capability_tags: [kind, severity],
                 rework_count: 1,

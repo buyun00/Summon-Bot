@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { fail } from '../shared/validation.mjs';
 import { detectPlaintextSecret, redactText } from '../shared/redaction.mjs';
 import { identity } from '../platform/contract.mjs';
-import { list, identifier, references, normalizeCard, normalizeDeliveryMeta, rowMessage } from './message-data.mjs';
+import { list, identifier, references, normalizeCard, normalizeDeliveryMeta, normalizeDelegatedBy, rowMessage } from './message-data.mjs';
 import { normalizePrompt, normalizePromptResponse } from './prompts.mjs';
 
 function readMessageContent(input, actor, room, readMessage, redact) {
@@ -135,10 +135,14 @@ export class MessageWriter {
         ? (options.senderName || options.webhookName || card?.source_room_name || card?.title || '系统动态')
         : this.store.get('platform-bots', actor)?.name || null;
     const deliveryMeta = normalizeDeliveryMeta(input.delivery_meta || card?.delivery_meta);
+    const delegatedBy = actor === 'user'
+      ? normalizeDelegatedBy(input.delegated_by ?? input.delegatedBy ?? options.delegatedBy)
+      : undefined;
     const message = this.store.save('messages', {
       id: eventId, kind: 'message', roomId: id, senderId: actor,
       ...(senderName ? { senderName } : {}),
       author: actor === 'system' ? { kind: 'platform', id: 'platform' } : identity(actor),
+      ...(delegatedBy ? { delegatedBy } : {}),
       content, ...(trimmedDetails ? { details: trimmedDetails } : {}),
       attachments, references: refs, mentions,
       replyTo: parent?.id ?? null, ...(parent ? { replyAuthorId: parent.senderId } : {}),

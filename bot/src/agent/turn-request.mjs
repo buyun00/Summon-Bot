@@ -319,6 +319,17 @@ export function recordInjection(turn) {
         patch.public_prefix_summary = turn.boundary.publicRoom.usedSummary;
       }
       if (Object.keys(patch).length) inbox.putRun({ id: runId, ...patch });
+      const usedSummary = turn.boundary.publicRoom.usedSummary ?? null;
+      const conv = inbox.conversation(turn.conversation.id);
+      const prevThrough = conv?.last_public_prefix_summary?.through ?? null;
+      const nextThrough = usedSummary?.through ?? null;
+      if (!Object.hasOwn(conv || {}, 'last_public_prefix_summary') || prevThrough !== nextThrough) {
+        inbox.putConversation({
+          id: turn.conversation.id,
+          last_public_prefix_summary: usedSummary,
+          last_public_prefix_at: Date.now(),
+        });
+      }
     }
     for (const message of turn.appendAtFetch) inbox.append(runId, message);
     if (turn.compactPlan && !turn.compactPlan.persisted) {

@@ -161,6 +161,7 @@ export function normalizeRoomMessage(event) {
     ...(event.prompt_response || event.promptResponse ? { prompt_response: event.prompt_response ?? event.promptResponse } : {}),
     ...(event.prompt_answer || event.promptAnswer ? { prompt_answer: event.prompt_answer ?? event.promptAnswer } : {}),
     ...(event.card ? { card: event.card } : {}),
+    ...(event.delegated_by || event.delegatedBy ? { delegated_by: event.delegated_by ?? event.delegatedBy } : {}),
   };
 }
 
@@ -168,8 +169,13 @@ export function formatRoomMessage(event, displayName, { includeDetails = false }
   const msg = normalizeRoomMessage(event);
   const timeStr = formatChatTime(msg.time);
   const userName = typeof displayName === 'string' && displayName.trim() ? displayName.trim() : '用户';
+  const delegateLabel = msg.delegated_by
+    ? (typeof msg.delegated_by === 'string'
+      ? msg.delegated_by
+      : (msg.delegated_by.label || msg.delegated_by.id || '代理'))
+    : null;
   const speaker = msg.author?.kind === 'user'
-    ? userName
+    ? (delegateLabel ? `${userName} [代理: ${delegateLabel}]` : userName)
     : msg.author?.kind === 'platform'
       ? '系统'
       : msg.sender_name

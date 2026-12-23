@@ -321,11 +321,11 @@ function recordFeedback(platform, existing, saved, goalScopeChanged, args = {}) 
 
   const postCompletionAdoption = status === 'completed' && existing?.status === 'completed' && args.user_adopted === true && Boolean(userMessageId);
   if (status === 'completed' && (existing?.status !== 'completed' || postCompletionAdoption)) {
-    // #21: Verify user_message_id actually belongs to a real user message in this room before recording 'adopted'!
+    // #21: Verify user_message_id actually belongs to a direct user message (not a delegated proxy) in this room before recording 'adopted'!
     const verifiedUserMsg = args.user_adopted === true && userMessageId
       ? (() => {
           const msg = platform.room?.getMessage?.(userMessageId) || platform.store?.get?.('messages', userMessageId);
-          return (msg && msg.senderId === 'user' && msg.roomId === saved.room_id) ? msg : null;
+          return (msg && msg.senderId === 'user' && !msg.delegatedBy && msg.roomId === saved.room_id) ? msg : null;
         })()
       : null;
     const explicitAdoption = Boolean(verifiedUserMsg);

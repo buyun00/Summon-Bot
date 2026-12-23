@@ -172,6 +172,14 @@ export class Deliveries {
     return this.#cleanup.roomStopEpoch(roomId);
   }
 
+  isRoomStopped(roomId) {
+    return this.#cleanup.isRoomStopped(roomId);
+  }
+
+  clearRoomStopped(roomId) {
+    return this.#cleanup.clearRoomStopped(roomId);
+  }
+
   bumpRoomStopEpoch(roomId) {
     return this.#cleanup.bumpRoomStopEpoch(roomId);
   }
@@ -185,8 +193,12 @@ export class Deliveries {
   }
 
   queueMessage(message) {
-    if (message.senderId === 'user') this.noteRoomActivity(message.roomId, 'user_message', { messageId: message.id });
-    else if (message.senderId && message.senderId !== 'system') this.noteRoomActivity(message.roomId, 'bot_message', { messageId: message.id });
+    if (message.senderId === 'user') {
+      this.clearRoomStopped(message.roomId);
+      this.noteRoomActivity(message.roomId, 'user_message', { messageId: message.id });
+    } else if (message.senderId && message.senderId !== 'system') {
+      this.noteRoomActivity(message.roomId, 'bot_message', { messageId: message.id });
+    }
     this.queueEvent(messageEvent(message));
   }
 

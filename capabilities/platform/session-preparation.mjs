@@ -98,8 +98,12 @@ function prepareResources(platform, args, context, project_room, engine, callId,
     }
   }
   const inherited = context.session?.workspace?.path;
+  const parentReadOnly = context.session?.access === 'read' || context.session?.internal_deep_discuss === true;
+  if (parentReadOnly && args.access === 'write') {
+    reject('parent_session_read_only', '只读父会话禁止派生写型子会话', 403);
+  }
   const isInternalDeep = args.internal_deep_discuss === true;
-  const isReadOnlyOpen = isInternalDeep || args.access === 'read';
+  const isReadOnlyOpen = isInternalDeep || args.access === 'read' || parentReadOnly;
   const primaryDefault = roomWs.attachedWorkspaces[0]?.id || roomWs.roomWorkspace?.id || null;
   const fallbackWorkspace = platform.workspaceRecords()[0]?.id;
   const workspaceSelection = args.workspace ?? (inherited || primaryDefault || fallbackWorkspace);
@@ -154,7 +158,13 @@ function selectModel(platform, args, context, actor, engine) {
 }
 
 function sessionPolicy(platform, args, context, { actor, origin_room, engine, workspace, experimentRecord = null }) {
-  const access = args.access === 'read' || args.access === 'write' ? args.access : null;
+  const parentReadOnly = context.session?.access === 'read' || context.session?.internal_deep_discuss === true;
+  if (parentReadOnly && args.access === 'write') {
+    reject('parent_session_read_only', '只读父会话禁止派生写型子会话', 403);
+  }
+  const access = parentReadOnly
+    ? 'read'
+    : (args.access === 'read' || args.access === 'write' ? args.access : null);
   const explicitTaskId = typeof args.task_id === 'string' && args.task_id.trim() ? args.task_id.trim() : (context.session?.task_id || null);
   const experimentId = experimentRecord?.experiment_id
     || (typeof args.experiment_id === 'string' && args.experiment_id.trim() ? args.experiment_id.trim() : (context.session?.experiment_id || null));
@@ -294,8 +304,8 @@ function createSession(platform, args, context, call, {
       ...(explicitTaskId ? { task_id: explicitTaskId } : {}),
       pending_input: [],
       created_at: nowIso, updated_at: nowIso,
-      ...(roomWorkspace ? { room_workspace: { id: roomWorkspace.id, name: roomWorkspace.name, path: roomWorkspace.path, write: roomWorkspace.write !== false } } : {}),
-      ...(attachedWorkspaces.length ? { attached_workspaces: attachedWorkspaces.map(w => ({ id: w.id, name: w.name, path: w.path, write: w.write !== false })) } : {}),
+      ...(roomWorkspace ? { room_workspace: { id: roomWorkspace.id, name: roomWorkspace.name, path: roomWorkspace.path, write: access === 'read' ? false : roomWorkspace.write !== false } } : {}),
+      ...(attachedWorkspaces.length ? { attached_workspaces: attachedWorkspaces.map(w => ({ id: w.id, name: w.name, path: w.path, write: access === 'read' ? false : w.write !== false })) } : {}),
       ...(mountedWorkspaces.length ? { mounted_workspaces: mountedWorkspaces } : {}),
       execution_actor: actor, submitted_by: actor, model, model_binding: binding,
       instructions: sharing ? '' : context.session?.instructions ?? bot?.instructions ?? '',

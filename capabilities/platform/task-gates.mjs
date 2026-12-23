@@ -109,6 +109,9 @@ export function evaluateRelease(platform, tasksInRoom, { roomId, task, releaseMe
   if (msg.senderId !== 'user') {
     return { approved: false, code: 'release_unauthorized_sender', reason: 'Only the user can release a stage gate' };
   }
+  if (msg.delegatedBy) {
+    return { approved: false, code: 'release_delegated_not_allowed', reason: 'Delegated proxy messages cannot release a locked stage gate; direct user confirmation is required' };
+  }
   const lockMs = Date.parse(task.gate.locked_at || 0) || 0;
   const msgMs = Date.parse(msg.createdAt || 0) || 0;
   if (lockMs > 0 && msgMs < lockMs) {

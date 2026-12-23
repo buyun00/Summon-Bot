@@ -6,7 +6,8 @@ export function buildDiscoveryDirectory(resolver, {
   roomId = null,
   sinceIso = null,
   afterId = null,
-  caseOffset = 0,
+  caseCursorAt = null,
+  caseCursorId = null,
   caseLimit = 25,
   includeLowEnergy = true,
   allowCrossRoom = true,
@@ -17,8 +18,10 @@ export function buildDiscoveryDirectory(resolver, {
   // 1. Recent signals since cursor (ascending oldest-first page of 80 so backlog > 80 is NEVER skipped!)
   const { recentSignals, signalsHasMore, signalsCursorAt, signalsCursorId } = discoverSignals({ resolver, sinceIso, afterId, roomId, roomVisible });
 
-  // 2. Work cases catalog (BOTH successes & failures/rework; paginated, never hides successful cases!)
-  const { allCases, safeOffset, safeLimit, workCasesCatalog } = discoverWorkCases({ resolver, roomId, caseOffset, caseLimit, actor, allowCrossRoom });
+  // 2. Incremental work cases catalog (ascending oldest-first cursor so updates > 25 are NEVER skipped and stale history is never re-paged!)
+  const { allCases, workCasesCatalog, casesHasMore, casesCursorAt, casesCursorId } = discoverWorkCases({
+    resolver, roomId, sinceIso, caseCursorAt, caseCursorId, caseLimit, actor, allowCrossRoom,
+  });
 
   // 3. Open & waiting questions (no score threshold exclusion!)
   const openQuestions = discoverQuestions(resolver, roomId, roomVisible);
@@ -26,8 +29,8 @@ export function buildDiscoveryDirectory(resolver, {
   // 4. Tensions catalog (active + low-energy/expired non-dismissed historical items so new capabilities can rediscover old goals!)
   const tensionsCatalog = discoverTensions({ resolver, actor, roomId, includeLowEnergy, nowMs });
 
-  // 5. Recent claims, counterexamples, and prior decisions with uncalibrated predictions/behavioral facts
-  const { claimsList, priorDecisions } = discoverClaimsAndDecisions({ resolver, roomId, actor, allowCrossRoom });
+  // 5. Recent claims, counterexamples, prior decisions, and recently evaluated evidence refs (dedup guard!)
+  const { claimsList, priorDecisions, recentlyEvaluatedRefs } = discoverClaimsAndDecisions({ resolver, roomId, actor, allowCrossRoom, nowMs });
 
   // 6. Active standing mandates
   const activeMandates = discoverMandates(resolver, roomId);
@@ -42,17 +45,19 @@ export function buildDiscoveryDirectory(resolver, {
     signals_cursor_at: signalsCursorAt,
     signals_cursor_id: signalsCursorId,
     work_cases_catalog: {
-      total: allCases.length,
-      offset: safeOffset,
-      limit: safeLimit,
-      has_more: safeOffset + safeLimit < allCases.length,
-      next_offset: safeOffset + safeLimit < allCases.length ? safeOffset + safeLimit : null,
+      total_historical: allCases.length,
+      incremental_count: workCasesCatalog.length,
+      has_more: casesHasMore,
+      cursor_at: casesCursorAt,
+      cursor_id: casesCursorId,
+      note: '按更新时间升序展示游标以来新增或更新的工作案例（超过本页上限自动续页，更早历史按需调 find/read 查阅）。',
       items: workCasesCatalog,
     },
     open_questions: openQuestions,
     tensions_catalog: tensionsCatalog,
     claims_and_counterexamples: claimsList,
     prior_decisions_with_predictions: priorDecisions,
+    recently_evaluated_refs: recentlyEvaluatedRefs,
     active_mandates: activeMandates,
     memory_handles: {
       ...(hostProfileSnap?.content ? {
@@ -102,12 +107,36 @@ function discoverSignals({ resolver, sinceIso, afterId, roomId, roomVisible }) {
   return { recentSignals, signalsHasMore, signalsCursorAt, signalsCursorId };
 }
 
-function discoverWorkCases({ resolver, roomId, caseOffset, caseLimit, actor, allowCrossRoom }) {
+function discoverWorkCases({ resolver, roomId, sinceIso, caseCursorAt, caseCursorId, caseLimit, actor, allowCrossRoom }) {
   const allCases = (resolver.cognitionStore.listWorkCases?.({ room_id: roomId || null, limit: 500 }) || [])
     .filter(wc => resolver.canAccessWorkCase(wc, { actor, roomId, allowCrossRoom }));
-  const safeOffset = Math.max(0, Number(caseOffset) || 0);
-  const safeLimit = Math.max(1, Math.min(60, Number(caseLimit) || 25));
-  const workCasesCatalog = allCases.slice(safeOffset, safeOffset + safeLimit).map(wc => {
+  const safeLimit = Math.max(1, Math.min(30, Number(caseLimit) || 25));
+  const tsOf = wc => String(wc.updated_at || wc.created_at || '');
+  const effectiveCursorAt = caseCursorAt || sinceIso || null;
+  let selectedCases;
+  let casesHasMore = false;
+  if (!effectiveCursorAt) {
+    // Initial cold boot: take the 15 most recently updated cases (ordered oldest-first) without paging 198 ancient items.
+    selectedCases = [...allCases]
+      .sort((a, b) => tsOf(b).localeCompare(tsOf(a)) || String(b.id || '').localeCompare(String(a.id || '')))
+      .slice(0, Math.min(15, safeLimit))
+      .reverse();
+  } else {
+    const newerAsc = allCases
+      .filter(wc => {
+        const ts = tsOf(wc);
+        if (ts > effectiveCursorAt) return true;
+        if (ts === effectiveCursorAt && caseCursorId && String(wc.id || '') > String(caseCursorId)) return true;
+        return false;
+      })
+      .sort((a, b) => tsOf(a).localeCompare(tsOf(b)) || String(a.id || '').localeCompare(String(b.id || '')));
+    casesHasMore = newerAsc.length > safeLimit;
+    selectedCases = casesHasMore ? newerAsc.slice(0, safeLimit) : newerAsc;
+  }
+  const lastCase = selectedCases.length ? selectedCases[selectedCases.length - 1] : null;
+  const casesCursorAt = lastCase ? tsOf(lastCase) : null;
+  const casesCursorId = lastCase ? lastCase.id : null;
+  const workCasesCatalog = selectedCases.map(wc => {
     const canSeeRoom = resolver.canActorReadRoom(actor, wc.room_id);
     const roomRec = canSeeRoom && wc.room_id ? resolver.platform.store.get('rooms', wc.room_id) : null;
     return {
@@ -127,7 +156,7 @@ function discoverWorkCases({ resolver, roomId, caseOffset, caseLimit, actor, all
       updated_at: wc.updated_at || wc.created_at,
     };
   });
-  return { allCases, safeOffset, safeLimit, workCasesCatalog };
+  return { allCases, workCasesCatalog, casesHasMore, casesCursorAt, casesCursorId };
 }
 
 function discoverQuestions(resolver, roomId, roomVisible) {
@@ -196,7 +225,7 @@ function discoverTensions({ resolver, actor, roomId, includeLowEnergy, nowMs }) 
   return tensionsCatalog;
 }
 
-function discoverClaimsAndDecisions({ resolver, roomId, actor, allowCrossRoom }) {
+function discoverClaimsAndDecisions({ resolver, roomId, actor, allowCrossRoom, nowMs = Date.now() }) {
   const claimsList = (resolver.cognitionStore.listClaims?.({ status: 'active', room_id: roomId || null }) || [])
     .filter(c => resolver.canAccessClaim(c, { actor, roomId, allowCrossRoom }))
     .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')))
@@ -207,7 +236,7 @@ function discoverClaimsAndDecisions({ resolver, roomId, actor, allowCrossRoom })
       subject: c.subject,
       scope: c.scope,
       visibility: c.visibility || (c.source_room_id ? 'domain_private' : 'shared_signal'),
-      allowed_reuse: Boolean(c.allowed_reuse || c.visibility === 'shared_signal'),
+      allowed_reuse: c.allowed_reuse === true,
       proposition: c.proposition,
       confidence: c.confidence,
       capability_tags: c.capability_tags || [],
@@ -216,21 +245,47 @@ function discoverClaimsAndDecisions({ resolver, roomId, actor, allowCrossRoom })
       updated_at: c.updated_at,
     }));
 
-  const priorDecisions = (resolver.cognitionStore.listDecisions?.({ room_id: roomId || null, limit: 30 }) || [])
-    .filter(d => !d.shadow && d.decision_type !== 'l4_shadow')
-    .map(d => ({
-      id: d.id,
-      decision_type: d.decision_type,
-      chosen_option: d.chosen_option,
-      stop_reason: d.stop_reason,
-      rationale: d.rationale,
-      prediction: d.prediction || null,
-      behavioral_facts: d.behavioral_facts || [],
-      outcomes: d.outcomes || [],
-      calibrated_confidence: d.calibrated_confidence,
-      created_at: d.created_at,
-    }));
-  return { claimsList, priorDecisions };
+  // Scan ALL non-shadow decisions (not capped at 60) so dense silent decisions cannot evict recent investigations from recentlyEvaluatedRefs.
+  const allNonShadowDecisions = (resolver.cognitionStore.listDecisions?.({ room_id: roomId || null }) || [])
+    .filter(d => !d.shadow && d.decision_type !== 'l4_shadow');
+  const priorDecisions = allNonShadowDecisions.slice(0, 30).map(d => ({
+    id: d.id,
+    decision_type: d.decision_type,
+    chosen_option: d.chosen_option,
+    stop_reason: d.stop_reason,
+    rationale: d.rationale,
+    prediction: d.prediction || null,
+    behavioral_facts: d.behavioral_facts || [],
+    outcomes: d.outcomes || [],
+    calibrated_confidence: d.calibrated_confidence,
+    created_at: d.created_at,
+  }));
+
+  // Surface recently evaluated evidence refs (last 7 days, filtering out empty-ref silent decisions first).
+  const cutoffMs = nowMs - 7 * 24 * 3_600_000;
+  const seenRefs = new Map();
+  for (const d of allNonShadowDecisions) {
+    if (!Array.isArray(d.evidence_refs) || !d.evidence_refs.length) continue;
+    const createdMs = Date.parse(d.created_at || 0) || 0;
+    if (createdMs && createdMs < cutoffMs) break;
+    for (const ref of d.evidence_refs) {
+      const sid = String(ref?.source_id || ref?.id || '').trim();
+      if (!sid) continue;
+      const sk = String(ref?.source_kind || ref?.kind || 'tool_result').trim();
+      const key = `${sk}:${sid}`;
+      if (seenRefs.has(key)) continue;
+      seenRefs.set(key, {
+        source_kind: sk,
+        source_id: sid,
+        last_option: d.chosen_option || 'silent',
+        stop_reason: d.stop_reason || null,
+        decided_at: d.created_at || null,
+      });
+      if (seenRefs.size >= 40) break;
+    }
+    if (seenRefs.size >= 40) break;
+  }
+  return { claimsList, priorDecisions, recentlyEvaluatedRefs: [...seenRefs.values()] };
 }
 
 function discoverMandates(resolver, roomId) {

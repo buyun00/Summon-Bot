@@ -259,11 +259,16 @@ function sessionResult(sessions, name, result, args, context, record, trackedAct
       if (openedSess?.access) trackedActivity.access = openedSess.access;
     }
   }
-  if (name === 'open_session' && result?.target && context.actor.kind === 'bot' && Array.isArray(context.origin?.event_ids)) {
+  const wakeupOutcomeTarget = result?.target || (args.target?.kind === 'session' ? args.target : null);
+  if ((name === 'open_session' || name === 'send_input' || name === 'stop_session')
+      && wakeupOutcomeTarget && context.actor.kind === 'bot' && Array.isArray(context.origin?.event_ids)) {
+    const outcome = name === 'open_session'
+      ? 'opened_session'
+      : (name === 'send_input' ? 'continued_session' : 'stopped_session');
     for (const sourceEventId of context.origin.event_ids) {
       sessions.deliveries.recordWakeupOutcome(sourceEventId, context.actor.id, {
-        outcome: 'opened_session',
-        outcome_ref: result.target,
+        outcome,
+        outcome_ref: wakeupOutcomeTarget,
       });
     }
   }
@@ -278,8 +283,12 @@ function sessionResult(sessions, name, result, args, context, record, trackedAct
     if (name === 'open_session' || name === 'send_input') {
       sessions.tasks.onRoomActivity(execRoomId, 'session', linkedTask?.id || args.task_id || null);
     }
-    if ((name === 'send_input' || name === 'stop_session') && linkedTask?.alert && !linkedTask.alert.resolved) {
-      sessions.tasks.resolveAlert(linkedTask.id);
+    if ((name === 'send_input' || name === 'stop_session') && targetSessionId && linkedTask?.alert && !linkedTask.alert.resolved) {
+      // Only match alerts belonging to THIS session: send_input acknowledges intervention while stop_session resolves.
+      sessions.tasks.resolveAlert(linkedTask.id, {
+        sessionId: targetSessionId,
+        action: name === 'stop_session' ? 'resolve' : 'acknowledge',
+      });
     }
   }
   sessions.emit('execution', { call_id: record.id });
