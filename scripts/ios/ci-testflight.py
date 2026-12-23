@@ -181,9 +181,9 @@ def daily_external(api, app_id, internal, groups):
     members = {item['id'] for item in records(api, '/v1/betaGroups/' + internal['id'] + '/relationships/builds?limit=200')}
     path = query('/v1/builds', **{
         'filter[app]': app_id, 'filter[preReleaseVersion.platform]': 'IOS',
-        'include': 'preReleaseVersion,buildBetaDetail,betaAppReviewSubmission', 'limit': 200,
+        'include': 'preReleaseVersion,betaAppReviewSubmission', 'limit': 200,
     })
-    latest = None
+    candidates = []
     for page in pages(api, path):
         included = {(item['type'], item['id']): item['attributes'] for item in page.get('included', [])}
         # Count successful submissions even if the build has since expired or left the group.
@@ -196,19 +196,20 @@ def daily_external(api, app_id, internal, groups):
             attrs = build['attributes']
             if build['id'] not in members or attrs['expired'] or attrs['processingState'] != 'VALID':
                 continue
-            detail = included['buildBetaDetails', relationship_id(build, 'buildBetaDetail')]
-            if detail['internalBuildState'] != 'IN_BETA_TESTING':
-                continue
             version = included['preReleaseVersions', relationship_id(build, 'preReleaseVersion')]['version']
             number = attrs['version']
             key = (tuple(map(int, version.split('.'))), tuple(map(int, number.split('.'))))
-            if latest is None or key > latest[0]:
-                latest = (key, build['id'], version, number, detail['externalBuildState'])
+            candidates.append((key, build['id'], version, number))
 
-    if latest is None:
+    # Apple can include just 50 beta details on a 200-build page. Read the exact candidate.
+    for _, build_id, version, number in sorted(candidates, reverse=True):
+        detail = api('/v1/builds/' + urllib.parse.quote(build_id, safe='') + '/buildBetaDetail')['data']['attributes']
+        if detail['internalBuildState'] == 'IN_BETA_TESTING':
+            break
+    else:
         return 'No active internal TestFlight builds.'
     # Select before checking review state so an older build is never submitted as a fallback.
-    _, build_id, version, number, state = latest
+    state = detail['externalBuildState']
     label = f'Summon Bot {version} ({number})'
     if state != 'READY_FOR_BETA_SUBMISSION':
         return f'{label} skipped. External TestFlight state: {state}.'
