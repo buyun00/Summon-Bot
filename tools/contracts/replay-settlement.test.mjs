@@ -1,6 +1,27 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { settled } from '../replay/observe.mjs';
+import { requestPurpose } from '../replay/server.mjs';
+import { scriptedBackground } from '../replay/scripted-background.mjs';
+
+test('the reflection connection preserves distinct supervisor, discovery and reflection protocols', () => {
+  const msg = data => ({ role: 'user', content: JSON.stringify(data) });
+  const run = { note() {}, spec: {} };
+  const route = messages => requestPurpose('reflection', messages);
+  const answer = messages => scriptedBackground(run, { bot: 'global', purpose: route(messages), request: { messages } });
+  const anchor = msg({ type: 'tension_supervisor_anchor', room_id: 'r' });
+  const delta = { type: 'tension_supervisor_delta', room_id: 'r', tasks: [], recent_messages: [],
+    triggers: [{ id: 'a', kind: 'normal_completion_audit' }] };
+  const review = [anchor, msg(delta)];
+  assert.equal(route(review), 'tension_supervisor');
+  assert.equal(JSON.parse(answer(review).text).verdict, 'ok');
+  assert.throws(() => answer([anchor, msg({ ...delta, room_id: 'other' })]), /matching room/);
+  const hub = [...review, msg({ ...delta, triggers: [{ id: 'b', kind: 'hub_user_directive', from_hub: true }] })];
+  assert.equal(route(hub), 'tension_supervisor_hub');
+  assert.ok(JSON.parse(answer(hub).text).hub_reply.summary);
+  assert.equal(route([msg({ type: 'discovery_input' })]), 'discovery');
+  assert.throws(() => answer([msg({ type: 'reflection_input' })]), /no problem identity/);
+});
 
 function fixture() {
   const bots = { lead: 'lead-id', peer: 'peer-id' };

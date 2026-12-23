@@ -5,6 +5,19 @@ import { requireThat } from './scenarios.mjs';
 // its own input before this point. An unrecognized conversation still fails the case.
 export function scriptedBackground(run, { bot, purpose, request }) {
   const reply = data => ({ text: JSON.stringify(data) });
+  if (purpose === 'tension_supervisor' || purpose === 'tension_supervisor_hub') {
+    const inputs = facts(request.messages);
+    const anchor = inputs.findLast(f => f.type === 'tension_supervisor_anchor');
+    const delta = inputs.findLast(f => f.type === 'tension_supervisor_delta');
+    requireThat(bot === 'global' && anchor?.room_id && anchor.room_id === delta?.room_id &&
+      Array.isArray(delta.tasks) && Array.isArray(delta.recent_messages) &&
+      Array.isArray(delta.triggers) && delta.triggers.length && delta.triggers.every(t => t.id && t.kind &&
+        (t.from_hub === true) === (purpose === 'tension_supervisor_hub')),
+      'behavior', 'Supervisor requires a matching room anchor, delta and scoped triggers');
+    run.note('supervisor.input', { bot, room: delta.room_id, triggers: delta.triggers.map(t => t.kind) });
+    return reply({ verdict: 'ok', open_concerns: [], watches: [], predictions: [], rejected_routes: [],
+      ...(purpose === 'tension_supervisor_hub' ? { hub_reply: { summary: 'Review complete.' } } : {}) });
+  }
   if (purpose === 'discovery') {
     const input = facts(request.messages).findLast(f => f.type === 'discovery_input');
     requireThat(input?.batch_id && input.trigger_reason && input.directory?.as_of &&
