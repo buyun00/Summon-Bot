@@ -139,7 +139,7 @@ export function objectDecision({ args, context, platform, actor }) {
           decision_id: saved.id,
           task_id: saved.goal_id || null,
           summary: `同伴对方案「${saved.ai_introduced_choice}」提出独立异议：${latestObj?.impact || ''}${latestObj?.alternative ? `（替代方案：${latestObj.alternative}）` : ''}`,
-          guidance: `请立即核对这份独立异议并对照用户原话与在途工作；若在途 ADE 方向受影响，可通过 send_input(kind:"steer") 收缩范围/转向，或先 stop_session 止损。`,
+          guidance: `请立即核对这份独立异议并对照用户原话与在途工作；若在途 ADE 方向受影响，可通过 summon_send_input(kind:"steer") 收缩范围/转向，或先 stop_session 止损。`,
           revision: saved.objections?.length || 1,
         });
       }

@@ -158,7 +158,7 @@ export const workTools = [
       source_kind: { type: 'string', enum: ['user', 'task', 'mandate', 'autonomous'], description: 'Optional execution source ("mandate" when running under a confirmed standing mandate).' },
       mandate_id: { type: 'string', description: 'Active standing mandate id when executing authorized autonomous/mandate work.' },
       mandate_version: { type: 'integer', description: 'Confirmed version of the standing mandate.' },
-      experiment_id: { type: 'string', description: 'Prepared experiment_id returned by manage_field({action:"prepare_experiment"}). Transitions prepared -> running upon launch.' },
+      experiment_id: { type: 'string', description: 'Prepared experiment_id returned by summon_manage_field({action:"prepare_experiment"}). Transitions prepared -> running upon launch.' },
       resource_refs: { type: 'array', items: mRef, description: 'Optional file/workspace_file refs (images, screenshots, reference art, audio/video/PDF) handed off natively or as read-only host paths to the work engine.' },
       work_summary: text,
       first_feedback_point: { type: 'string', description: 'Optional first observable milestone or artifact worth checking before full-scale expansion.' },

@@ -153,6 +153,10 @@ export function createStreamLifecycle({ provider, model, signal, deadline, secre
   };
   const recordFailure = (message, rawErrorText = '') => {
     if (!state.record || signal.aborted) return;
+    // Some SDKs throw before onResponse and expose only "400: {...}".
+    // Only interpret a leading protocol status, never numbers in the body.
+    const status = /^\s*(?:HTTP(?:\/\d(?:\.\d)?)?\s+)?(400|404|422)(?=[:\s]|$)/i.exec(rawErrorText);
+    if (!state.record.httpStatus && status) state.record.httpStatus = Number(status[1]);
     const http = state.record.httpStatus;
     const errText = [rawErrorText, state.fetchErrorText, message?.errorMessage, state.record.error].filter(Boolean).join('\n');
     if (state.record.sentImageCount > 0 && isVisionUnsupportedError(http, errText)) {
@@ -199,6 +203,7 @@ export function createStreamLifecycle({ provider, model, signal, deadline, secre
 
 export function handleStreamFailure({ model, output, signal, started, state, cleanError, decorateError, recordFailure, persist, error }) {
   if (!state.ended) {
+    if (state.record && Number.isInteger(error?.status)) state.record.httpStatus ??= error.status;
     const message = decorateError(cleanError(error)), cancelled = signal.aborted;
     if (state.record) {
       if (state.wireUsage) Object.assign(state.record, reportedUsage(providerUsage(state.wireUsage, model.api)), { usageSource: state.usageSource });

@@ -204,7 +204,7 @@ export class Files {
             content_status: 'image_input_unsupported',
             next_cursor: null,
             message: '当前用途绑定的模型连接未通过视觉能力支持，无法直接查看工作区图片。',
-            delegate_hint: `请更换支持多模态看图的主聊天模型，或调用 open_session({ resource_refs: [{ kind: "workspace_file", workspace_id: "${args.ref?.id || ''}", path: "${file.path}" }], input: "..." }) 交给支持视觉的工作引擎查看。`,
+            delegate_hint: `请更换支持多模态看图的主聊天模型，或调用 summon_open_session({ resource_refs: [{ kind: "workspace_file", workspace_id: "${args.ref?.id || ''}", path: "${file.path}" }], input: "..." }) 交给支持视觉的工作引擎查看。`,
           };
         }
         return { ...imageProjection, content_status: 'image', next_cursor: null };
@@ -495,7 +495,7 @@ export class Files {
           next_cursor: null,
           ...(status === 'image_input_unsupported' ? {
             message: '当前用途绑定的模型连接未通过视觉能力支持，无法直接查看图片。',
-            delegate_hint: `请更换支持多模态看图的主聊天模型，或调用 open_session({ resource_refs: [{ kind: "file", id: "${id}" }], input: "..." }) 交给支持视觉的工作引擎查看。`,
+            delegate_hint: `请更换支持多模态看图的主聊天模型，或调用 summon_open_session({ resource_refs: [{ kind: "file", id: "${id}" }], input: "..." }) 交给支持视觉的工作引擎查看。`,
           } : {}),
         };
       }
@@ -519,7 +519,7 @@ export class Files {
         content_status: status,
         next_cursor: null,
         ...(status === 'unsupported' ? {
-          delegate_hint: `此附件（${projection.name || id}，${mimeType}）为非纯文本媒体/二进制文件，聊天主模型不能直接按文本读取。请调用 open_session({ engine: "<支持该模态或本机工具链的工作引擎，如 agy/codex>", resource_refs: [{ kind: "file", id: "${id}" }], input: "..." })，宿主机将自动物化为工作引擎可读的只读宿主机文件路径传入。`,
+          delegate_hint: `此附件（${projection.name || id}，${mimeType}）为非纯文本媒体/二进制文件，聊天主模型不能直接按文本读取。请调用 summon_open_session({ engine: "<支持该模态或本机工具链的工作引擎，如 agy/codex>", resource_refs: [{ kind: "file", id: "${id}" }], input: "..." })，宿主机将自动物化为工作引擎可读的只读宿主机文件路径传入。`,
         } : {}),
       };
     }

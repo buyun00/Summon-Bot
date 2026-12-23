@@ -66,7 +66,7 @@ function appendGlanceBriefs({ platform, job, authorizedView, conversation, facts
           type: 'activation_brief',
           mode: isPrivateSpace ? 'private' : 'room',
           guidance: isPrivateSpace
-            ? '当前处于 Bot 私有后台空间（不会污染任何群聊上下文）。请专注执行 brief 指定的查证、体检、子步贡献、受托实验或经验沉淀（单项目规矩/避坑用 record_memory({ scope:"room", room:"<群名>", topic, section, text }) 写入项目活规矩板，跨项目本机经验用 record_memory({ scope:"host_experience", topic, section, text })，长手册合并进 knowledge/，不要烂在 platform-ideas；仅确需用户拍板新建专员/重大调整时才 record_idea）；默认无需向群聊发言，仅当完成核实且确有高价值结果需要通知原群（并确认原群未自行解决）时，才显式传 to 发一条极简人话并结案张力。'
+            ? '当前处于 Bot 私有后台空间（不会污染任何群聊上下文）。请专注执行 brief 指定的查证、体检、子步贡献、受托实验或经验沉淀（单项目规矩/避坑用 summon_record_memory({ scope:"room", room:"<群名>", topic, section, text }) 写入项目活规矩板，跨项目本机经验用 summon_record_memory({ scope:"host_experience", topic, section, text })，长手册合并进 knowledge/，不要烂在 platform-ideas；仅确需用户拍板新建专员/重大调整时才 record_idea）；默认无需向群聊发言，仅当完成核实且确有高价值结果需要通知原群（并确认原群未自行解决）时，才显式传 to 发一条极简人话并结案张力。'
             : '本次唤醒来自平台活体激活（PulseGlance / 自主决策移交）。请结合原群最新上下文复核新鲜度：若用户或同伴已解决则静默结案张力不打扰；若携带 mandate_id 请严格在常驻授权范围内执行；若确需发言，自然简洁地开口并在完成后更新或结案对应张力。',
           items: briefs,
         }),
@@ -127,7 +127,7 @@ function appendMandates({ platform, job, authorizedView, sameRun, facts, roomId,
           ...textMessage({
             type: 'active_mandates',
             room_id: roomId || null,
-            usage: '当前生效的用户常驻委托（Mandate）。在授权范围、允许动作、禁用条款、预算与时长内可直接执行；无人值守隔离实验须先调 manage_field({action:"prepare_experiment", mandate_id, mandate_version, ...}) 再 open_session，完成后调 manage_field({action:"complete_experiment", ...}) 独立评价并结算；需扩大范围时用 manage_field({action:"draft_mandate", ...}) 起草交用户确认，绝不越权。',
+            usage: '当前生效的用户常驻委托（Mandate）。在授权范围、允许动作、禁用条款、预算与时长内可直接执行；无人值守隔离实验须先调 summon_manage_field({action:"prepare_experiment", mandate_id, mandate_version, ...}) 再 open_session，完成后调 summon_manage_field({action:"complete_experiment", ...}) 独立评价并结算；需扩大范围时用 summon_manage_field({action:"draft_mandate", ...}) 起草交用户确认，绝不越权。',
             items: mandateItems,
           }),
           view_revision: authorizedView,
@@ -399,7 +399,7 @@ export function appendAttentionFacts({ platform, job, authorizedView, sameRun, i
       facts.push({
         ...textMessage({
           type: 'active_tensions',
-          usage: '共享张力场活跃事项：若你要对最终交付物负责到底请用 manage_field(action:"claim_delivery")；若只承担其中子步骤（如搜集资料/原帖）请用 claim_step + contribute_step，绝不抢占 delivery_owner，也不可越权 resolve。',
+          usage: '共享张力场活跃事项：若你要对最终交付物负责到底请用 summon_manage_field(action:"claim_delivery")；若只承担其中子步骤（如搜集资料/原帖）请用 claim_step + contribute_step，绝不抢占 delivery_owner，也不可越权 resolve。',
           items: visibleTensions,
         }),
         view_revision: authorizedView,

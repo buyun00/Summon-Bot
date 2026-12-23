@@ -307,6 +307,7 @@ internal fun ChatRoomContext.SuspendedRuns(onOpenModels: () -> Unit) {
                     "context_limit" -> "上下文超出上限"
                     "room_summary_incomplete", "session_summary_incomplete" -> "历史记忆整理失败"
                     "model_transport_interrupted" -> "模型连接中断"
+                    "provider_request_rejected" -> "模型服务拒绝了请求"
                     "model_response_incomplete" -> "模型响应未完成"
                     else -> "暂时无法回复"
                 }

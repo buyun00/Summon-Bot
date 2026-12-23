@@ -193,7 +193,7 @@ function sessionPolicy(platform, args, context, { actor, origin_room, engine, wo
   if (mandateId) {
     const liveMandate = platform.cognitionStore?.getMandate?.(mandateId) || null;
     if (liveMandate && liveMandate.scope?.experiment_only !== false && access !== 'read' && !experimentRecord) {
-      reject('experiment_required', '该常驻委托限定在隔离实验目录执行，必须先调 manage_field({action:"prepare_experiment", mandate_id}) 获取有效实验记录再启动会话', 403);
+      reject('experiment_required', '该常驻委托限定在隔离实验目录执行，必须先调 summon_manage_field({action:"prepare_experiment", mandate_id}) 获取有效实验记录再启动会话', 403);
     }
     const reserved = platform.resources?.mandateReservedUsage?.(mandateId) || { reserved_cost_usd: 0 };
     const mAuth = platform.cognitionStore?.checkMandateAuthority?.(mandateId, {

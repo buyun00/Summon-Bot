@@ -429,7 +429,7 @@ export function completionView(manager, roomId, taskId, view) {
       return {
         ...view,
         remaining_waiting_tasks: remainingWaiting,
-        steward_note: `本群已无其他活跃目标，但还残留 ${remainingWaiting.length} 项搁置中的 waiting 目标（${remainingWaiting.map(w => `${w.id}:${w.title}`).join('、')}）。如已全部收官请按 task_id 逐一调用 update_task(task_id:"...", clear:true) 或标 completed 清理。`,
+        steward_note: `本群已无其他活跃目标，但还残留 ${remainingWaiting.length} 项搁置中的 waiting 目标（${remainingWaiting.map(w => `${w.id}:${w.title}`).join('、')}）。如已全部收官请按 task_id 逐一调用 summon_update_task(task_id:"...", clear:true) 或标 completed 清理。`,
       };
     }
   }

@@ -200,7 +200,7 @@ function readSkillPath(platform, skillRel) {
       ref: { kind: 'capability', id: 'skills' },
       kind: 'capability_list',
       items: platform.capabilities.list({ lookupBot }),
-      hint: '平台技能请使用 find({kind:"capability"}) 或 read({ref:{kind:"capability",id:"<id>"},path:"SKILL.md"}) 读取。',
+      hint: '平台技能请使用 summon_find({kind:"capability"}) 或 summon_read({ref:{kind:"capability",id:"<id>"},path:"SKILL.md"}) 读取。',
     };
   }
   const [capId, ...rest] = skillRel.split('/').filter(Boolean);
@@ -213,7 +213,7 @@ function readSkillPath(platform, skillRel) {
   } catch (err) {
     if (err?.status === 404) {
       const available = platform.capabilities.list().map(item => item.id);
-      reject('capability_not_found', `未找到技能「${capId}」（可用技能：${available.join(', ') || '无'}；读取技能请用 read({ref:{kind:"capability",id:"<id>"}})）`, 404, { available_skills: available });
+      reject('capability_not_found', `未找到技能「${capId}」（可用技能：${available.join(', ') || '无'}；读取技能请用 summon_read({ref:{kind:"capability",id:"<id>"}})）`, 404, { available_skills: available });
     }
     throw err;
   }

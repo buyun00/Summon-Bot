@@ -342,7 +342,7 @@ export function checkExecutionProposalBoundary(cognition, {
         return {
           allowed: false,
           code: 'proposal_rejected',
-          reason: `方案「${p.ai_introduced_choice}」已被否决，不可沿用该方向继续写型工程；请先调整方案/更新目标范围、用 send_input(kind:"steer") 收缩在途会话，或仅做局部探索小样（sample_scope:true）。`,
+          reason: `方案「${p.ai_introduced_choice}」已被否决，不可沿用该方向继续写型工程；请先调整方案/更新目标范围、用 summon_send_input(kind:"steer") 收缩在途会话，或仅做局部探索小样（sample_scope:true）。`,
           proposal_id: p.id,
           proposal_status: p.proposal_status,
           ai_introduced_choice: p.ai_introduced_choice,

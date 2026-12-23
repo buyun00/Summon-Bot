@@ -311,7 +311,7 @@ export function createTurnTools(engine, job, model, { isPiSession, isRoomConvers
               work_kind: workKind,
               action: fieldAction,
               allowed_actions: [...workKindFieldActions[workKind]],
-              message: `工作对话（${workKind}）无权执行 manage_field(action:"${fieldAction}")；提案、异议裁决与用户授权反馈归属核心主对话（main）统一处理。`,
+              message: `工作对话（${workKind}）无权执行 summon_manage_field(action:"${fieldAction}")；提案、异议裁决与用户授权反馈归属核心主对话（main）统一处理。`,
             }) }],
             details: { code: 'work_kind_field_action_forbidden', work_kind: workKind, action: fieldAction },
             isError: true,
@@ -495,7 +495,7 @@ export function resolveDynamicRequestTools(engine, job, model, baseTools, { isPi
   if (curWeb.usable && curWeb.mode === 'isolated') {
     const connLabel = cur.connection_name || cur.connection_id || 'current connection';
     const xNote = curX.usable ? ' Also supports source:"x".' : '';
-    dynamicDesc = `Isolated native search bound to current connection "${connLabel}" (${cur.model_id || ''}).${xNote} Never silently spends another account; pass explicit connection only when authorized. For deep investigation or insufficient evidence, dispatch a work engine directly via open_session.`;
+    dynamicDesc = `Isolated native search bound to current connection "${connLabel}" (${cur.model_id || ''}).${xNote} Never silently spends another account; pass explicit connection only when authorized. For deep investigation or insufficient evidence, dispatch a work engine directly via summon_open_session.`;
   } else if (fallbackEligible) {
     dynamicDesc = 'Basic keyless public web search fallback (Parallel MCP; active only because current model has no native search and no dispatchable work engines are available). Use strictly for public queries, initial Q&A, and finding official work-engine setup docs; supports optional public url for reading. Never pass private context, workspace files, credentials, or internal/signed URLs. Does not support X posts or deep research.';
   } else {

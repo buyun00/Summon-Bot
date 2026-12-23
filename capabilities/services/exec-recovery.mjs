@@ -8,7 +8,7 @@ function recoverSession(runner, session, op, activeStatuses, nowIso) {
     ? '后台服务更新或重启中断了本次执行'
     : '后台执行进程在服务重启或异常退出时已终止';
   const errorText = canContinue
-    ? `${reason}；已保留会话上下文，可直接用 send_input(kind:"next") 接着完成。`
+    ? `${reason}；已保留会话上下文，可直接用 summon_send_input(kind:"next") 接着完成。`
     : `${reason}；如需结果可重新发起。`;
   if (op && !settled(op.status)) {
     runner.store.save(operationRecords, {

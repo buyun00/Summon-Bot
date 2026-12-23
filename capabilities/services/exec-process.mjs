@@ -53,7 +53,7 @@ function terminalResult(runner, live, { opId, launch, cleanRun, exitCode, exitSi
   const nativeSid = currentOp?.native_session_id || null;
   const canContinueAfterRestart = restarted && Boolean(launch.resumable && launch.originExecInput && nativeSid);
   const restartError = canContinueAfterRestart
-    ? '后台服务更新或重启中断了本次执行；已保留会话上下文，可直接用 send_input(kind:"next") 接着完成。'
+    ? '后台服务更新或重启中断了本次执行；已保留会话上下文，可直接用 summon_send_input(kind:"next") 接着完成。'
     : '后台服务更新或重启中断了本次执行；如需结果可重新发起。';
   const cleanedStderr = cleanPowerShellCliXml(live.stderrTail).trim();
   const timeoutTail = (cleanedStderr || live.stdoutTail.trim()).slice(-600);

@@ -72,6 +72,7 @@ function suspendedErrorSummary(errCode) {
     case 'room_summary_incomplete':
     case 'session_summary_incomplete': return '历史记忆整理失败';
     case 'model_transport_interrupted': return '模型连接中断';
+    case 'provider_request_rejected': return '模型服务拒绝了请求';
     case 'model_response_incomplete': return '模型响应未完成';
     default: return '暂时无法回复';
   }

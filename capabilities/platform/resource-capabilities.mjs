@@ -56,7 +56,7 @@ function collectEngines(platform, profile, catalog, scoreText, candidates) {
         runtime_shape: eng.runtime_shape || 'session',
         default_web_capable: Boolean(eng.available && !eng.runtime_error),
         status: stamina?.text || (eng.available ? 'ready' : 'unavailable'),
-        invoke: `open_session({ engine: "${eng.id}", ... })`,
+        invoke: `summon_open_session({ engine: "${eng.id}", ... })`,
         evidence: excerptFor(`${eng.summary || ''} ${prof.best_for || ''} ${skillText ? `skills: ${skillText}` : ''} ${mcpText ? `mcp: ${mcpText}` : ''}`, matchedTerm),
         ...(prof.skills?.length ? { skills: prof.skills.slice(0, 6).map(s => s.name) } : {}),
         ...(prof.mcp_servers?.length ? { mcp_servers: prof.mcp_servers.slice(0, 6) } : {}),
@@ -118,10 +118,10 @@ function collectWebSearch(candidates, scoreText, conn, isCurrent, effectiveModel
       invoke: isCurrent
         ? (tempDown
             ? `当前临时不可用（${curWebEval.availability}，冷却至 ${curWebEval.cooldown_until}），请直接派发已启用的工作引擎`
-            : (inlineWebActive ? '已随本轮聊天请求直接声明原生搜索工具' : 'web_search({ query: "...", source: "web" })'))
+            : (inlineWebActive ? '已随本轮聊天请求直接声明原生搜索工具' : 'summon_web_search({ query: "...", source: "web" })'))
         : (inlineWebActive
             ? '其他账号不代表当前模型能力；当前已随请求声明本模型原生 web_search，若需其他渠道请优先派发工作引擎'
-            : `web_search({ query: "...", source: "web", connection: "${conn.id}" })（需用户授权该账号）`),
+            : `summon_web_search({ query: "...", source: "web", connection: "${conn.id}" })（需用户授权该账号）`),
       evidence: excerptFor(`${conn.id} (${conn.name} / ${effectiveModel})`, matchedTerm),
       _score: score + (isCurrent ? (tempDown ? 0.5 : 2.0) : 0.8),
     });
@@ -149,10 +149,10 @@ function collectXSearch(candidates, scoreText, conn, isCurrent, effectiveModel, 
       invoke: isCurrent
         ? (tempDown
             ? `当前临时不可用（${curXEval.availability}，冷却至 ${curXEval.cooldown_until}），请直接派发支持 X 检索的工作引擎`
-            : (searchSurface?.inline_native?.has_x ? '已随本轮聊天请求直接声明原生 X 搜索工具' : 'web_search({ query: "...", source: "x" })'))
+            : (searchSurface?.inline_native?.has_x ? '已随本轮聊天请求直接声明原生 X 搜索工具' : 'summon_web_search({ query: "...", source: "x" })'))
         : (inlineWebActive
             ? '其他账号不代表当前模型能力；当前已随请求声明本模型原生 web_search（省略自定义 web_search），如需 X 检索请优先直接派发对应工作引擎'
-            : `web_search({ query: "...", source: "x", connection: "${conn.id}" })（需用户授权该账号）`),
+            : `summon_web_search({ query: "...", source: "x", connection: "${conn.id}" })（需用户授权该账号）`),
       evidence: excerptFor(`${conn.id} (${conn.name} / ${effectiveModel})`, matchedTerm),
       _score: score + (isCurrent ? (tempDown ? 0.5 : 2.2) : 1.0),
     });
@@ -215,7 +215,7 @@ function collectNativeSearch(platform, context, catalog, scoreText, candidates) 
         name: '基础公开网页搜索兜底（Parallel 免 Key）',
         runtime_shape: 'oneshot',
         status: 'available',
-        invoke: 'web_search({ query: "...", source: "web" })',
+        invoke: 'summon_web_search({ query: "...", source: "web" })',
         evidence: searchSurface.basic_fallback.note,
         _score: score + 0.4,
       });
@@ -239,7 +239,7 @@ function collectSkills(platform, scoreText, candidates) {
         name: sk.name,
         runtime_shape: 'oneshot',
         status: 'ready',
-        invoke: `read({ ref: { kind: "capability", id: "${sk.id}" }, path: "SKILL.md" })`,
+        invoke: `summon_read({ ref: { kind: "capability", id: "${sk.id}" }, path: "SKILL.md" })`,
         evidence: excerptFor(`${sk.description || ''} ${secondary}`, matchedTerm),
         _score: score + 1.0,
       });
@@ -261,7 +261,7 @@ function collectTools(platform, profile, scoreText, candidates) {
         name,
         runtime_shape: 'oneshot',
         status: isMissing ? 'missing' : 'ready',
-        invoke: isMissing ? '本机未安装，需先安装或寻找替代方案' : `open_session({ engine: "exec", input: "${name} ..." })`,
+        invoke: isMissing ? '本机未安装，需先安装或寻找替代方案' : `summon_open_session({ engine: "exec", input: "${name} ..." })`,
         evidence: excerptFor(`${name}: ${desc}`, matchedTerm),
         _score: score + (isMissing ? -1 : 1.2),
       });
@@ -308,7 +308,7 @@ function collectExperience(platform, context, scoreText, candidates) {
           file_path: expSnap.file_path,
           runtime_shape: 'knowledge',
           status: 'active',
-          invoke: 'read({ ref: { kind: "user", id: "user" }, path: "host-experience.md" })',
+          invoke: 'summon_read({ ref: { kind: "user", id: "user" }, path: "host-experience.md" })',
           evidence: line,
           _score: score + 0.6,
         });
@@ -338,7 +338,7 @@ function collectExperience(platform, context, scoreText, candidates) {
             file_path: roomSnap.file_path,
             runtime_shape: 'knowledge',
             status: 'active',
-            invoke: 'read({ ref: { kind: "room" }, path: "playbook.md" })',
+            invoke: 'summon_read({ ref: { kind: "room" }, path: "playbook.md" })',
             evidence: line,
             _score: score + 1.0,
           });

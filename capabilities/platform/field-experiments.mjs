@@ -159,7 +159,7 @@ export function prepareExperiment({ platform, args, context, actor }) {
   });
   return {
     experiment: state,
-    next_step: `实验隔离工作区已就绪（status:"prepared"）。请用 open_session({ engine: "${state.engine_id}", workspace: "${state.isolation.experiment_workspace}", source_kind: "mandate", mandate_id: "${state.mandate_id}", mandate_version: ${state.mandate_version}, experiment_id: "${state.experiment_id}", ... }) 启动；完成后调 manage_field({ action: "complete_experiment", experiment_id: "${state.experiment_id}", ... }) 提交独立评价并结算回收。`,
+    next_step: `实验隔离工作区已就绪（status:"prepared"）。请用 summon_open_session({ engine: "${state.engine_id}", workspace: "${state.isolation.experiment_workspace}", source_kind: "mandate", mandate_id: "${state.mandate_id}", mandate_version: ${state.mandate_version}, experiment_id: "${state.experiment_id}", ... }) 启动；完成后调 summon_manage_field({ action: "complete_experiment", experiment_id: "${state.experiment_id}", ... }) 提交独立评价并结算回收。`,
   };
 }
 

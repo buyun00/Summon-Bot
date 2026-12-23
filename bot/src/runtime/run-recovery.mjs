@@ -103,7 +103,7 @@ export class RunRecovery {
 
       const hasOpenChildren = (this.platform.executions?.openChildren?.(session.id) || []).length > 0;
       const safeToDisconnect = !hasOpenChildren;
-      const errorText = '后台服务重启或异常中断后该 Pi 会话已无活跃任务，可按需用 send_input(kind:"next") 续跑或另开新会话。';
+      const errorText = '后台服务重启或异常中断后该 Pi 会话已无活跃任务，可按需用 summon_send_input(kind:"next") 续跑或另开新会话。';
       const ts = now();
       const latestCall = session.latest_call_id ? this.platform.store.get('platform-calls', session.latest_call_id) : null;
       if (latestCall && (!terminalCallStates.has(latestCall.status) || latestCall.status === 'unknown')) {

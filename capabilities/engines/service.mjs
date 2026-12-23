@@ -476,7 +476,7 @@ export class EngineManager {
         `- 接入协议：标准 **ACP（Agent Client Protocol，JSON-RPC 2.0 over stdio）**，由平台内置通用桥接 \`capabilities/engines/acp-bridge.mjs\` 驱动。`,
         `- 启动命令：\`${command}${args.length ? ` ${args.join(' ')}` : ''}\``,
         ...(envSlots.length ? [`- 可选环境变量：${envSlots.map(v => `\`${v}\``).join('、')}`] : []),
-        `- 自检方法：先用 \`exec\` 验证 \`${command} --version\`（或帮助输出），再通过 \`open_session({ engine: "${rawId}", workspace: "ws-summon-home", input: { text: "只回复 OK，不修改任何文件。" } })\` 验证端到端连通性。`,
+        `- 自检方法：先用 \`exec\` 验证 \`${command} --version\`（或帮助输出），再通过 \`summon_open_session({ engine: "${rawId}", workspace: "ws-summon-home", input: { text: "只回复 OK，不修改任何文件。" } })\` 验证端到端连通性。`,
         '',
       ].join('\n'), 'utf8');
     }

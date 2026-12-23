@@ -175,7 +175,7 @@ function buildFoldedToolSummary(msg, raw, callByModelId = null, { maxPreview = 5
     characters: raw.length,
     ...(msg.toolName === 'read' && (callId || readArgs) ? {
       restore_hint: callId
-        ? '完整读取结果已留存，排障如需回读可调 read({ref:{kind:"call",id:call_id}}) 或按 read_args 重读。'
+        ? '完整读取结果已留存，排障如需回读可调 summon_read({ref:{kind:"call",id:call_id}}) 或按 read_args 重读。'
         : '排障如需回读可按 read_args 重新调用 read。',
     } : {}),
   });

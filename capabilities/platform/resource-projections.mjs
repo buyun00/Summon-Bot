@@ -199,7 +199,7 @@ export function pageResources(platform, { kind, query, cursor, pageLimit, contex
       return {
         items: kept,
         next_cursor: kept.at(-1).id,
-        hint: '列表已按摘要与体积分页；如需查看单条完整结果，请调 read({ref:{kind,id}}) 读取。',
+        hint: '列表已按摘要与体积分页；如需查看单条完整结果，请调 summon_read({ref:{kind,id}}) 读取。',
       };
     }
   }

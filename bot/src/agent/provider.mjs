@@ -1,6 +1,7 @@
 import { prepareWireModel, prepareWireHooks, createOnPayload } from './provider-wire.mjs';
 import { createUsageObserver, startUsageRecord } from './provider-usage.mjs';
-import { getCurrentTools, normalizeContext, AssistantMessageEventStream } from '@earendil-works/pi-ai';
+import { AssistantMessageEventStream } from '@earendil-works/pi-ai';
+import { prepareProviderTools } from './provider-tools.mjs';
 import { connectionWaitMs } from './provider-settings.mjs';
 import { prepareStreamAttempt, createOnProviderStreamEvent, shouldRetrySearch, commitTerminalEvent } from './provider-events.mjs';
 import { createFetch, handleStreamFailure, createStreamLifecycle } from './provider-transport.mjs';
@@ -17,7 +18,9 @@ async function runProviderStream({ provider, model, context, options, output, co
     const maxTokens = Number.isSafeInteger(options.maxTokens) && options.maxTokens > 0
       ? Math.min(options.maxTokens, model.outputTokenLimit ?? model.maxTokens ?? options.maxTokens)
       : undefined;
-    const customToolCount = getCurrentTools(normalizeContext(context).messages).length;
+    const wire = prepareProviderTools(context);
+    const { customToolCount } = wire;
+    context = wire.context;
     startUsageRecord({ provider, model, context, requestedReasoning, usageContext, started, state, cleanError, connection,
       unsupportedLevel, thinking, maxTokens, customToolCount });
     persist();
@@ -34,6 +37,10 @@ async function runProviderStream({ provider, model, context, options, output, co
         // The SDK uses this for its HTTP header wait. Stream lifetime is
         // governed separately by meaningful deltas and the caller's stop.
         timeoutMs: connectionWaitMs + 1000,
+        onResponse: (response, responseModel) => {
+          state.record.httpStatus = response.status;
+          return streamOptions.onResponse?.(response, responseModel);
+        },
         sessionId: cacheSessionId || usageContext?.sessionId || options.sessionId || `summon-${connection.id}`, maxRetries: 0,
         ...(connection.kind === 'codex' ? { transport: 'auto' } : {}),
         onProviderStreamEvent: createOnProviderStreamEvent({ onProviderStreamEvent, state, waitFor, codex, firstProgressWaitMs, streamIdleWaitMs, observeUsage,
@@ -61,7 +68,7 @@ async function runProviderStream({ provider, model, context, options, output, co
           commitTerminalEvent({ model, signal, nativeSearch, started, state, cleanError, decorateError, recordFailure, persist, connection,
             codex, maxTokens, hasCustomTools, searchCollectors, event });
         }
-        output.push(event);
+        output.push(wire.restoreEvent(event));
       }
       if (retryWithoutNativeSearch) continue;
       break;

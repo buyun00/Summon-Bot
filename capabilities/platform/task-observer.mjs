@@ -170,7 +170,7 @@ function enqueueAlert(platform, task, room, ownerBot, alertRecord) {
     ...(resolvedSessionId ? { target_session_id: resolvedSessionId } : {}),
     session_count: Array.isArray(task.session_ids) ? task.session_ids.length : 0,
     alert: alertRecord,
-    guidance: `平台监控在任务「${task.title}」${sessionHint}中发现异常（${kind}/${severity}）：${summary}。此警报仅私下投递给你。请核实该会话最新进展后自行裁决：误报则忽略；轻偏航用 send_input(kind:"steer") 纠偏；确凿死循环或跑偏用 send_input(kind:"steer", interrupt:true) 或 stop_session 止损。`,
+    guidance: `平台监控在任务「${task.title}」${sessionHint}中发现异常（${kind}/${severity}）：${summary}。此警报仅私下投递给你。请核实该会话最新进展后自行裁决：误报则忽略；轻偏航用 summon_send_input(kind:"steer") 纠偏；确凿死循环或跑偏用 summon_send_input(kind:"steer", interrupt:true) 或 stop_session 止损。`,
   });
   platform.deliveries.enqueue(
     ownerBot.id,

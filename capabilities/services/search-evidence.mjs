@@ -188,7 +188,7 @@ function observeResponsesItem(state, item, { isDone = false } = {}) {
       }
     }
   }
-  if (itemType === 'function_call' && item.name === 'send') rememberSend(state, item.id, item.arguments);
+  if (itemType === 'function_call' && item.name === 'summon_send') rememberSend(state, item.id, item.arguments);
   if (Array.isArray(item.citations)) {
     observeSourcesList(state, item.citations, 'item_citation');
   }
@@ -393,7 +393,7 @@ function observeStreamEvent(state, event) {
     }
   }
   if (evType === 'response.output_text.done') rememberPart(state, event.item_id, event.content_index, event.text);
-  if (evType === 'response.function_call_arguments.done' && event.name === 'send') rememberSend(state, event.item_id, event.arguments);
+  if (evType === 'response.function_call_arguments.done' && event.name === 'summon_send') rememberSend(state, event.item_id, event.arguments);
   if (evType === 'response.output_text.annotation.added' && event.annotation) {
     observeAnnotation(state, event.annotation, 'response_annotation', rememberPart(state, event.item_id, event.content_index));
     sawSearchSignal = true;

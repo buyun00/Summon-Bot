@@ -162,7 +162,7 @@ export function inputReceipt(runner, live, latest, { targetRequest, kind, interr
         ? 'queued_for_next_turn'
         : 'delivered';
   const steerNote = ackTimedOut
-    ? '指令已写入引擎通道，但等待引擎确认超时，当前投递状态未确认，请通过 read(session) 核实最新进展。'
+    ? '指令已写入引擎通道，但等待引擎确认超时，当前投递状态未确认，请通过 summon_read(session) 核实最新进展。'
     : isQueuedOnlySteer
       ? '该引擎当前轮次执行中，此纠偏已排队将在本轮结束后生效；若当前方向跑偏需立刻中断改道，请带 interrupt:true 再次调用 send_input。'
       : null;

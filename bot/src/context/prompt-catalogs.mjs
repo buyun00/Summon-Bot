@@ -10,7 +10,7 @@ export function appendPrivateMemory({ platform, authorizedView, sameRun, convers
       facts.push({
         ...textMessage({
           type: 'bot_memory',
-          note: '个人私有笔记目录（仅列路径、显式标题/摘要与大小，不将正文塞进上下文；需要哪份请直接用 read({ref:{kind:"bot",id:"' + conversation.bot_id + '"},path}) 读取完整原文）。',
+          note: '个人私有笔记目录（仅列路径、显式标题/摘要与大小，不将正文塞进上下文；需要哪份请直接用 summon_read({ref:{kind:"bot",id:"' + conversation.bot_id + '"},path}) 读取完整原文）。',
           files: privateCatalog.map(item => ({
             path: item.path,
             ...(item.summary ? { summary: item.summary } : {}),
@@ -36,7 +36,7 @@ export function appendProjectMemory({ platform, authorizedView, sameRun, isRoomC
         ...textMessage({
           type: 'project_memory',
           room_name: effectiveRoomRec?.name || '',
-          note: '本项目活规矩与踩坑板目录（仅列分区与 [topic] 主题目录，不直接塞正文；请按需用 read({ref:{kind:"room"},path:"playbook.md"}) 或直接读取 file_path 查看全文；更新请调 record_memory({ topic, section, text })）。',
+          note: '本项目活规矩与踩坑板目录（仅列分区与 [topic] 主题目录，不直接塞正文；请按需用 summon_read({ref:{kind:"room"},path:"playbook.md"}) 或直接读取 file_path 查看全文；更新请调 summon_record_memory({ topic, section, text })）。',
           ...(currentCatalog.exists ? {
             playbook: {
               read_handle: { ref: { kind: 'room', id: effectiveRoomId }, path: 'playbook.md' },
@@ -83,7 +83,7 @@ export function appendSharedCatalogs({ platform, authorizedView, sameRun, isRoom
       facts.push({
         ...textMessage({
           type: 'shared_knowledge_index',
-          note: '共享知识库目录（仅列路径、标题、显式摘要与大小，不塞正文；按需用 read({ref:{kind:"knowledge",id:"shared"},path}) 读全文或 find({kind:"knowledge",query}) 检索）。',
+          note: '共享知识库目录（仅列路径、标题、显式摘要与大小，不塞正文；按需用 summon_read({ref:{kind:"knowledge",id:"shared"},path}) 读全文或 summon_find({kind:"knowledge",query}) 检索）。',
           knowledge_dir: platform.knowledge.dir(),
           ...(split.evergreen.length ? { evergreen: split.evergreen } : {}),
           ...(split.projectDocs.length ? { project_docs: split.projectDocs } : {}),
@@ -91,7 +91,7 @@ export function appendSharedCatalogs({ platform, authorizedView, sameRun, isRoom
             project_candidates: split.projectCandidates,
             project_candidates_note: '以下文档仅因群名相近列出为候选，请先核对是否属于同一项目再引用。',
           } : {}),
-          ...(omittedKnowledge > 0 ? { more_hint: `知识库共 ${split.totalCount} 份文档，其余项目文档可按需 find({kind:"knowledge",query}) 或 read({ref:{kind:"knowledge",id:"shared"}}) 浏览完整目录。` } : {}),
+          ...(omittedKnowledge > 0 ? { more_hint: `知识库共 ${split.totalCount} 份文档，其余项目文档可按需 summon_find({kind:"knowledge",query}) 或 summon_read({ref:{kind:"knowledge",id:"shared"}}) 浏览完整目录。` } : {}),
         }),
         view_revision: authorizedView,
       });
@@ -106,7 +106,7 @@ export function appendSharedCatalogs({ platform, authorizedView, sameRun, isRoom
           type: 'room_workspace_docs',
           workspace_id: docsSnap.workspace_id,
           room_name: effectiveRoomRec?.name || '',
-          usage: `当前群默认工作区 docs/ 下的项目文档目录（仅列目录与摘要，不塞正文）；按需直接用 read({ref:{kind:"workspace",id:"${docsSnap.workspace_id}"},path}) 直读全文。`,
+          usage: `当前群默认工作区 docs/ 下的项目文档目录（仅列目录与摘要，不塞正文）；按需直接用 summon_read({ref:{kind:"workspace",id:"${docsSnap.workspace_id}"},path}) 直读全文。`,
           docs: docsSnap.docs,
         }),
         view_revision: authorizedView,
@@ -130,7 +130,7 @@ export function appendSharedResultsAndVault({ platform, job, authorizedView, sam
           ...textMessage({
             type: 'room_shared_results',
             room: roomId,
-            usage: '本群共享成果库（同伴已落盘的群文件与已完成查证会话），可直接用 read({ref}) 复用，避免重复盲查；你有复用价值的快照/清单也可 save_file({space:{kind:"room",id},path,content_or_source}) 共享给同伴。',
+            usage: '本群共享成果库（同伴已落盘的群文件与已完成查证会话），可直接用 summon_read({ref}) 复用，避免重复盲查；你有复用价值的快照/清单也可 save_file({space:{kind:"room",id},path,content_or_source}) 共享给同伴。',
             ...(shared.files.length ? { room_files: shared.files } : {}),
             ...(shared.sessions.length ? { peer_completed_sessions: shared.sessions } : {}),
           }),
@@ -191,10 +191,10 @@ export function appendProfileFacts({ platform, authorizedView, sameRun, currentU
             host_profile: { read: { ref: { kind: 'user', id: 'user' }, path: 'host-profile.md' }, file_path: hostProfileSnap.file_path },
             host_experience: { read: { ref: { kind: 'user', id: 'user' }, path: 'host-experience.md' } },
             knowledge_dir: platform.knowledge ? platform.knowledge.dir() : null,
-            note: '完整个人画像与延伸长篇档案见 host-profile.md、host-experience.md 及 knowledge/ 目录（可用 read 或 find({kind:"knowledge"}) 读取完整原文）。',
+            note: '完整个人画像与延伸长篇档案见 host-profile.md、host-experience.md 及 knowledge/ 目录（可用 read 或 summon_find({kind:"knowledge"}) 读取完整原文）。',
           },
           content: currentHostProfile || null,
-          ...(!currentHostProfile && isRoomConversation ? { hint: '暂无记录；群主摸清用户背景或跨项目个人底线后，可用 record_memory({ scope:"host_profile", topic, section, text }) 记下（严禁密钥/隐私）。' } : {}),
+          ...(!currentHostProfile && isRoomConversation ? { hint: '暂无记录；群主摸清用户背景或跨项目个人底线后，可用 summon_record_memory({ scope:"host_profile", topic, section, text }) 记下（严禁密钥/隐私）。' } : {}),
         }),
         view_revision: authorizedView,
       });
@@ -214,7 +214,7 @@ export function appendProfileFacts({ platform, authorizedView, sameRun, currentU
           updated_at: hostExpCatalog.updated_at,
           entry_count: hostExpCatalog.entry_count,
           sections: hostExpCatalog.sections,
-          note: '跨项目本机活经验目录（仅列分区与 [topic] 目录，不塞正文；按需用 read({ref:{kind:"user",id:"user"},path:"host-experience.md"}) 或直接读 file_path 查看全文；更新用 record_memory({ scope:"host_experience", topic, section, text })）。',
+          note: '跨项目本机活经验目录（仅列分区与 [topic] 目录，不塞正文；按需用 summon_read({ref:{kind:"user",id:"user"},path:"host-experience.md"}) 或直接读 file_path 查看全文；更新用 summon_record_memory({ scope:"host_experience", topic, section, text })）。',
         }),
         view_revision: authorizedView,
       });

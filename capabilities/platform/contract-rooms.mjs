@@ -174,7 +174,7 @@ const mSendMessage = mObj({
   surface_to_summon: { anyOf: [flag, text], description: 'Optional (non-Summon rooms): set true or a concise 1-sentence summary when a notification update (external event/alert, completed long job) should surface as a calm bubble in the main Summon room while the user is away. Blocking prompts/awaiting_reply surface automatically as live bubbles; set false to explicitly suppress.' },
   close_prompts: { type: 'array', items: { description: 'Message id/#seq or {message_id, reason?} of earlier open prompts in this room that have now been answered in prose or superseded.' }, description: 'Optional list of earlier open prompt message ids in this room to close cleanly as resolved/superseded.' },
   end_turn: { type: 'boolean', description: 'True to end turn after sending this non-empty message (never send an empty message for end_turn; default false).' },
-  prompt: { ...promptSchema(mObj), description: 'Structured user prompt (confirm/permission/question/secret). Exhaust local scripts, sibling tools/MCP, find({kind:"vault"|"capability"}), scan_local_history/memory, and main-chat native tools BEFORE prompting the user for credentials, entries, or manual actions; state what was checked in 1 sentence.' },
+  prompt: { ...promptSchema(mObj), description: 'Structured user prompt (confirm/permission/question/secret). Exhaust local scripts, sibling tools/MCP, summon_find({kind:"vault"|"capability"}), scan_local_history/memory, and main-chat native tools BEFORE prompting the user for credentials, entries, or manual actions; state what was checked in 1 sentence.' },
 });
 
 const purposeModelOverride = object({ connection_id: text, id: text, thinking_level: nullableText });

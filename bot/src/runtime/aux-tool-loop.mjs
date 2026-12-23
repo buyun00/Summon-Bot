@@ -391,7 +391,7 @@ async function runAuxReadOnlyEngine(platform, { platformArgs, auxExecCtx, signal
     target,
     status: platform.executions.record(target)?.status || 'running',
     timed_out_waiting: true,
-    note: 'Read-only engine session is still running past auxiliary wait timeout; inspect via read({ref:target}) if needed.',
+    note: 'Read-only engine session is still running past auxiliary wait timeout; inspect via summon_read({ref:target}) if needed.',
   };
 }
 
@@ -431,9 +431,9 @@ function extractTextFromMessage(message) {
 function prepareAuxMessages({ systemPrompt, initialMessages, userText, allowReadOnlyEngine, shadowMode, canUseTools, declarations }) {
   const toolGuidance = canUseTools
     ? (shadowMode
-      ? '\n\n[影子评估只读工具权限] 当前处于影子评估模式，仅开放严格只读的 read、find、web_search 工具（禁止 exec、文件写入与任何外部副作用）。请按需查阅原件与反例后直接输出评估结果。'
-      : '\n\n[调查取证工具权限] 你默认拥有 read、find、web_search、exec（直挂真实工作区，可自由写并跑排查/检索/验算脚本）'
-        + (allowReadOnlyEngine ? '以及只读 open_session(access:"read")' : '')
+      ? '\n\n[影子评估只读工具权限] 当前处于影子评估模式，仅开放严格只读的 summon_read、summon_find、summon_web_search 工具（禁止 summon_exec、文件写入与任何外部副作用）。请按需查阅原件与反例后直接输出评估结果。'
+      : '\n\n[调查取证工具权限] 你默认拥有 summon_read、summon_find、summon_web_search、summon_exec（直挂真实工作区，可自由写并跑排查/检索/验算脚本）'
+        + (allowReadOnlyEngine ? '以及只读 summon_open_session(access:"read")' : '')
         + '。常规清晰情况直接 1 轮输出最终结果即可，无需多余调用；遇到信息不全、需核对完整文件/记忆/代码/日志或需运行脚本查证时，请直接调用工具取证后再下判断，严禁凭残缺线索猜测。')
     : '';
 

@@ -162,7 +162,7 @@ function auditWaiting(manager, room, task, activeInRoom, nowMs, nowIso) {
     task_id: task.id,
     task_title: task.title,
     revision: task.revision,
-    guidance: `搁置目标收口提醒：本群已无其他活跃任务，但目标「${task.title}」（task_id: ${task.id.slice(0, 8)}）已搁置在 waiting 超过 15 分钟且无未答确认卡。若已收官或不再需要，请调用 update_task(task_id:"${task.id.slice(0, 8)}", clear:true) 清理；若仍需继续请推进或告知用户。`,
+    guidance: `搁置目标收口提醒：本群已无其他活跃任务，但目标「${task.title}」（task_id: ${task.id.slice(0, 8)}）已搁置在 waiting 超过 15 分钟且无未答确认卡。若已收官或不再需要，请调用 summon_update_task(task_id:"${task.id.slice(0, 8)}", clear:true) 清理；若仍需继续请推进或告知用户。`,
   });
   notifyTaskState(platform, room.id, task.id);
 }
@@ -220,7 +220,7 @@ function auditActive(manager, room, task, activities, activeInRoom, nowMs, nowIs
 
   const guidance = hasUnreportedHeavyFinish
     ? `完工未汇报提醒（${nextAudit}/${MAX_TASK_AUDITS}）：目标「${task.title}」（task_id: ${task.id.slice(0, 8)}，当前负责：${assigneeName}）名下重型会话已到达终态且当前已无活跃进程，但群内尚未发出面向用户的新正文回复。请立即核实成果：如已达标直接向用户汇报并结案，如未完则立刻推进下一棒。`
-    : `定时活性巡检（${nextAudit}/${MAX_TASK_AUDITS}）：目标「${task.title}」（task_id: ${task.id.slice(0, 8)}，当前负责：${assigneeName}）名下已无任何活进程且静默 ${silentMin} 分钟。请核实进展：若尚未完成请 @${assigneeName} 确认是否遇到卡点或推进执行；若已实际完成请调 update_task(task_id:"${task.id.slice(0, 8)}", status:"completed") 结案；若需暂停等待外部条件请标 status:"waiting"。`;
+    : `定时活性巡检（${nextAudit}/${MAX_TASK_AUDITS}）：目标「${task.title}」（task_id: ${task.id.slice(0, 8)}，当前负责：${assigneeName}）名下已无任何活进程且静默 ${silentMin} 分钟。请核实进展：若尚未完成请 @${assigneeName} 确认是否遇到卡点或推进执行；若已实际完成请调 summon_update_task(task_id:"${task.id.slice(0, 8)}", status:"completed") 结案；若需暂停等待外部条件请标 status:"waiting"。`;
 
   manager.enqueueStewardEvent(room, stewardId, {
     id: keyOf('task.audit', task.id, task.revision, nextAudit, nowMs),

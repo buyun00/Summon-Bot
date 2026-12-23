@@ -69,7 +69,7 @@ export class RoomNotifications {
       engine: session.engine || 'pi',
       ...(session.work_summary ? { work_summary: session.work_summary } : {}),
       alert: alertRecord,
-      guidance: `平台哨兵在监控轻量 Pi 会话 session:${shortSid}${titleHint} 时发现异常（${kind} / ${severity}）：${summary}。此预警仅私下投递给你（群聊不可见）。请立即复核进展并自行裁决：1) 属正常试错可静默忽略；2) 方向小偏用 send_input(target:"${shortSid}", kind:"steer") 给 Pi 纠偏；3) 确凿陷入死胡同、调用风暴或超出轻量 Pi 能力圈，立即 stop_session(target:"${shortSid}") 停掉 Pi，把已探明线索整包交给工作台中对口的可用工具继续推进，群内保持静默待办妥后一次交付。`,
+      guidance: `平台哨兵在监控轻量 Pi 会话 session:${shortSid}${titleHint} 时发现异常（${kind} / ${severity}）：${summary}。此预警仅私下投递给你（群聊不可见）。请立即复核进展并自行裁决：1) 属正常试错可静默忽略；2) 方向小偏用 summon_send_input(target:"${shortSid}", kind:"steer") 给 Pi 纠偏；3) 确凿陷入死胡同、调用风暴或超出轻量 Pi 能力圈，立即 summon_stop_session(target:"${shortSid}") 停掉 Pi，把已探明线索整包交给工作台中对口的可用工具继续推进，群内保持静默待办妥后一次交付。`,
     });
     this.deliveries.enqueue(
       ownerBot.id,

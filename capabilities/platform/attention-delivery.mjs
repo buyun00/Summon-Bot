@@ -180,7 +180,7 @@ export function resolveTension(field, id, revision, actor, resolution = '') {
     // Enforce split-lock invariant: non-delivery_owner cannot close a tension that has a deliverable or another delivery_owner.
     if (actor?.kind === 'bot') {
       if (current.delivery_owner && current.delivery_owner !== actor.id) {
-        reject('resolve_forbidden', `Only delivery_owner (${current.delivery_owner}) can resolve this tension. Use manage_field(action:"contribute_step") to submit your partial contribution instead.`, 403, {
+        reject('resolve_forbidden', `Only delivery_owner (${current.delivery_owner}) can resolve this tension. Use summon_manage_field(action:"contribute_step") to submit your partial contribution instead.`, 403, {
           delivery_owner: current.delivery_owner,
         });
       }

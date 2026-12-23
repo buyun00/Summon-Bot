@@ -153,11 +153,11 @@ export const modelEngineSettingActions = new Map(Object.entries({
       } : null,
       ...(needsApiKey ? {
         needs_api_key: true,
-        next_step: '此连接尚未配置 API Key。请通过 send.prompt(kind:"secret", secret_target:{kind:"model_api_key", connection_id:"' + result.savedId + '", name:"' + (saved?.name || '') + '", activate:' + Boolean(args.activate) + '}) 弹出隐私输入窗让用户安全填写 API Key。',
+        next_step: '此连接尚未配置 API Key。请通过 summon_send.prompt(kind:"secret", secret_target:{kind:"model_api_key", connection_id:"' + result.savedId + '", name:"' + (saved?.name || '') + '", activate:' + Boolean(args.activate) + '}) 弹出隐私输入窗让用户安全填写 API Key。',
       } : {}),
       ...(needsOauth ? {
         needs_oauth: true,
-        next_step: '此订阅连接尚未授权。可调用 manage_settings({ action: "start_model_oauth", connection_id: "' + result.savedId + '" }) 获取授权链接与设备码，或改用 import_local_subscription 导入本机已有订阅。',
+        next_step: '此订阅连接尚未授权。可调用 summon_manage_settings({ action: "start_model_oauth", connection_id: "' + result.savedId + '" }) 获取授权链接与设备码，或改用 import_local_subscription 导入本机已有订阅。',
       } : {}),
     };
   },

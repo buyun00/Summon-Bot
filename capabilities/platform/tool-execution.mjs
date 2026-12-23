@@ -198,7 +198,7 @@ function write(changes, name, args, context, call, workspaceFile, postCommit = n
       if (!changes.getRoom().hasUnansweredMessagePrompt(roomId)) {
         return {
           ...value,
-          prompt_warning: '你已对阶段门控上锁（gate.locked:true），但群里目前没有任何未回答的 send.prompt 交互卡片或 awaiting_reply:true 消息（注意：message.details 默认折叠隐藏）。仅在确实需要用户拍板、选择或提供真实不可替代的外部授权时，补发 1–2 句简明 text + 结构化 prompt；若缺的是本机入口、历史凭据或主对话原生能力，先自行查透或原生办妥，勿动辄向用户弹卡。',
+          prompt_warning: '你已对阶段门控上锁（gate.locked:true），但群里目前没有任何未回答的 summon_send.prompt 交互卡片或 awaiting_reply:true 消息（注意：message.details 默认折叠隐藏）。仅在确实需要用户拍板、选择或提供真实不可替代的外部授权时，补发 1–2 句简明 text + 结构化 prompt；若缺的是本机入口、历史凭据或主对话原生能力，先自行查透或原生办妥，勿动辄向用户弹卡。',
         };
       }
     }

@@ -273,7 +273,7 @@ function buildContinuationState(job, compactedUnits, retainedCallIds) {
     pending_operations: openCalls.slice(-8),
     has_open_waits: hasOpenWaits,
     summarized_unit_count: compactedUnits.length,
-    guidance: '早先工作步骤已压缩至续做状态；请先依据 sent_messages、dispatched_work、recent_completed_actions 和最近保留的工具调用继续下一步，不要重复重读未变化对象或重复发同义消息。完整结果可用 read({ref:{kind:"call",id}}) 回查。',
+    guidance: '早先工作步骤已压缩至续做状态；请先依据 sent_messages、dispatched_work、recent_completed_actions 和最近保留的工具调用继续下一步，不要重复重读未变化对象或重复发同义消息。完整结果可用 summon_read({ref:{kind:"call",id}}) 回查。',
   };
 }
 

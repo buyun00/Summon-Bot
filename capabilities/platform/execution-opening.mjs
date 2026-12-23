@@ -276,7 +276,7 @@ export function openingReceipt(executions, target, context, call, facts, proposa
     ...(workspace_occupancy_notice ? { workspace_occupancy_notice } : {}),
     ...(Array.isArray(proposalNotices) && proposalNotices.length ? { proposal_notices: proposalNotices } : {}),
     ...(isAsyncActive && context.actor.kind === 'bot' ? {
-      next_step: '后台会话已启动，完成会自动唤醒并推回执；若本轮无其他消息或派单动作，勿调 read(session) 轮询，直接结束本轮等待（下次派单可直接带 end_turn:true 省一轮）。',
+      next_step: '后台会话已启动，完成会自动唤醒并推回执；若本轮无其他消息或派单动作，勿调 summon_read(session) 轮询，直接结束本轮等待（下次派单可直接带 end_turn:true 省一轮）。',
     } : {}),
   };
 }

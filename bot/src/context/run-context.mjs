@@ -203,7 +203,7 @@ function appendWorkContext({ runtime, job, inbox, conversation, view, context, f
   if (selfClones.length) {
     facts.push(textMessage({
       type: 'self_clones',
-      note: '你（同一 Bot 本体）在其他群的分身状态与近期结论；同体内部数据可直接 read({ref:{kind:"conversation",id}}) 查看完整对话、思考与回执，或用 send_input 内部联动，切勿在群聊里 @自己。',
+      note: '你（同一 Bot 本体）在其他群的分身状态与近期结论；同体内部数据可直接 summon_read({ref:{kind:"conversation",id}}) 查看完整对话、思考与回执，或用 send_input 内部联动，切勿在群聊里 @自己。',
       clones: selfClones,
     }));
   }
@@ -361,7 +361,7 @@ function appendReceiptFact({ runtime, inbox, conversation, runId, context, facts
     call.result?.output_call_id === event.call_id && call.result?.in_progress === false &&
     Boolean(call.result?.output || call.result?.error));
   const effectiveResult = alreadyReadTerminal
-    ? { already_read_in_run: true, status: event.status, note: '本 Run 此前 read(session) 已获取该调用的完整终态输出，不再重复粘贴。' }
+    ? { already_read_in_run: true, status: event.status, note: '本 Run 此前 summon_read(session) 已获取该调用的完整终态输出，不再重复粘贴。' }
     : result;
   const content = JSON.stringify(effectiveResult ?? null);
   const isRoomMainReceipt = !conversation.session_id && conversation.kind === 'room' && event.status === 'completed';

@@ -259,7 +259,7 @@ export function formatRoomMessage(event, displayName, { includeDetails = false }
     if (includeDetails) {
       lines.push(msg.text ? `[技术明细]\n${msg.details}` : `[内部交接明细（仅团队可见，前台不显示给用户）]\n${msg.details}`);
     } else {
-      lines.push(msg.text ? `[含技术明细，按需 read(msg:${msg.id})]` : `[内部交接，按需 read(msg:${msg.id})]`);
+      lines.push(msg.text ? `[含技术明细，按需 summon_read(msg:${msg.id})]` : `[内部交接，按需 summon_read(msg:${msg.id})]`);
     }
   }
   return lines.join('\n');

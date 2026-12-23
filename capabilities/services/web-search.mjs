@@ -132,7 +132,7 @@ function selectSearchConnection({ catalog, toolKey, requestedConn, platform, bou
         degraded: true,
         tool_executed: false,
         code: 'blocked_by_search_routing',
-        message: `指定连接「${targetConn.name}」（${targetConn.id}）已在搜索路由 searchRouting.${toolKey}.disable 中禁用；已遵守用户禁用设置，未执行调用或切换其他账号。如需放行请通过 manage_settings({ action: "set_model_routing", search_routing: ... }) 调整。`,
+        message: `指定连接「${targetConn.name}」（${targetConn.id}）已在搜索路由 searchRouting.${toolKey}.disable 中禁用；已遵守用户禁用设置，未执行调用或切换其他账号。如需放行请通过 summon_manage_settings({ action: "set_model_routing", search_routing: ... }) 调整。`,
         ...formatUnavailableOptions(surface, { internalEngineCall }),
       };
     }

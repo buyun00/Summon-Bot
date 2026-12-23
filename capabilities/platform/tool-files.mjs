@@ -68,7 +68,7 @@ export class ToolFileWrites {
     if (targetName === 'host-experience.md') {
       reject(
         'memory_write_bypass_forbidden',
-        '禁止通过 save_file 整文件覆写 host-experience.md；请改用 record_memory({ scope: "host_experience", topic, section, text }) 按主题槽位精准更新（单项目基线与避坑请用默认 scope:"room"）。',
+        '禁止通过 save_file 整文件覆写 host-experience.md；请改用 summon_record_memory({ scope: "host_experience", topic, section, text }) 按主题槽位精准更新（单项目基线与避坑请用默认 scope:"room"）。',
         403,
       );
     }
@@ -76,7 +76,7 @@ export class ToolFileWrites {
     if (!canWriteGlobalMemory(this.store, context.actor, currentRoomId)) {
       reject(
         'memory_scope_forbidden',
-        '普通领域专员无权修改全局个人画像 host-profile.md；单项目规矩请用 record_memory({ topic, section, text }) 写入本项目活规矩板。',
+        '普通领域专员无权修改全局个人画像 host-profile.md；单项目规矩请用 summon_record_memory({ topic, section, text }) 写入本项目活规矩板。',
         403,
       );
     }
