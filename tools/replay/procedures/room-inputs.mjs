@@ -1,4 +1,4 @@
-import { content, fastReadBatch, tool } from '../protocol.mjs';
+import { content, fastReadBatch, tool, wireToolName } from '../protocol.mjs';
 import { requireThat } from '../scenarios.mjs';
 
 export async function routeInputs(run, request, pick) {
@@ -14,7 +14,7 @@ export async function routeInputs(run, request, pick) {
 
 export function toolResult(request, call, name) {
   const issued = request.messages.flatMap(m => m.role === 'assistant' ? m.tool_calls || [] : [])
-    .find(t => t.id === call && t.function?.name === name);
+    .find(t => t.id === call && t.function?.name === wireToolName(name));
   const result = request.messages.findLast(m => m.role === 'tool' && m.tool_call_id === call);
   requireThat(issued && result, 'behavior', 'Missing matching SDK tool response for ' + name + '/' + call);
   return content(result).join('\n');

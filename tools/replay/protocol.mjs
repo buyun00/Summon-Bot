@@ -41,8 +41,9 @@ export function capture(text, rule, id) {
   requireThat(match?.[1], 'behavior', 'capture_missing: ' + id + ' lacks ' + rule.capture);
   return rule.reply.replaceAll('{{capture}}', () => match[1]);
 }
+export const wireToolName = name => 'summon_' + name;
 export function tool(name, args, request) {
-  requireThat(request.tools?.some(t => t.function?.name === name), 'behavior', 'Required tool absent from model request: ' + name);
+  requireThat(request.tools?.some(t => t.function?.name === wireToolName(name)), 'behavior', 'Required tool absent from model request: ' + name);
   return { tool: name, args, callId: 'call_' + randomUUID().replaceAll('-', '') };
 }
 export async function completion(response, model, requestId, answer) {
@@ -72,7 +73,7 @@ export async function completion(response, model, requestId, answer) {
   await frame({ role: 'assistant' });
   if (answer.tool) {
     const args = JSON.stringify(answer.args), half = Math.ceil(args.length / 2);
-    await frame({ tool_calls: [{ index: 0, id: answer.callId, type: 'function', function: { name: answer.tool, arguments: args.slice(0, half) } }] });
+    await frame({ tool_calls: [{ index: 0, id: answer.callId, type: 'function', function: { name: wireToolName(answer.tool), arguments: args.slice(0, half) } }] });
     await frame({ tool_calls: [{ index: 0, function: { arguments: args.slice(half) } }] });
   } else await frame({ content: answer.text });
   await frame({}, answer.tool ? 'tool_calls' : 'stop', { prompt_tokens: 32, completion_tokens: 8, total_tokens: 40 });

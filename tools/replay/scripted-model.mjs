@@ -1,4 +1,4 @@
-import { capture, content, facts, fastReadBatch, tool } from './protocol.mjs';
+import { capture, content, facts, fastReadBatch, tool, wireToolName } from './protocol.mjs';
 import { requireThat } from './scenarios.mjs';
 import { pages } from './gateway-client.mjs';
 import { scriptedBackground } from './scripted-background.mjs';
@@ -11,7 +11,7 @@ const say = (text, request) => tool('send', { message: { text, end_turn: true } 
 function associatedTool(request, name, callId) {
   const messages = request.messages;
   const issued = messages.flatMap(m => m.role === 'assistant' ? m.tool_calls || [] : [])
-    .filter(t => t.id === callId && t.function?.name === name);
+    .filter(t => t.id === callId && t.function?.name === wireToolName(name));
   if (issued.length !== 1) return null;
   const result = messages.findLast(m => m.role === 'tool' && m.tool_call_id === callId);
   return result && content(result).join('\n');

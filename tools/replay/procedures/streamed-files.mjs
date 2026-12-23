@@ -1,4 +1,4 @@
-import { content, facts, tool } from '../protocol.mjs';
+import { content, facts, tool, wireToolName } from '../protocol.mjs';
 import { pages } from '../gateway-client.mjs';
 import { usageRows } from '../observe.mjs';
 import { roomHistory, routeInputs, say } from './room-inputs.mjs';
@@ -16,7 +16,7 @@ function framesFor(calls, interleaved) {
     // Split inside the UTF-8 text value. Neither prefix is a complete tool invocation.
     const cut = json.indexOf(c.args.content_or_source) + 2;
     return [
-      { index, id: c.callId, type: 'function', function: { name: c.tool, arguments: '' } },
+      { index, id: c.callId, type: 'function', function: { name: wireToolName(c.tool), arguments: '' } },
       { index, function: { arguments: json.slice(0, cut) } }, { index, function: { arguments: json.slice(cut) } },
     ];
   });
@@ -78,7 +78,7 @@ export async function scriptModel(run, { bot, purpose, request }) {
     const prefix = args.slice(0, args.indexOf(c.args.content_or_source) + 2);
     run.note('stream.cutoff', { call: c.callId, characters: prefix.length, completeCharacters: args.length });
     return { frames: [{ delta: { role: 'assistant' } }, { delta: { tool_calls: [
-      { index: 0, id: c.callId, type: 'function', function: { name: c.tool, arguments: prefix } },
+      { index: 0, id: c.callId, type: 'function', function: { name: wireToolName(c.tool), arguments: prefix } },
     ] } }], end: 'disconnect' };
   }
   if (run.writes) return { text: '本次应答已结束。' };
@@ -149,7 +149,7 @@ export async function execute(run, { expect, until }) {
   const actual = await files();
   expect('Distinct tool results return with the original IDs, intact arguments and their own stored files',
     report.feedback.length === wanted.length && new Set(report.feedback.map(f => f.file)).size === wanted.length &&
-    report.feedback.every((f, i) => f.callId === run.writes[i].callId && f.name === 'save_file' && f.args?.space?.id === room &&
+    report.feedback.every((f, i) => f.callId === run.writes[i].callId && f.name === wireToolName('save_file') && f.args?.space?.id === room &&
       f.args.path === wanted[i][0] && f.args.content_or_source === wanted[i][1] && f.path === wanted[i][0] && f.revision === 1 &&
       actual.some(a => a.id === f.file && a.path === f.path)),
     { expected: run.writes.map(c => c.callId), feedback: report.feedback, files: actual.map(({ id, path, revision }) => ({ id, path, revision })) });
