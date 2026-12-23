@@ -136,10 +136,13 @@ test('routine scheduling keeps retry backoff, explicit model recovery requires t
   runtime.recovery.resumeAuthorizedRuns(inbox, conversation, bot);
   runtime.recovery.resumeAuthorizedRuns(inbox, conversation, bot, { kind: 'model', id: 'another' });
   assert.equal(run.retry_at, 'later');
+  assert.equal(run.binding, conversation.binding);
   runtime.recovery.resumeAuthorizedRuns(inbox, conversation, bot, { kind: 'model', id: 'model' });
   assert.equal(run.state, 'pending');
   assert.equal(run.retry_at, null);
-  assert.equal(run.binding, conversation.binding);
+  assert.equal(run.binding, null);
+  assert.equal(run.transport_retry, null);
+  assert.equal(conversation.binding.model.connection_id, 'model');
 });
 
 test('call recovery separates unsubmitted work from persisted calls and keeps only waits for this run', async () => {

@@ -269,6 +269,24 @@ export function recoverCalls({
     if (bot.control.state === 'paused' && bot.control.stop_status === 'pending') manager.settleStop(bot.id, bot.control.stop_id, 'stopped');
   }
   getExec()?.recoverInterrupted?.();
+  // Reconcile any orphaned non-terminal session-operations left behind by an unclean restart (distinguishing confirmed restart interruption).
+  try {
+    const runningOpIds = new Set([...(getExec()?.running?.values?.() || [])].map(r => r?.opId).filter(Boolean));
+    const orphanNow = new Date().toISOString();
+    for (const op of (store.list('session-operations') || [])) {
+      if (!op?.id || runningOpIds.has(op.id)) continue;
+      if (['opening', 'running', 'submitted', 'queued'].includes(op.status)) {
+        const savedOp = store.save('session-operations', {
+          id: op.id,
+          status: 'failed',
+          interrupted_by_restart: true,
+          error: op.error || 'interrupted_by_restart: 进程重启后原执行句柄已退出，实际输出以磁盘现存产物为准',
+          finished_at: op.finished_at || orphanNow,
+        });
+        try { getExec()?.onOperationSettled?.(savedOp); } catch {}
+      }
+    }
+  } catch {}
   deliveries.purgePausedDeliveries();
   // Startup reconciliation for persistent budget reservations, durable follow-up actions, and L5 autonomous experiments
   try {

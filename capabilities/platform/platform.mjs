@@ -289,10 +289,10 @@ export class SummonPlatform {
   }
 
   manageField(args, context) {
-    const { store, nerves, field, cognitionStore, manager, tasks, deliveries, room, runtime, executions, attentionSurface, attentionScheduler } = this;
+    const { store, nerves, field, cognitionStore, manager, tasks, deliveries, room, runtime, executions, attentionSurface, attentionScheduler, tensionSupervisor } = this;
     return fieldActions.manageField({
       store, nerves, field, cognitionStore, manager, tasks, deliveries, room, runtime, executions,
-      attentionSurface, attentionScheduler,
+      attentionSurface, attentionScheduler, tensionSupervisor,
       roomMembers: id => this.roomMembers(id),
       roomWorkspaces: id => this.roomWorkspaces(id),
       surfaceToSummon: input => this.surfaceToSummon(input),

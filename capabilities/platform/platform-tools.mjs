@@ -35,6 +35,8 @@ export function createToolExecutor(host) {
   const rebuildKnowledgeIndex = () => host.rebuildKnowledgeIndex();
   const messages = new RoomMessageTool({
     store, calls, tasks, resources, deliveries, nerves, visibility, getRoom, getRuntime,
+    cognitionStore: host.cognitionStore,
+    tensionSupervisor: host.tensionSupervisor,
     resourceSource: context => host.resourceSource(context),
     isSurfaceMuted: (labels, options) => host.isSurfaceMuted(labels, options),
     surfaceToSummon: input => host.surfaceToSummon(input),

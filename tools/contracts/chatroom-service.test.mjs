@@ -494,7 +494,7 @@ test('sequence checks stay behind input validation and receipts read fresh deliv
   for (let i = 0; i < 9; i++) send({ text: 'entry ' + i }, user, { eventId: 'e' + i });
   send({ text: 'passive' }, 'system', { webhookNotify: false, excludeFromContext: true });
   const result = send({ text: 'stale' }, lead, { expectedSequence: 0 });
-  assert.deepEqual(result.new_messages.map(m => m.id), ['e1', 'e2', 'e3', 'e4', 'e5', 'e6', 'e7', 'e8']);
+  assert.deepEqual(result.new_messages.map(m => m.id), ['one', 'e0', 'e1', 'e2', 'e3', 'e4', 'e5', 'e6', 'e7', 'e8']);
   assert.equal(service.latestVisibleMessage('r').content, 'passive');
 });
 

@@ -9,10 +9,14 @@ const hooks = registerHooks({
   resolve(name, ctx, next) {
     if (ctx.parentURL?.includes('/capabilities/services/exec-')) {
       const localModule = source => ({ shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(source) });
-      if (name === 'node:child_process') return localModule('export const spawn = () => globalThis.mockExecChild;');
+      if (name === 'node:child_process') return localModule(`
+        export const spawn = () => globalThis.mockExecChild;
+        export const spawnSync = () => ({ status: 0, stdout: 'PowerShell 7.5.0' });
+      `);
       if (name === 'node:fs') return localModule(`
         export const existsSync = path => path.endsWith('bridge.mjs') || path.endsWith('main.mjs');
         export const readFileSync = () => '{}';
+        export const lstatSync = () => { throw Object.assign(Error('No local shell'), { code: 'ENOENT' }); };
         export const statSync = () => { throw Error('Unexpected log read'); };
         export const mkdirSync = () => { throw Error('Unexpected log directory'); };
         export const appendFileSync = () => {};

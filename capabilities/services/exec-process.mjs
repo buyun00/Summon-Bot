@@ -127,6 +127,7 @@ function saveTerminalReceipt(runner, live, opId, exitCode, exitSignal, outcome) 
     const receiptOp = liveReceiptResult && liveReceiptResult !== storedResult ? { ...saved, result: liveReceiptResult } : saved;
     void runner.publishReceipt(receiptOp, restarted ? 'terminal:interrupted_by_restart' : timedOut ? 'terminal:timeout' : quotaHit ? 'terminal:quota_exhausted' : `terminal:${status}`);
   }
+  try { runner.onOperationSettled?.(saved); } catch {}
 }
 
 function notifyFinished(runner, session, live, { launch, opId, exitCode }, outcome) {

@@ -375,6 +375,7 @@ function executionObservers(platform, getRuntime, emit) {
     resolveEngineSpeed: input => platform.inferenceSpeed?.resolveEngineSpeed?.(input) || null,
     onSpeedInFlight: (settingId, tokenId, active) => platform.inferenceSpeed?.markInFlight?.(settingId, tokenId, active),
     onSpeedResult: input => platform.inferenceSpeed?.recordEngineResult?.(input),
+    onOperationSettled: op => platform.tensionSupervisor?.onOperationSettled?.(op),
     onShellSuccess: shellCommand => platform.capabilityProfile?.observeShellCommand?.(shellCommand),
     onEngineHealth: (engineId, status) => {
       platform.engines.recordRuntimeHealth(engineId, status);

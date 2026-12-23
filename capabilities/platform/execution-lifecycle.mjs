@@ -11,11 +11,11 @@ export class ExecutionLifecycle {
 
   constructor({
     store, emit, manager, calls, executions, deliveries, tasks, cognitionResolver, cognitionStore, attentionSurface,
-    getRoom, getRuntime, getNerves, getFiles, getExec, assertSessionAuthority,
+    tensionSupervisor = null, getRoom, getRuntime, getNerves, getFiles, getExec, assertSessionAuthority,
   }) {
     Object.assign(this, {
       store, emit, manager, calls, executions, deliveries, tasks, cognitionResolver, cognitionStore, attentionSurface,
-      getRoom, getRuntime, getNerves, getFiles, getExec, assertSessionAuthority,
+      tensionSupervisor, getRoom, getRuntime, getNerves, getFiles, getExec, assertSessionAuthority,
     });
   }
 
@@ -255,6 +255,7 @@ export class ExecutionLifecycle {
 
     // Stop new work and clear stale deliveries synchronously before the first await.
     const stopEpoch = this.deliveries.bumpRoomStopEpoch(room.id);
+    try { this.tensionSupervisor?.onRoomStopped?.(room.id, stopEpoch); } catch {}
     try { this.cognitionResolver?.revokeTokensForRoom?.(room.id); } catch {}
     try { this.cognitionStore?.cancelFollowUpActionsFor?.({ room_id: room.id, reason: 'room_stopped_by_user' }); } catch {}
     // Cancel any update-blocked pending dispatches for this room so stopped work never revives later (P0.5)

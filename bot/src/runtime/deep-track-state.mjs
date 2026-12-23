@@ -61,6 +61,7 @@ export class RoomDeepTrackState {
     const existing = this.get(roomId, nowMs, botId);
     const sameTarget = existing && existing.backend === target.mode && existing.target_snapshot?.candidate_key === target.candidate_key;
     if (sameTarget) {
+      existing.target_snapshot = { ...target };
       existing.last_active_at = nowMs;
       return existing;
     }

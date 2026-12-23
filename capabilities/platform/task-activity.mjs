@@ -49,6 +49,7 @@ export function sessionViews(store, sessionIds, liveForTask) {
       can_continue: Boolean(s.can_continue && !s.authority_revoked && s.control?.state === 'active'),
       workspace: s.workspace?.path || null,
       work_summary: s.work_summary || null,
+      exclusive_resource: s.exclusive_resource || null,
       live_progress: s.live_progress || null,
       waiting_reason: s.waiting_reason || null,
       bot_id: s.execution_actor?.id || s.bot_id || null,

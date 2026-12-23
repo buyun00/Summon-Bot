@@ -6,7 +6,10 @@ function element() {
   const classes = new Set(), attributes = new Map(), listeners = new Map();
   return {
     dataset: {}, value: '', innerHTML: '', isConnected: true, listeners, classes, attributes,
-    classList: { toggle: (name, active) => active ? classes.add(name) : classes.delete(name) },
+    classList: {
+      toggle: (name, active) => active ? classes.add(name) : classes.delete(name),
+      remove: (...names) => names.forEach(name => classes.delete(name)),
+    },
     setAttribute: (name, value) => attributes.set(name, value),
     style: { setProperty() {}, getPropertyValue: () => '' },
     addEventListener: (name, fn) => listeners.set(name, fn),

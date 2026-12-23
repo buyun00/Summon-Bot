@@ -34,7 +34,10 @@ test('auxiliary exec validates workspaces and settles output once when child eve
       export function spawn(file, args, { cwd, env, windowsHide }) {
         const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
         queueMicrotask(() => {
-          if (args.at(-1) === 'fail') child.emit('error', Error('simulated'));
+          const script = args.includes('-EncodedCommand')
+            ? Buffer.from(args.at(-1), 'base64').toString('utf16le')
+            : args.at(-1);
+          if (script.split(/\\r?\\n/).includes('fail')) child.emit('error', Error('simulated'));
           child.stdout.write('X'.repeat(24000) + '\\nY');
           child.stderr.write([cwd, env.ROOM, windowsHide].join('/'));
           child.emit('close', 0, null);

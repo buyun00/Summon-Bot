@@ -212,26 +212,87 @@ function capThinkingForBudget(levels, desiredCeiling, fallbackLevel = 'high') {
   return resolveSemanticThinkingLevel(list, 'balanced', { fallbackLevel, reasoning: true });
 }
 
-function evaluateTankPolicy(tank, workStyle, burnTracker) {
+function tankHasAvailableCredits(tank) {
+  const usage = tank?.usage;
+  if (!usage) return false;
+  if (Number.isFinite(Number(usage.credits)) && Number(usage.credits) > 0) return true;
+  if (Number.isFinite(Number(usage.balance?.amount)) && Number(usage.balance.amount) > 0) return true;
+  if (Array.isArray(usage.balances) && usage.balances.some(b => Number.isFinite(Number(b?.amount)) && Number(b.amount) > 0)) return true;
+  if (usage.resetCredits?.status === 'known' && Number.isFinite(Number(usage.resetCredits.remaining)) && Number(usage.resetCredits.remaining) > 0) return true;
+  return false;
+}
+
+function tankNextWindowResetAt(tank) {
+  const windows = Array.isArray(tank?.usage?.windows) ? tank.usage.windows : [];
+  const nowMs = Date.now();
+  // Pick the reset timestamp of the ACTUAL bottleneck window (lowest remainingPercent),
+  // so a 5h short window resetting earlier never expires a weekly-window policy decision!
+  let bottleneck = null;
+  let minPct = Infinity;
+  for (const w of windows) {
+    const pct = Number(w?.remainingPercent);
+    const raw = w?.resetAt || w?.resetsAt || w?.reset_at || null;
+    const ms = raw ? Date.parse(raw) : NaN;
+    if (!Number.isFinite(pct)) continue;
+    if (pct < minPct || (pct === minPct && Number.isFinite(ms) && ms > (bottleneck?.ms ?? 0))) {
+      minPct = pct;
+      bottleneck = { pct, ms: Number.isFinite(ms) && ms > nowMs ? ms : null };
+    }
+  }
+  if (bottleneck?.ms) return new Date(bottleneck.ms).toISOString();
+  let latestMs = 0;
+  for (const w of windows) {
+    const raw = w?.resetAt || w?.resetsAt || w?.reset_at || null;
+    const ms = raw ? Date.parse(raw) : NaN;
+    if (Number.isFinite(ms) && ms > nowMs && ms > latestMs) latestMs = ms;
+  }
+  return latestMs > 0 ? new Date(latestMs).toISOString() : null;
+}
+
+export function evaluateTankPolicy(tank, workStyle, burnTracker, { policyLease = null } = {}) {
   const style = normalizeWorkStyle(workStyle);
   const pct = tank && Number.isFinite(tank.primaryPercent) ? tank.primaryPercent : null;
   const avgDrop = tank?.id ? (burnTracker?.averageDrop?.(tank.id) || 0) : 0;
   const isWindowTank = Boolean(tank && tank.kind === 'window' && pct !== null);
+  const creditsAvailable = tankHasAvailableCredits(tank);
+  const windowResetAt = tankNextWindowResetAt(tank);
+  const creditsAuthorized = Boolean(creditsAvailable && policyLease?.decision === 'allow_credits');
+
+  const rejectLowWindow = threshold => {
+    if (creditsAuthorized) {
+      return {
+        allowed: true,
+        ceiling: 'high',
+        allowCrossModelUpgrade: style !== 'economy',
+        degraded: true,
+        reason: `油箱余量 ${pct}% < ${threshold}%，已按用户本周期授权使用 Credits 放行`,
+      };
+    }
+    return {
+      allowed: false,
+      ceiling: 'high',
+      degraded: true,
+      reason: `油箱余量 ${pct}% < ${threshold}%`,
+      credits_fallback_available: creditsAvailable,
+      window_reset_at: windowResetAt,
+      tank,
+    };
+  };
 
   if (style === 'economy') {
-    if (isWindowTank && pct < 35) return { allowed: false, ceiling: 'high', degraded: true, reason: `油箱余量 ${pct}% < 35%` };
+    if (isWindowTank && pct < 35) return rejectLowWindow(35);
     return { allowed: true, ceiling: 'high', allowCrossModelUpgrade: false, degraded: false, reason: '省流模式（仅同模型提档，禁用 max）' };
   }
 
   if (style === 'deep') {
-    if (isWindowTank && pct < 10) return { allowed: false, ceiling: 'high', degraded: true, reason: `油箱余量 ${pct}% < 10%` };
+    if (isWindowTank && pct < 10) return rejectLowWindow(10);
     if (isWindowTank && pct < 15) return { allowed: true, ceiling: 'high', allowCrossModelUpgrade: true, degraded: true, reason: `油箱余量 ${pct}% 偏低，暂收至 high` };
     return { allowed: true, ceiling: 'max', allowCrossModelUpgrade: true, degraded: false, reason: '深度优先' };
   }
 
   // balanced (default)
   if (isWindowTank && pct < 20) {
-    return { allowed: false, ceiling: 'high', degraded: true, reason: `油箱余量 ${pct}% < 20%` };
+    return rejectLowWindow(20);
   }
   if ((isWindowTank && pct < 40) || avgDrop >= 6) {
     const why = avgDrop >= 6 ? `单轮消耗偏快（均约 ${avgDrop.toFixed(1)}%）` : `油箱余量 ${pct}%`;
@@ -350,6 +411,7 @@ function isMeaningfulUpgrade(candidate, baseSelection) {
 export function resolveDeepTrackTarget({
   catalog,
   bot = null,
+  roomId = null,
   baseConversationSelection = null,
   hasWorkspace = false,
   hasImages = false,
@@ -364,6 +426,8 @@ export function resolveDeepTrackTarget({
   tanks = [],
   burnTracker = null,
   connModelsMap = null,
+  getPolicyLease = null,
+  onPolicyBlocked = null,
 } = {}) {
   if (!catalog) return { mode: 'none', reason: 'catalog_unavailable' };
   const workStyle = normalizeWorkStyle(catalog.workStyle);
@@ -378,17 +442,35 @@ export function resolveDeepTrackTarget({
     const connId = botOverride.connection_id || bot.model.connection_id;
     const conn = connById.get(connId);
     if (conn && configuredCheck(conn) && canBotUseConnection(conn.id)) {
+      const tank = tankForConn(conn.id);
+      const policyLease = tank?.id ? getPolicyLease?.({ kind: 'credits_deep', tankId: tank.id, roomId }) : null;
+      const policy = evaluateTankPolicy(tank, workStyle, burnTracker, { policyLease });
+      if (!policy.allowed) {
+        if (policy.credits_fallback_available && tank?.id) {
+          try {
+            onPolicyBlocked?.({
+              kind: 'credits_deep',
+              tank,
+              roomId,
+              reason: policy.reason || 'Bot 专属深度模型所在账号订阅窗口余量过低',
+              windowResetAt: policy.window_reset_at || tankNextWindowResetAt(tank),
+              severityStage: 'blocked_updated',
+            });
+          } catch {}
+        }
+        return { mode: 'none', source: 'bot_override', reason: `Bot 专属深度模型受限（${policy.reason || '配额不足'}），保持常规轨` };
+      }
       const modelId = botOverride.id || bot.model.id || conn.model;
       const cand = buildChatCandidate({
         conn, modelId,
         explicitThinking: botOverride.thinking_level,
-        ceiling: 'max',
+        ceiling: policy.ceiling || 'max',
         visionStatus,
-        tank: tankForConn(conn.id),
-        policy: { reason: 'Bot 专属深度讨论覆盖' },
+        tank,
+        policy: { reason: 'Bot 专属深度讨论覆盖', degraded: policy.degraded },
         connModelsMap,
       });
-      if (!hasImages || cand.vision !== 'unsupported') {
+      if (!burnTracker?.isCoolingDown?.(cand.candidate_key) && (!hasImages || cand.vision !== 'unsupported')) {
         return { ...cand, source: 'bot_override' };
       }
     }
@@ -401,15 +483,33 @@ export function resolveDeepTrackTarget({
   if (deepCfg.mode === 'chat') {
     const conn = connById.get(deepCfg.connection_id);
     if (conn && configuredCheck(conn) && canBotUseConnection(conn.id)) {
+      const tank = tankForConn(conn.id);
+      const policyLease = tank?.id ? getPolicyLease?.({ kind: 'credits_deep', tankId: tank.id, roomId }) : null;
+      const policy = evaluateTankPolicy(tank, workStyle, burnTracker, { policyLease });
+      if (!policy.allowed) {
+        if (policy.credits_fallback_available && tank?.id) {
+          try {
+            onPolicyBlocked?.({
+              kind: 'credits_deep',
+              tank,
+              roomId,
+              reason: policy.reason || '手动指定的深度聊天模型所在账号订阅窗口余量过低',
+              windowResetAt: policy.window_reset_at || tankNextWindowResetAt(tank),
+              severityStage: 'blocked_updated',
+            });
+          } catch {}
+        }
+        return { mode: 'none', source: 'manual_chat', reason: `手动指定的深度聊天模型受限（${policy.reason || '配额不足'}），保持常规轨` };
+      }
       const list = modelsForChatConnection(conn, connModelsMap);
       const modelId = deepCfg.model || pickFlagshipModel(list, { requireVision: hasImages })?.id || conn.model;
       const cand = buildChatCandidate({
         conn, modelId,
         explicitThinking: deepCfg.thinking_level,
-        ceiling: 'max',
+        ceiling: policy.ceiling || 'max',
         visionStatus,
-        tank: tankForConn(conn.id),
-        policy: { reason: '高级设置手动指定聊天模型' },
+        tank,
+        policy: { reason: '高级设置手动指定聊天模型', degraded: policy.degraded },
         connModelsMap,
       });
       if (!burnTracker?.isCoolingDown?.(cand.candidate_key) && (!hasImages || cand.vision !== 'unsupported')) {
@@ -419,37 +519,77 @@ export function resolveDeepTrackTarget({
     return { mode: 'none', source: 'manual_chat', reason: '手动指定的深度聊天模型当前不可用，保持常规轨' };
   }
   if (deepCfg.mode === 'engine') {
+    const engTank = tankForEngine(deepCfg.engine_id);
     if (!allowEngine) {
-      return { mode: 'none', source: 'manual_engine', reason: '已手动指定工作引擎，主对话保持常规轨' };
-    }
-    const eng = (enginesList || []).find(e => e.id === deepCfg.engine_id && e.available && !e.runtime_error && engineSupportsReadOnly(e));
-    if (eng) {
-      const cand = buildEngineCandidate({
-        eng,
-        tiers: engineTiersFor(catalog, eng.id),
-        explicitModel: deepCfg.model,
-        explicitEffort: deepCfg.effort,
-        ceiling: 'max',
-        tank: tankForEngine(eng.id),
-        policy: { reason: '高级设置手动指定工作引擎' },
-      });
-      if (cand && !burnTracker?.isCoolingDown?.(cand.candidate_key)) {
-        return { ...cand, source: 'manual_engine' };
+      // Allow chat fallback ONLY when the user explicitly granted allow_engine_fallback for this pinned engine + room!
+      const fallbackLease = getPolicyLease?.({ kind: 'engine_unavailable', engineId: deepCfg.engine_id, tankId: engTank?.id || null, roomId }) || null;
+      if (fallbackLease?.decision !== 'allow_engine_fallback') {
+        return { mode: 'none', source: 'manual_engine', reason: '已手动指定工作引擎，主对话保持常规轨' };
+      }
+    } else {
+      const eng = (enginesList || []).find(e => e.id === deepCfg.engine_id && e.available && !e.runtime_error && engineSupportsReadOnly(e));
+      let failKind = 'engine_unavailable';
+      let failReason = '手动指定的工作引擎当前不可用或已离线';
+      let failResetAt = tankNextWindowResetAt(engTank);
+
+      if (eng) {
+        const engCreditsLease = engTank?.id ? getPolicyLease?.({ kind: 'credits_deep', tankId: engTank.id, roomId }) : null;
+        const engPolicy = evaluateTankPolicy(engTank, workStyle, burnTracker, { policyLease: engCreditsLease });
+        if (engPolicy.allowed) {
+          const cand = buildEngineCandidate({
+            eng,
+            tiers: engineTiersFor(catalog, eng.id),
+            explicitModel: deepCfg.model,
+            explicitEffort: deepCfg.effort,
+            ceiling: engPolicy.ceiling || 'max',
+            tank: engTank,
+            policy: { reason: '高级设置手动指定工作引擎', degraded: engPolicy.degraded },
+          });
+          if (cand && !burnTracker?.isCoolingDown?.(cand.candidate_key)) {
+            return { ...cand, source: 'manual_engine' };
+          }
+          failKind = 'engine_unavailable';
+          failReason = cand ? '手动指定的工作引擎正在失败冷却中' : '手动指定的工作引擎缺少可用深度模型档位';
+        } else {
+          failKind = engPolicy.credits_fallback_available ? 'credits_deep' : 'engine_unavailable';
+          failReason = engPolicy.reason || '手动指定的工作引擎订阅窗口余量过低';
+          failResetAt = engPolicy.window_reset_at || failResetAt;
+        }
+      }
+
+      const fallbackLease = getPolicyLease?.({ kind: 'engine_unavailable', engineId: deepCfg.engine_id, tankId: engTank?.id || null, roomId }) || null;
+      if (fallbackLease?.decision !== 'allow_engine_fallback') {
+        try {
+          onPolicyBlocked?.({
+            kind: failKind,
+            engineId: deepCfg.engine_id,
+            tank: engTank,
+            roomId,
+            reason: failReason,
+            windowResetAt: failResetAt,
+            severityStage: 'blocked_updated',
+          });
+        } catch {}
+        return { mode: 'none', source: 'manual_engine', reason: `${failReason}，未授权切备选轨，保持常规轨` };
       }
     }
-    return { mode: 'none', source: 'manual_engine', reason: '手动指定的工作引擎当前不可用，保持常规轨' };
   }
 
   // 3. Auto-Pilot: compare all healthy chat connections and read-only work engines
   const chatCandidates = [];
+  const blockedCreditsTanks = [];
   for (const conn of (catalog.connections || [])) {
     if (!configuredCheck(conn) || !canBotUseConnection(conn.id)) continue;
     if (workStyle === 'economy' && baseConversationSelection?.connection_id && conn.id !== baseConversationSelection.connection_id) {
       continue;
     }
     const tank = tankForConn(conn.id);
-    const policy = evaluateTankPolicy(tank, workStyle, burnTracker);
-    if (!policy.allowed) continue;
+    const policyLease = tank?.id ? getPolicyLease?.({ kind: 'credits_deep', tankId: tank.id, roomId }) : null;
+    const policy = evaluateTankPolicy(tank, workStyle, burnTracker, { policyLease });
+    if (!policy.allowed) {
+      if (policy.credits_fallback_available && tank?.id) blockedCreditsTanks.push({ tank, policy });
+      continue;
+    }
 
     const list = modelsForChatConnection(conn, connModelsMap);
     let chosenModelId;
@@ -489,8 +629,12 @@ export function resolveDeepTrackTarget({
     for (const eng of (enginesList || [])) {
       if (!eng?.available || eng.runtime_error || !engineSupportsReadOnly(eng)) continue;
       const tank = tankForEngine(eng.id);
-      const policy = evaluateTankPolicy(tank, workStyle, burnTracker);
-      if (!policy.allowed) continue;
+      const policyLease = tank?.id ? getPolicyLease?.({ kind: 'credits_deep', tankId: tank.id, roomId }) : null;
+      const policy = evaluateTankPolicy(tank, workStyle, burnTracker, { policyLease });
+      if (!policy.allowed) {
+        if (policy.credits_fallback_available && tank?.id) blockedCreditsTanks.push({ tank, policy });
+        continue;
+      }
       const cand = buildEngineCandidate({
         eng,
         tiers: engineTiersFor(catalog, eng.id),
@@ -514,6 +658,19 @@ export function resolveDeepTrackTarget({
   const bestEngine = engineCandidates[0] || null;
 
   if (!bestChat && !bestEngine) {
+    if (blockedCreditsTanks.length && onPolicyBlocked) {
+      const first = blockedCreditsTanks[0];
+      try {
+        onPolicyBlocked({
+          kind: 'credits_deep',
+          tank: first.tank,
+          roomId,
+          reason: first.policy.reason,
+          windowResetAt: first.policy.window_reset_at || null,
+          severityStage: 'warned',
+        });
+      } catch {}
+    }
     return {
       mode: 'none',
       source: 'auto',

@@ -120,7 +120,7 @@ test('overlapping refreshes share a request and pausing prevents late data from 
   assert.deepEqual(JSON.parse(host.files.get(models.usagePath)), {});
 });
 
-test('engine history aggregates work sessions and refreshes cached counts after 30 seconds', t => {
+test('engine history aggregates work sessions and refreshes cached counts after two minutes', t => {
   const models = setup(t, { connections: [], activeId: null });
   let queries = 0, index = 0, now = Date.parse('2026-01-03T00:00:00Z');
   t.mock.method(Date, 'now', () => now);
@@ -137,7 +137,7 @@ test('engine history aggregates work sessions and refreshes cached counts after 
   };
   models.attach({ platform: { store: { db } }, engines: { available: () => [{ id: 'other' }, { id: 'worker' }, { id: 'pi' }] } });
   assert.equal(models.summary().primaryEngineId, 'worker');
-  now += 29_999;
+  now += 119_999;
   models.summary();
   assert.equal(queries, 1);
   now++;

@@ -4,6 +4,7 @@ import { spillDreamMessageField } from './dream-digest.mjs';
 import { formatRoomMessage, contextTokens, textMessage } from '../context/projection.mjs';
 import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
 import { resolveRoomMemoryKey, readRoomMemory, readHostProfile, ROOM_GC_SOFT_CHARS, ROOM_GC_SOFT_ENTRIES } from '../../../capabilities/memory/store.mjs';
+import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { formatLivingMemoryForPrompt } from '../context/living-memory.mjs';
 import { applyKnowledgeUpdates, applyRoomDocUpdates, applyProjectMemoryOps, applyHostProfileAppends } from './dream-archives.mjs';
@@ -23,7 +24,7 @@ const CONSOLIDATE_SYSTEM_PROMPT = [
   '   - **严格尊重平台实时生效设置（`live_platform_settings`）**：关于本群当前是否开启推理加速、默认引擎与停工状态，必须以 `live_platform_settings` 为唯一现行事实，严禁把聊天历史里早先已被关闭的加速（如“最快档/Fast”）或已撤销偏好复活写进 `project_memory`！',
   '2. **`knowledge_updates` 与 `room_doc_updates`（L2 详略归档，原地合并，严禁按轮次/日期建流水账文件名）**：',
   '   - `knowledge_updates`：仅写 `projects/<slug>/<topic>.md`（单项目长手册/完整参数归档）；',
-  '   - `room_doc_updates`：当群存在 `room_workspace` 时，可将项目协作文档原地合并写入 `docs/<topic>.md`；',
+  '   - `room_doc_updates`：当群存在 `room_workspace` 时，可将项目协作文档原地合并写入 `docs/<topic>.md`；尤其应以 `mode: "merge"` 按小节增量维护权威活入口 `docs/CURRENT.md`（当前目标与产物入口、各线有效方案、已否决路线清单与专题索引），**严禁整篇覆盖 `docs/CURRENT.md`**，且前台最新用户指令与实测结论永远优先于旧聊天推断；',
   '   - 严禁写入明文密钥/Token/密码（统一引用 `{{vault:<id>.<key>}}`）。',
   '3. **`promotion_candidates`（跨群晋升候选，默认 `[]`，最多 6 条）**：',
   '   - 提炼本项目踩出、具备**跨项目复用价值**的宿主机环境/工具避坑、通用工程原则或需用户拍板的长期策略调整（附 `capability_tags` 与证据理由），交由后续全局 `promote` 深梦统一审定；单项目专有细节绝不放进此项！',
@@ -165,17 +166,26 @@ function buildConsolidationPrompt(dream, roomId, tension, room) {
     recent_messages: recentFormatted,
   };
 
+  // Use 0 (not null) when CURRENT.md does not yet exist so foreground creation mid-run is STILL caught as a concurrent edit!
+  let currentDocStartMtimeMs = 0;
+  if (roomWs?.roomWorkspace?.path) {
+    try {
+      const curPath = join(roomWs.roomWorkspace.path, 'docs', 'CURRENT.md');
+      if (existsSync(curPath)) currentDocStartMtimeMs = statSync(curPath).mtimeMs;
+    } catch {}
+  }
+
   const messages = [
     { role: 'system', timestamp: Date.now(), content: CONSOLIDATE_SYSTEM_PROMPT },
     textMessage(payload),
   ];
-  return { roomMemorySnap, hostProfileSnap, messages };
+  return { roomMemorySnap, hostProfileSnap, currentDocStartMtimeMs, messages };
 }
 
-function commitConsolidation({ dream, roomId, tension, roomMemorySnap, hostProfileSnap, parsed }) {
+function commitConsolidation({ dream, roomId, tension, roomMemorySnap, hostProfileSnap, currentDocStartMtimeMs = null, parsed }) {
   // Write L2 archives FIRST so lossless pointers in L1 always land on persisted files!
   const knowledgeRes = applyKnowledgeUpdates(dream, parsed.knowledge_updates, { projectOnly: true });
-  const roomDocsRes = applyRoomDocUpdates(dream, roomId, parsed.room_doc_updates);
+  const roomDocsRes = applyRoomDocUpdates(dream, roomId, parsed.room_doc_updates, { currentDocStartMtimeMs });
   const updatedKnowledgePaths = knowledgeRes.updated;
   const updatedRoomDocs = roomDocsRes.updated;
   const failedArchives = [...knowledgeRes.failed, ...roomDocsRes.failed];
@@ -255,7 +265,7 @@ export async function runConsolidate(dream, roomId, tension, controller) {
     return;
   }
 
-  const { roomMemorySnap, hostProfileSnap, messages } = buildConsolidationPrompt(dream, roomId, tension, room);
+  const { roomMemorySnap, hostProfileSnap, currentDocStartMtimeMs, messages } = buildConsolidationPrompt(dream, roomId, tension, room);
 
   const reasoning = resolveBalancedThinking(model);
   const auxRes = await runAuxModelWithTools({
@@ -295,5 +305,5 @@ export async function runConsolidate(dream, roomId, tension, controller) {
     return;
   }
 
-  return commitConsolidation({ dream, roomId, tension, roomMemorySnap, hostProfileSnap, parsed });
+  return commitConsolidation({ dream, roomId, tension, roomMemorySnap, hostProfileSnap, currentDocStartMtimeMs, parsed });
 }

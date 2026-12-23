@@ -167,6 +167,7 @@ test('bot metadata ignores invalid JSON, blank names and non-array slots without
 
 test('sparse state retains defaults without optional subsystems or stale task details', async () => {
   const { request } = fixture({
+    store: { list: () => [] },
     listBots: () => [{ id: 'b' }], visibleBot: () => true, activeSessionRecords: () => [],
     manager: { view: bot => bot }, tasks: { buildWorkState: id => id === 'empty' ? {} : {
       tasks: [{ id: 'new', status: 'active', goal_revision: 2, revision: 7 }],
@@ -188,14 +189,19 @@ test('state shares the active-session snapshot, filters archived work and emits 
   const activeSessions = ['s'], liveConvIds = new Set(['c']), activities = ['running'];
   const bots = [{ id: 'b', name: 'B' }, { id: 'old', archivedAt: true, enabled: false }, { id: 'hidden' }];
   const task = { id: 't', status: 'waiting', waiting_reason: 'question', runtime_status: 'paused', gate: {}, progress: 'half', steps: ['private'] };
+  const block = { id: 'blocked', room_id: 'r', status: 'blocked_by_update' };
   const { request } = fixture({
+    store: { list: kind => kind === 'rooms' ? [{ id: 'r', members: ['user'] }] :
+      kind === 'dispatch-blocks' ? [block, { room_id: 'r', status: 'resolved' }] : [] },
     listBots: () => bots, visibleBot: bot => bot.id !== 'hidden', activeSessionRecords: () => activeSessions,
     executions: { liveConversationIds: () => liveConvIds },
     manager: { view: (bot, user, options) => { assert.equal(options.includeFolderFiles, false); return { id: bot.id }; } },
     runtime: { roomActivities: (id, sessions) => { assert.equal(sessions, activeSessions); return activities; } },
     tasks: { buildWorkState: (id, ctx, shared) => {
       assert.equal(id, 'r');
-      assert.deepEqual(shared, { activeSessions, liveConvIds, activities });
+      assert.deepEqual(shared, { activeSessions, liveConvIds, activities,
+        openPromptsByRoom: new Map(), roomActivitiesByRoom: new Map([['r', activities]]),
+        dispatchBlocksByRoom: new Map([['r', [block]]]) });
       return { tasks: [task, null, { status: 'completed' }], stop_epoch: 3 };
     } },
     engines: { list: () => [{ id: 'one', available: true }, { id: 'two' }] },

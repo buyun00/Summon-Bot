@@ -10,6 +10,7 @@ import { ActivationNerves } from './activation-nerves.mjs';
 import { AttentionField } from './attention-field.mjs';
 import { AttentionScheduler } from './attention-scheduler.mjs';
 import { AttentionSurface } from './attention-surface.mjs';
+import { TensionSupervisorService } from './tension-supervisor.mjs';
 import { CognitionResolver } from './cognition-resolver.mjs';
 import { CognitionStore } from './cognition-store.mjs';
 import { Executions } from './executions.mjs';
@@ -46,6 +47,7 @@ export function createWorkServices(host) {
       get tasks() { return tasks; },
       get cognitionResolver() { return cognitionResolver; },
       get attentionScheduler() { return host.attentionScheduler; },
+      get tensionSupervisor() { return host.tensionSupervisor; },
       workspaceRecords: () => host.workspaceRecords(),
       getBot: id => host.getBot(id),
       canReadRoomHistory: (actor, space) => host.canReadRoomHistory(actor, space),
@@ -67,6 +69,7 @@ export function createWorkServices(host) {
     get nerves() { return host.nerves; },
     get inferenceSpeed() { return inferenceSpeed; },
     get cognitionResolver() { return cognitionResolver; },
+    get tensionSupervisor() { return host.tensionSupervisor; },
   });
   const inferenceSpeed = new InferenceSpeedService({
     store,
@@ -90,6 +93,7 @@ export function createWorkServices(host) {
       get files() { return host.files; },
       get attachments() { return host.attachments; },
       get field() { return host.field; },
+      get tensionSupervisor() { return host.tensionSupervisor; },
     },
   });
   return { executions, roomWork, tasks, cognitionStore, cognitionResolver, inferenceSpeed };
@@ -132,14 +136,25 @@ export function createAttentionServices(host) {
       tasks: host.tasks,
       roomWorkspaces: id => host.roomWorkspaces(id),
       surfaceToSummon: input => host.surfaceToSummon(input),
+      get tensionSupervisor() { return tensionSupervisor; },
       get capabilityProfile() { return capabilityProfile; },
       get room() { return host.room; },
       get runtime() { return host.runtime; },
       get draining() { return host.draining; },
     },
   });
+  const tensionSupervisor = new TensionSupervisorService({
+    store, dataRoot, emit, deliveries, executions, cognitionStore, nerves, field, attentionScheduler,
+    tasks: host.tasks,
+    actorLabel: id => host.actorLabel(id),
+    roomWorkspaces: id => host.roomWorkspaces(id),
+    surfaceToSummon: input => host.surfaceToSummon(input),
+    get room() { return host.room; },
+    get runtime() { return host.runtime; },
+    get draining() { return host.draining; },
+  });
   resources.setForegroundHook(info => attentionScheduler.preemptForForeground(info));
-  return { field, attentionSurface, attentionScheduler, nerves, capabilityProfile };
+  return { field, attentionSurface, attentionScheduler, nerves, capabilityProfile, tensionSupervisor };
 }
 
 export function createHostIntegrations(host) {
@@ -170,6 +185,7 @@ export function createRoomServices(host) {
   const getRuntime = () => host.runtime;
   const lifecycle = new ExecutionLifecycle({
     store, emit, manager, calls, executions, deliveries, tasks, cognitionResolver, cognitionStore, attentionSurface,
+    tensionSupervisor: host.tensionSupervisor,
     getRoom, getRuntime, getNerves: () => host.nerves, getFiles: () => host.files, getExec: () => host.exec,
     assertSessionAuthority: session => host.assertSessionAuthority(session),
   });

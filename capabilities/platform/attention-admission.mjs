@@ -4,13 +4,14 @@ const RUNAWAY_DAILY_AUTONOMOUS_CEILING = 240;
 const RUNAWAY_PROBLEM_CALL_CEILING = 40;
 const STALE_QUOTA_MAX_AGE_MS = 15 * 60_000;
 
-export function checkDailyAutonomousBudget(scheduler, nowMs = Date.now(), explicitMaxDailyCalls = null) {
+export function checkDailyAutonomousBudget(scheduler, nowMs = Date.now(), explicitMaxDailyCalls = null, { reserveTokens = 0 } = {}) {
   const settings = scheduler._proactiveSettings();
   const userLimit = explicitMaxDailyCalls != null
     ? Number(explicitMaxDailyCalls)
     : (settings.user_configured_limits?.daily_autonomous_call_limit ?? null);
   const budgetCheck = scheduler.platform.resources?.checkAutonomousBudget?.({
     settings,
+    reserveTokens,
     nowMs,
   });
   if (budgetCheck && !budgetCheck.allowed) {

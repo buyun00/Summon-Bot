@@ -89,8 +89,12 @@ test('handoffs, alerts, failed sessions and sibling recovery keep attribution in
   tasks.onSessionStateChange('b', 'stopped');
   assert.equal(tasks.get(task.id).alert.resolved, true);
   platform.store.save('platform-bots', { id: 'worker', enabled: false });
-  tasks.deliverTaskAlert(task.id, { summary: '提示' }, { sessionId: 'a' });
-  tasks.resolveAlert(task.id);
+  const redirected = tasks.deliverTaskAlert(task.id, { summary: '提示' }, { sessionId: 'a' });
+  assert.equal(redirected.target_session_id, 'b');
+  assert.equal(tasks.resolveAlert(task.id), false);
+  assert.equal(tasks.resolveAlert(task.id, { sessionId: 'a' }), false);
+  assert.equal(tasks.get(task.id).alert.resolved, false);
+  assert.equal(tasks.resolveAlert(task.id, { sessionId: 'b' }), true);
   assert.equal(tasks.get(task.id).alert.resolved, true);
 });
 

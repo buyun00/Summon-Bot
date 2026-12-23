@@ -485,6 +485,8 @@ export class Calls {
       ...(Number.isFinite(receipt.retry_after_ms) ? { retry_after_ms: receipt.retry_after_ms } : {}),
       ...(receipt.steer_note ? { steer_note: receipt.steer_note } : {}),
       ...(receipt.goal_revision_changed ? { goal_revision_changed: receipt.goal_revision_changed } : {}),
+      ...(receipt.delivery_version ? { delivery_version: receipt.delivery_version } : {}),
+      ...(receipt.room_parallel_delta ? { room_parallel_delta: receipt.room_parallel_delta } : {}),
       ...(errorText ? { error: errorText } : {}) };
     const meta = this.sessionMeta?.(target) || null;
     return this.store.save('platform-events', { id: keyOf('call', call.id, position), kind: 'event', type: 'call.receipt',

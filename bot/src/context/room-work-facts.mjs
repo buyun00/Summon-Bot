@@ -11,18 +11,25 @@ const MAX_RECENT_TERMINAL_TASKS = 4;
 
 function selectCompactTaskSessions(sessions) {
   const list = Array.isArray(sessions) ? sessions : [];
-  if (list.length <= 5) return list;
   const live = list.filter(s => LIVE_TASK_SESSION_STATUSES.has(s.status));
   const warm = list.filter(s => !LIVE_TASK_SESSION_STATUSES.has(s.status) && s.can_continue && s.engine !== 'exec');
   const nonExec = list.filter(s => !LIVE_TASK_SESSION_STATUSES.has(s.status) && !s.can_continue && s.engine !== 'exec');
   const execDone = list.filter(s => !LIVE_TASK_SESSION_STATUSES.has(s.status) && s.engine === 'exec');
   const picked = [];
   const seen = new Set();
-  for (const s of [...live.slice(-4), ...warm.slice(-3), ...nonExec.slice(-2), ...execDone.slice(-2)]) {
+  // Always keep ALL live sessions intact (never truncate active parallel work at 4!); append recent warm/finished context.
+  for (const s of live) {
     if (seen.has(s.id)) continue;
     seen.add(s.id);
     picked.push(s);
-    if (picked.length >= 5) break;
+  }
+  let extra = 0;
+  for (const s of [...warm.slice(-4), ...nonExec.slice(-2), ...execDone.slice(-2)]) {
+    if (seen.has(s.id)) continue;
+    seen.add(s.id);
+    picked.push(s);
+    extra++;
+    if (extra >= 4) break;
   }
   return picked;
 }
@@ -33,7 +40,57 @@ function clipText(value, limit) {
   return trimmed.length <= limit ? trimmed : `${trimmed.slice(0, Math.max(1, limit - 1))}…`;
 }
 
-function compactActiveTask(task) {
+function resolveLiveSpeedForTask(liveSpeedSummary, taskId) {
+  const items = Array.isArray(liveSpeedSummary?.items) ? liveSpeedSummary.items : [];
+  if (!items.length) return { speed: 'standard', status: null, reason: null };
+  // Prefer task-scoped speed setting for THIS exact task; otherwise fall back to room-level settings (never bleed sibling task A's speed into task B!)
+  const applicable = [
+    ...items.filter(it => it && it.scope_kind === 'task_engine' && taskId && it.task_id === taskId),
+    ...items.filter(it => it && it.scope_kind !== 'task_engine'),
+  ];
+  if (!applicable.length) return { speed: 'standard', status: null, reason: null };
+  const eligible = applicable.find(it => !it.eligibility || it.eligibility === 'eligible');
+  if (!eligible) {
+    const first = applicable[0];
+    return { speed: 'paused', status: first.eligibility || 'paused', reason: first.eligibility_reason || null };
+  }
+  const downgraded = eligible.last_result?.status === 'downgraded_standard';
+  return {
+    speed: downgraded ? 'standard' : (eligible.speed || 'fast'),
+    status: downgraded ? 'downgraded_standard' : 'active',
+    reason: null,
+  };
+}
+
+function filterLiveExecutionPreferences(prefs, liveSpeedSummary = null, taskId = null) {
+  if (!prefs || typeof prefs !== 'object') return null;
+  const nowMs = Date.now();
+  const out = {};
+  for (const slot of ['speed', 'engine', 'parallelism', 'delivery_cadence']) {
+    const item = prefs[slot];
+    if (!item || typeof item !== 'object') continue;
+    if (item.expires_at) {
+      const exp = Date.parse(item.expires_at);
+      if (Number.isFinite(exp) && exp <= nowMs) continue;
+    }
+    if (slot === 'speed') {
+      // Never let stale free-text speed preference or another task's paused/active speed override this task's real platform inferenceSpeed truth!
+      const live = resolveLiveSpeedForTask(liveSpeedSummary, taskId);
+      out.speed = {
+        ...item,
+        live_platform_speed: live.speed,
+        ...(live.status ? { live_speed_status: live.status } : {}),
+        ...(live.reason ? { live_speed_reason: live.reason } : {}),
+      };
+    } else {
+      out[slot] = item;
+    }
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+function compactActiveTask(task, liveSpeedSummary = null) {
+  const effectivePrefs = filterLiveExecutionPreferences(task.execution_preferences, liveSpeedSummary, task.id);
   return {
     id: String(task.id).slice(0, 8),
     title: clipText(task.title, 120),
@@ -47,6 +104,8 @@ function compactActiveTask(task) {
     live_summary: clipText(task.live_summary || '', 200),
     ...(task.milestones?.length ? { recent_milestones: task.milestones.slice(-2).map(m => clipText(m.text, 120)) } : {}),
     ...(task.alert && !task.alert.resolved ? { alert: task.alert } : {}),
+    ...(effectivePrefs ? { execution_preferences: effectivePrefs } : {}),
+    ...(Array.isArray(task.rejected_routes) && task.rejected_routes.length ? { rejected_routes: task.rejected_routes } : {}),
     ...(task.waiting_reason ? { waiting_reason: clipText(task.waiting_reason, 160) } : {}),
     stalled: Boolean(task.stalled),
     revision: task.revision,
@@ -60,7 +119,9 @@ function compactActiveTask(task) {
       id: String(s.id).slice(0, 8),
       engine: s.engine,
       status: s.status,
+      ...(s.bot_id ? { bot_id: s.bot_id } : {}),
       ...(s.can_continue ? { can_continue: true } : {}),
+      ...(s.exclusive_resource ? { exclusive_resource: s.exclusive_resource } : {}),
       ...(s.work_summary ? { work_summary: clipText(s.work_summary, 100) } : {}),
       ...(s.waiting_reason ? { waiting_reason: clipText(s.waiting_reason, 120) } : {}),
       ...(s.updated_at ? { updated_at: s.updated_at } : {}),
@@ -145,16 +206,53 @@ function appendTasksAndPrompts(platform, taskRoomId, facts, allRoomTasks) {
     const recentTerminalTasks = allRoomTasks
       .filter(task => TERMINAL_TASK_STATUSES.has(task.status))
       .slice(0, MAX_RECENT_TERMINAL_TASKS);
+    const liveSpeedSummary = taskRoomId
+      ? (platform.inferenceSpeed?.roomSpeedSummary?.(taskRoomId, { includePanel: false }) || null)
+      : null;
     const projectedTasks = [
-      ...activeTasks.map(compactActiveTask),
+      ...activeTasks.map(task => compactActiveTask(task, liveSpeedSummary)),
       ...recentTerminalTasks.map(compactTerminalTask),
     ];
     if (projectedTasks.length) {
+      let idleMembers = [];
+      let exclusiveResources = [];
+      if (activeTasks.length && taskRoomId) {
+        try {
+          const roomRec = platform.store?.get?.('rooms', taskRoomId);
+          const liveRoomSessions = (platform.executions?.liveSessions?.() || []).filter(s =>
+            !s.authority_revoked && s.control?.state === 'active' && LIVE_TASK_SESSION_STATUSES.has(s.status)
+            && (s.origin_room?.id === taskRoomId || (s.space?.kind === 'room' && s.space.id === taskRoomId)),
+          );
+          const busyBotIds = new Set();
+          for (const s of liveRoomSessions) {
+            const bid = s.execution_actor?.id || s.owner?.id;
+            if (bid) busyBotIds.add(bid);
+            if (s.exclusive_resource) {
+              exclusiveResources.push({
+                resource: s.exclusive_resource,
+                session_id: String(s.id).slice(0, 8),
+                bot: bid ? (platform.actorLabel?.(bid) || bid) : null,
+                engine: s.engine,
+              });
+            }
+          }
+          idleMembers = (roomRec?.members || [])
+            .filter(id => id && id !== 'user' && !busyBotIds.has(id))
+            .map(id => {
+              const b = platform.store?.get?.('platform-bots', id);
+              if (!b || b.enabled === false || b.archivedAt) return null;
+              return { id, name: b.name || id, role: b.built_in_role?.id || 'default' };
+            })
+            .filter(Boolean);
+        } catch {}
+      }
       facts.push(textMessage({
         type: 'room_tasks',
         room: { kind: 'room', id: taskRoomId },
         tasks: projectedTasks,
-        note: '本群采用「并列顶层目标 + 宏观阶段路线图（steps 默认按 id 增量合并）」。专员专注干活并填清 open_session.work_summary，无需维护任务卡片；若调 update_task 提报进展或建议，会自动进入任务暂存池由房级任务快读（TaskObserver）吸收小变更或升级大变更给群主裁决。顶层目标立项、宏观阶段调整、硬门控（gate.locked）与最终收官由群主统筹执行。若 gate.locked=true 表示已命中用户确认门禁，等待用户放行前勿开启下一阶段写操作。',
+        ...(idleMembers.length ? { idle_members: idleMembers } : {}),
+        ...(exclusiveResources.length ? { exclusive_resources: exclusiveResources } : {}),
+        note: '本群采用「并列顶层目标 + 宏观阶段路线图（steps 默认按 id 增量合并）」。active_tasks 展示全量活会话、execution_preferences（4 独立槽位）与 rejected_routes（已否决路线）；idle_members 列出此刻零活会话的空闲专员，exclusive_resources 列出正在占用的独占资源（用于区分合理串行与可立刻并行的独立线）。专员专注干活并填清 open_session.work_summary，无需维护任务卡片；顶层目标立项、宏观阶段调整、硬门控（gate.locked）与最终收官由群主统筹执行。',
       }));
     }
   }

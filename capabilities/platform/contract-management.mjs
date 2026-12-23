@@ -140,6 +140,7 @@ function fieldSchema(makeObject) {
       'set_room_horizon',
       'draft_mandate', 'list_mandates', 'prepare_experiment', 'complete_experiment',
       'register_subscription', 'cancel_subscription', 'set_wait_condition',
+      'instruct_supervisor',
     ),
     id: text,
     decision_id: text,
@@ -246,6 +247,8 @@ function fieldSchema(makeObject) {
     source_type: oneOf('model_catalog', 'account_availability', 'custom'),
     watch_tags: array(text),
     interval_minutes: integer,
+    instruction: text,
+    supervisor_mode: oneOf('instruct', 'enable', 'disable', 'status'),
   }, ['action']);
 }
 
@@ -311,7 +314,7 @@ export const managementTools = [
       payload: value,
       limit: { type: 'integer', minimum: 1, maximum: 50 },
     }, ['action'])],
-  ['manage_field', 'Interact with the shared attention-field, proposals/objections/feedback (propose_decision | object_decision | decision_feedback), specialist watches (register_watch | clear_watch), per-room temporary focus (set_temporary_focus | clear_temporary_focus), room temporal resurface horizon (set_room_horizon), standing mandate drafting & listing (draft_mandate | list_mandates), isolated L5 autonomous experiment lifecycle (prepare_experiment | complete_experiment), external source subscriptions & structured wait conditions (register_subscription | cancel_subscription | set_wait_condition), silent platform-ideas, and desensitized recent-pulse signals.',
+  ['manage_field', 'Interact with the shared attention-field, proposals/objections/feedback (propose_decision | object_decision | decision_feedback), specialist watches (register_watch | clear_watch), per-room temporary focus (set_temporary_focus | clear_temporary_focus), room temporal resurface horizon (set_room_horizon), standing mandate drafting & listing (draft_mandate | list_mandates), isolated L5 autonomous experiment lifecycle (prepare_experiment | complete_experiment), external source subscriptions & structured wait conditions (register_subscription | cancel_subscription | set_wait_condition), Summon-Hub-to-project tension supervisor directives (instruct_supervisor), silent platform-ideas, and desensitized recent-pulse signals.',
     fieldSchema(mObj),
     fieldSchema(object)],
   ['web_search', 'Isolated search on the open web or X (Twitter), bound by default to the current turn’s chat connection and model (never silently iterates across other accounts). Returns verifiable execution status, structured citations separated from unverified plain-text URLs, and available work engines or options if unavailable. Basic keyless public web fallback activates only when current model has no native search and no dispatchable work engines exist. Pass optional connection (id or name) only when authorized to pin a specific separate account; pass optional public url to read a public webpage when supported.',

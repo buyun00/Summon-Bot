@@ -85,6 +85,17 @@ export function manageField(platform, args, context) {
   if (action === 'register_subscription') return registerSubscription({ platform, args, context, actor });
   if (action === 'cancel_subscription') return cancelSubscription({ platform, args, context, actor });
   if (action === 'set_wait_condition') return setWaitCondition(args, platform, actor);
+  if (action === 'instruct_supervisor') {
+    const targetRoomId = resolveRoomId(args.room_id);
+    return platform.tensionSupervisor.instructSupervisor({
+      roomId: targetRoomId,
+      instruction: args.instruction || args.summary || '',
+      mode: args.supervisor_mode || 'instruct',
+      actor,
+      context,
+      sourceMessageId: args.origin_message_id || args.message_id || null,
+    });
+  }
   return manageTension({ args, action, platform, actor });
 }
 

@@ -36,12 +36,9 @@ export class RunJobFactory {
       const stickyTarget = sticky?.lead_bot_id === bot.id && sticky?.backend === 'chat'
         ? sticky.target_snapshot
         : null;
-      const deepCfgMode = String(this.platform.models?.catalog?.()?.deepDiscuss?.mode || 'auto').trim().toLowerCase();
       const stickyValid = Boolean(
         stickyTarget &&
-        deepCfgMode !== 'off' &&
-        deepCfgMode !== 'engine' &&
-        !this.platform.models?.isDeepCoolingDown?.(stickyTarget.candidate_key) &&
+        this.platform.models?.canReuseStickyDeepTarget?.(stickyTarget, { roomId }) &&
         !this.platform.modelAccessBlocker(botRef(bot.id), stickyTarget.connection_id)
       );
       const lockedTarget = stickyValid

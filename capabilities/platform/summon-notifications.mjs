@@ -125,10 +125,12 @@ export function surfaceToSummon({ room, store, nerves, cognitionStore }, {
   unverifiedItems = [],
   bundledResults = null,
   card = null,
+  noFold = false,
+  allowHubSelf = false,
 } = {}) {
   const cleanSummary = String(summary || '').replace(/\r\n/g, '\n').trim();
   if (!cleanSummary) return { surfaced: false, reason: 'empty_summary' };
-  if (kind === 'relay' && sourceRoomId === summonHubRoomId) {
+  if (kind === 'relay' && sourceRoomId === summonHubRoomId && !allowHubSelf) {
     return { surfaced: false, reason: 'already_in_summon' };
   }
   if (kind === 'relay' && respectPresence && sourceRoomId && nerves?.isUserActivelyViewingRoom?.(sourceRoomId)) {
@@ -160,17 +162,31 @@ export function surfaceToSummon({ room, store, nerves, cognitionStore }, {
   };
 
   // Fold consecutive non-urgent relay cards from the same source within 20 minutes, preserving per-item delivery_meta!
-  if (kind === 'relay' && !urgent && foldKey) {
+  // Decision cards (noFold / card.no_fold / card.decision_id) MUST NEVER fold so user replies map unambiguously.
+  const forbidFold = Boolean(noFold || card?.no_fold === true || card?.decision_id);
+  if (kind === 'relay' && !urgent && !forbidFold && foldKey) {
     const folded = foldRelay({ room, cognitionStore }, result, { foldKey, nowIso, sourceMessageId, botLabel, deliveryMeta });
     if (folded) return folded;
   }
+  const effectiveExtraCard = forbidFold
+    ? { ...(card && typeof card === 'object' ? card : {}), no_fold: true }
+    : card;
   const receipt = sendCard(room, {
     kind, title, cleanSummary, badge, urgent, sourceRoomId, roomLabel, sourceMessageId,
     sourceBotId, botLabel, foldKey, ideaId, suggestedAction, wakeupId, createdFromAt,
-    deliveryMeta, webhookNotify, extraCard: card,
+    deliveryMeta, webhookNotify, extraCard: effectiveExtraCard,
   });
   if (resolvedResultId) registerDelivery(cognitionStore, result, receipt.message?.id || null, bundledResults);
   return { surfaced: true, folded: false, message: receipt.message, delivery_meta: deliveryMeta };
+}
+
+export function updateHubDecisionCard({ room }, messageId, cardPatch = {}, summaryText = undefined) {
+  if (!room?.updateMessageCard || !messageId) return null;
+  const nextPatch = {
+    ...(cardPatch && typeof cardPatch === 'object' ? cardPatch : {}),
+    no_fold: true,
+  };
+  return room.updateMessageCard(messageId, nextPatch, summaryText);
 }
 
 function surfaceMuteRulesPath(dataRoot) {

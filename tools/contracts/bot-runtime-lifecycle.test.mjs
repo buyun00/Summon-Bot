@@ -45,6 +45,7 @@ const replacements = new Map([
   ['reflection-runtime.mjs', 'ReflectionRuntime'],
   ['task-observer.mjs', 'TaskObserver'],
   ['room-dreamer.mjs', 'RoomDreamer'],
+  ['tension-supervisor.mjs', 'TensionSupervisorRuntime'],
 ]);
 
 function substitute(name) {
@@ -134,7 +135,7 @@ test('startup restores pending calls, self-hosted callbacks and worker shutdown 
   assert.deepEqual(led.store.log, ['start', 'end']);
   await runtime.close();
   assert.deepEqual(led.store.log, ['start', 'end', 256, 'close']);
-  assert.deepEqual(platform.closed, ['FastReadRuntime', 'PulseGlanceRuntime', 'ReflectionRuntime', 'TaskObserver', 'RoomDreamer']);
+  assert.deepEqual(platform.closed, ['FastReadRuntime', 'PulseGlanceRuntime', 'ReflectionRuntime', 'TaskObserver', 'RoomDreamer', 'TensionSupervisorRuntime']);
   assert.deepEqual(runtime.usage.log.slice(-2), [256, 'close']);
 });
 

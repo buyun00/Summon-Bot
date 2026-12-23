@@ -303,15 +303,59 @@ export function receipt(executions, sessionId, callId, facts) {
             goal_revision: effectiveGoalRev || 1,
             artifacts: artifactList,
           });
-          if (reg) deliveryVersion = { result_id: resultId, revision: nextRev };
+          if (reg) {
+            deliveryVersion = { result_id: resultId, revision: nextRev };
+            try {
+              executions.platform.tensionSupervisor?.onArtifactVersionRegistered?.({
+                roomId: sessionRoomId,
+                taskId: currentSession.task_id || null,
+                goalRevision: effectiveGoalRev || 1,
+                resultId,
+                resultRevision: nextRev,
+                sessionId: currentSession.id,
+                callId,
+                title: currentSession.work_summary || liveTaskForFence?.title || `${currentSession.work_engine?.id || currentSession.engine} 产物`,
+                summary: typeof facts.summary === 'string'
+                  ? facts.summary.slice(0, 320)
+                  : (typeof facts.output === 'string' ? facts.output.slice(0, 320) : ''),
+              });
+            } catch {}
+          }
         } catch {}
       }
+    }
+    // Attach live room parallelism snapshot on heavy terminal receipts so Room Lead sees idle teammates immediately!
+    let roomParallelDelta = null;
+    if (advances && sessionRoomId && currentSession && currentSession.engine !== 'exec' && terminal.has(facts.status)) {
+      try {
+        const roomRec = executions.store.get('rooms', sessionRoomId);
+        const liveInRoom = (executions.liveSessions?.() || []).filter(s =>
+          s.id !== currentSession.id && !s.authority_revoked && s.control?.state === 'active'
+          && ['opening', 'running', 'submitted', 'waiting', 'queued', 'needs_input', 'awaiting_input'].includes(s.status)
+          && (s.origin_room?.id === sessionRoomId || (s.space?.kind === 'room' && s.space.id === sessionRoomId)),
+        );
+        const busyIds = new Set(liveInRoom.map(s => s.execution_actor?.id || s.owner?.id).filter(Boolean));
+        const idle = (roomRec?.members || [])
+          .filter(id => id && id !== 'user' && !busyIds.has(id))
+          .map(id => {
+            const b = executions.store.get('platform-bots', id);
+            return (b && b.enabled !== false && !b.archivedAt) ? (b.name || id) : null;
+          })
+          .filter(Boolean);
+        const locks = liveInRoom.filter(s => s.exclusive_resource).map(s => ({ resource: s.exclusive_resource, session_id: s.id.slice(0, 8) }));
+        roomParallelDelta = {
+          remaining_live_sessions: liveInRoom.length,
+          idle_members: idle,
+          ...(locks.length ? { exclusive_resources: locks } : {}),
+        };
+      } catch {}
     }
     const effectiveFacts = {
       ...facts,
       ...(goalChanged ? { goal_revision_changed: goalChanged } : {}),
       ...(feedback_delivery_status ? { feedback_delivery_status } : {}),
       ...(deliveryVersion ? { delivery_version: deliveryVersion } : {}),
+      ...(roomParallelDelta ? { room_parallel_delta: roomParallelDelta } : {}),
     };
     const session = advances && target?.kind === 'session' ? executions.saveFacts(target.id, callId, effectiveFacts) : null;
     const event = executions.calls.recordReceipt(callId, effectiveFacts, target);

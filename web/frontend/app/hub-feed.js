@@ -93,8 +93,20 @@ function renderNotificationFold(card, foldedItems, canJumpSource) {
 
 function renderNotificationActions(message, { card, kind, canJumpSource, sourceRoom, isActed }) {
   let footHtml = '';
+  if (kind === 'relay' && Array.isArray(card.policy_options) && card.policy_options.length) {
+    if (!isActed) {
+      footHtml += `<div class="bubble-action-row">${card.policy_options.map(opt => `<button type="button" class="bubble-action-btn ${opt.tone === 'primary' ? 'is-primary' : (opt.tone === 'danger' ? 'is-danger' : '')}" data-action="hub-card-action" data-id="${esc(message.id)}" data-card-action="${esc(opt.action)}">${esc(opt.label)}</button>`).join('')}</div>`;
+    } else if (card.revocable_policy === true && card.status === 'confirmed' && card.policy_lease_key) {
+      footHtml += `<div class="bubble-action-row">
+        <span class="bubble-settled-note">${esc(card.status_label || '已生效')}</span>
+        <button type="button" class="bubble-action-btn" data-action="hub-card-action" data-id="${esc(message.id)}" data-card-action="policy_revoke">撤销长期授权</button>
+      </div>`;
+    } else if (card.status_label) {
+      footHtml += `<div class="bubble-source-foot"><span class="bubble-settled-note">${esc(card.status_label)}</span></div>`;
+    }
+  }
   if (kind === 'relay' && canJumpSource) {
-    footHtml = `<div class="bubble-source-foot">
+    footHtml += `<div class="bubble-source-foot">
       <button type="button" class="bubble-source-link" data-action="jump-card-source" data-room="${esc(card.source_room_id)}" data-msg-id="${esc(card.source_message_id || '')}">去「${esc(sourceRoom.name)}」↗</button>
     </div>`;
   } else if (kind === 'mandate') {
@@ -181,7 +193,10 @@ export function renderHubNotificationBubble(message, roomId) {
     ? `<div class="bubble-card-title">${esc(card.title)}</div>`
     : '';
   const foldHtml = renderNotificationFold(card, foldedItems, canJumpSource);
-  const footHtml = renderNotificationActions(message, { card, kind, canJumpSource, sourceRoom, isActed });
+  const statusNoteHtml = card.updated_status_note
+    ? `<div class="bubble-source-foot"><span class="bubble-settled-note">${esc(card.updated_status_note)}</span></div>`
+    : '';
+  const footHtml = `${statusNoteHtml}${renderNotificationActions(message, { card, kind, canJumpSource, sourceRoom, isActed })}`;
 
   const cardResultMeta = card.delivery_meta || message.delivery_meta || null;
   const resultAttrs = cardResultMeta?.result_id

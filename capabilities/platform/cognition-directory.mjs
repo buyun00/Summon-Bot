@@ -88,6 +88,7 @@ function discoverSignals({ resolver, sinceIso, afterId, roomId, roomVisible }) {
   const signalsCursorAt = lastSignal ? (lastSignal.updated_at || lastSignal.observed_at || null) : null;
   const signalsCursorId = lastSignal ? lastSignal.id : null;
   const recentSignals = boundedSignals
+    .filter(s => !resolver.platform.deliveries?.isRoomStopped?.(s.room_id))
     .filter(s => roomVisible(s.room_id, s.visibility, s.visibility === 'shared_signal'))
     .map(s => ({
       id: s.id,
@@ -108,7 +109,11 @@ function discoverSignals({ resolver, sinceIso, afterId, roomId, roomVisible }) {
 }
 
 function discoverWorkCases({ resolver, roomId, sinceIso, caseCursorAt, caseCursorId, caseLimit, actor, allowCrossRoom }) {
+  const isStopped = rid => Boolean(rid && resolver.platform.deliveries?.isRoomStopped?.(rid));
+  const isActivelySupervised = rid => Boolean(rid && resolver.platform.tensionSupervisor?.getRecord?.(rid)?.status === 'active');
   const allCases = (resolver.cognitionStore.listWorkCases?.({ room_id: roomId || null, limit: 500 }) || [])
+    .filter(wc => !isStopped(wc?.room_id))
+    .filter(wc => !isActivelySupervised(wc?.room_id) || Boolean(wc?.terminal_status))
     .filter(wc => resolver.canAccessWorkCase(wc, { actor, roomId, allowCrossRoom }));
   const safeLimit = Math.max(1, Math.min(30, Number(caseLimit) || 25));
   const tsOf = wc => String(wc.updated_at || wc.created_at || '');
@@ -161,6 +166,7 @@ function discoverWorkCases({ resolver, roomId, sinceIso, caseCursorAt, caseCurso
 
 function discoverQuestions(resolver, roomId, roomVisible) {
   const openQuestions = (resolver.cognitionStore.listOpenQuestions?.({ status: ['open', 'waiting'], room_id: roomId || null }) || [])
+    .filter(q => !resolver.platform.deliveries?.isRoomStopped?.(q.room_id))
     .filter(q => roomVisible(q.room_id, q.visibility, q.visibility === 'shared_signal'))
     .map(q => ({
       id: q.id,
@@ -195,6 +201,7 @@ function discoverTensions({ resolver, actor, roomId, includeLowEnergy, nowMs }) 
     .filter(t => {
       if (!t || isSurfaceLifecycleTension(t)) return false;
       if (t.meta?.dream_mode || String(t.subject || '').startsWith('dream:')) return false;
+      if (t.room_id && resolver.platform.deliveries?.isRoomStopped?.(t.room_id)) return false;
       // User-dismissed items must NEVER be resurfaced under a new name
       if (t.status === 'dismissed') return false;
       if (t.status === 'resolved') return false;

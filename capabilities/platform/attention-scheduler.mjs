@@ -5,7 +5,7 @@ import { dispatchPendingActions } from './attention-dispatch.mjs';
 import { isRoomQuietForDream, isSystemQuietForPromote, scanCrossRoomPromotionTags, tickDreamTensions } from './attention-dreams.mjs';
 import { collectIdleCandidates, dispatchIdleBatch } from './attention-candidates.mjs';
 
-const DISCOVERY_MIN_GAP_MS = 3 * 60_000;
+const DISCOVERY_MIN_GAP_MS = 15 * 60_000;
 
 export class AttentionScheduler {
   constructor({ platform, cognitionStore, cognitionResolver }) {
@@ -35,8 +35,8 @@ export class AttentionScheduler {
     return this.platform.nerves?.readProactiveSettings?.() || {};
   }
 
-  checkDailyAutonomousBudget(nowMs, explicitMaxDailyCalls) {
-    return checkDailyAutonomousBudget(this, nowMs, explicitMaxDailyCalls);
+  checkDailyAutonomousBudget(nowMs, explicitMaxDailyCalls, options) {
+    return checkDailyAutonomousBudget(this, nowMs, explicitMaxDailyCalls, options);
   }
 
   consumeDailyAutonomousBudget(nowMs = Date.now(), explicitMaxDailyCalls = null) {
@@ -154,19 +154,38 @@ export class AttentionScheduler {
       cursor?.last_discovery_at ? (Date.parse(cursor.last_discovery_at) || 0) : 0,
     );
 
-    // Zero-token check: only wake discovery LLM if genuinely new signals, genuinely updated work cases
-    // (tracked with an independent ascending cursor so >25 updates are never skipped!), or time-due questions exist!
-    const newSignals = this.cognitionStore.listDiscoverySignals?.({ sinceIso, afterId, limit: 20 }) || [];
+    // Zero-token check: event-driven host discovery (no 3-min blind polling!).
+    // Exclude rooms stopped by user so stopped projects are NEVER revived by host discovery, and avoid
+    // duplicating routine in-flight supervision of rooms already actively covered by TensionSupervisor.
+    const isRoomStopped = rid => Boolean(rid && this.platform.deliveries?.isRoomStopped?.(rid));
+    const isRoomActivelySupervised = rid => Boolean(rid && this.platform.tensionSupervisor?.getRecord?.(rid)?.status === 'active');
+
+    const rawSignals = this.cognitionStore.listDiscoverySignals?.({ sinceIso, afterId, limit: 100 }) || [];
+    const newSignals = rawSignals.filter(s => !isRoomStopped(s?.room_id));
+    // If an entire page of signals belonged solely to stopped rooms, advance the signal cursor immediately
+    // so signal #101 from an active room is never permanently starved behind stopped-room backlog!
+    if (rawSignals.length > 0 && newSignals.length === 0) {
+      const lastSkipped = rawSignals[rawSignals.length - 1];
+      if (lastSkipped) {
+        this.cognitionStore.saveCursor?.(cursorKey, {
+          ...(cursor || {}),
+          last_reviewed_at: lastSkipped.updated_at || lastSkipped.observed_at || sinceIso,
+          last_signal_id: lastSkipped.id || afterId,
+        });
+      }
+    }
     const recentCases = this.cognitionStore.listWorkCases?.({ limit: 500 }) || [];
-    const newCases = caseCursorAt
+    const newCases = (caseCursorAt
       ? recentCases.filter(c => {
           const ts = String(c.updated_at || c.created_at || '');
           if (ts > caseCursorAt) return true;
           if (ts === caseCursorAt && caseCursorId && String(c.id || '') > String(caseCursorId)) return true;
           return false;
         })
-      : recentCases;
+      : recentCases
+    ).filter(c => !isRoomStopped(c?.room_id) && (!isRoomActivelySupervised(c?.room_id) || Boolean(c?.terminal_status)));
     const dueQuestions = (this.cognitionStore.listOpenQuestions?.({ status: ['open', 'waiting'] }) || []).filter(q => {
+      if (isRoomStopped(q?.room_id)) return false;
       const nextMs = q.next_check_at ? Date.parse(q.next_check_at) : 0;
       return Number.isFinite(nextMs) && nextMs > 0 && nextMs <= nowMs;
     });
@@ -242,9 +261,10 @@ export class AttentionScheduler {
   tick(nowMs = Date.now()) {
     if (this.platform.draining) return { polled: 0, screened: 0, dispatched: 0, dreams: 0 };
 
-    // 1. Always enforce active L5 experiment duration limits & poll due zero-token subscriptions
+    // 1. Always enforce active L5 experiment duration limits, poll due zero-token subscriptions, and tick Tension Supervisor watches/alarms
     this.enforceExperimentTimeouts(nowMs);
     const subRes = this.pollDueSubscriptions(nowMs);
+    try { this.platform.tensionSupervisor?.tick?.(nowMs); } catch {}
 
     if (nowMs - this.lastIdleScanMs < 30_000) {
       return { polled: subRes.checked, screened: 0, dispatched: 0, dreams: 0 };

@@ -4,6 +4,8 @@ function roomTasksSignature(parsed) {
     key: JSON.stringify({
       type: 'room_tasks',
       room: parsed.room?.id ?? null,
+      idle_members: (parsed.idle_members || []).map(m => m.id ?? m),
+      exclusive_resources: (parsed.exclusive_resources || []).map(r => [r.resource ?? null, r.session_id ?? null]),
       tasks: (parsed.tasks || []).map(task => ({
         id: task.id,
         title: task.title,
@@ -15,12 +17,15 @@ function roomTasksSignature(parsed) {
         alert_id: task.alert?.id ?? null,
         waiting_reason: task.waiting_reason ?? null,
         stalled: Boolean(task.stalled),
+        execution_preferences: task.execution_preferences ?? null,
+        rejected_routes: (task.rejected_routes || []).map(r => [r.route ?? null, r.scope ?? null, r.reason ?? null, r.reconsider_if ?? null]),
         sessions: (task.sessions || [])
           .filter(s => s.engine !== 'exec' || ['running', 'opening', 'submitted', 'queued', 'waiting', 'failed'].includes(s.status))
           .map(s => [
             s.id,
             ['opening', 'submitted', 'queued'].includes(s.status) ? 'running' : s.status,
             Boolean(s.can_continue),
+            s.exclusive_resource ?? null,
           ]),
         steps: (task.steps || []).map(step => [step.id, step.title, step.status, step.owner?.id ?? step.owner ?? null]),
       })),

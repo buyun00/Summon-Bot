@@ -6,9 +6,9 @@ const normalize = (value, kind) => typeof value === 'string' ? { kind, id: value
 
 export class RoomMessageTool {
   constructor({ store, calls, tasks, resources, deliveries, nerves, visibility, resourceSource,
-    getRoom, getRuntime, isSurfaceMuted, surfaceToSummon }) {
+    cognitionStore = null, tensionSupervisor = null, getRoom, getRuntime, isSurfaceMuted, surfaceToSummon }) {
     Object.assign(this, { store, calls, tasks, resources, deliveries, nerves, visibility,
-      resourceSource, getRoom, getRuntime, isSurfaceMuted, surfaceToSummon });
+      resourceSource, cognitionStore, tensionSupervisor, getRoom, getRuntime, isSurfaceMuted, surfaceToSummon });
   }
 
   #findRecentDuplicateReply(roomId, actor, args, context) {
@@ -130,8 +130,133 @@ export class RoomMessageTool {
     });
     this.#closePrompts(id, args, actor, sendResult);
     this.#backfillProposalMessageId(id, actor, context, sendResult);
+    this.#bindExactDeliveryVersion(id, args, actor, sendResult);
     this.#relay(id, args, context, sendResult);
     return this.#report(id, args, context, sendResult);
+  }
+
+  // Exact delivery version binding (#10) + public chat attachment delivery notification (#08):
+  // NEVER blindly guess a higher version on colliding filenames or across unrelated tasks!
+  #bindExactDeliveryVersion(roomId, args, actor, sendResult) {
+    const msg = sendResult?.message;
+    if (!msg?.id || msg.internalOnly || actor?.kind !== 'bot' || !this.store) return;
+    const msgTaskId = msg.taskId || (typeof args.task_id === 'string' && args.task_id.trim() ? args.task_id.trim() : null);
+
+    // #08: Notify TensionSupervisor when a Bot publicly sends attachments in a project room
+    if (Array.isArray(msg.attachments) && msg.attachments.length && this.tensionSupervisor?.onRoomAttachmentDelivered) {
+      try { this.tensionSupervisor.onRoomAttachmentDelivered(roomId, msg, msgTaskId); } catch {}
+    }
+
+    if (!this.cognitionStore?.registerDeliveryResult) return;
+    try {
+      const explicitId = typeof args.delivery_result_id === 'string' && args.delivery_result_id.trim()
+        ? args.delivery_result_id.trim()
+        : null;
+      const explicitRev = Number.isSafeInteger(Number(args.delivery_result_revision)) && Number(args.delivery_result_revision) >= 1
+        ? Number(args.delivery_result_revision)
+        : null;
+      const sentAttachments = Array.isArray(msg.attachments) ? msg.attachments : [];
+      const roomDeliveries = (this.store.list('delivery-results') || [])
+        .filter(r => r && r.room_id === roomId
+          && (!msgTaskId || !r.task_id || r.task_id === msgTaskId));
+
+      const registerMatched = matched => {
+        this.cognitionStore.registerDeliveryResult({
+          user_id: 'user',
+          result_id: matched.result_id,
+          result_revision: matched.result_revision,
+          room_id: roomId,
+          task_id: matched.task_id || msgTaskId || null,
+          goal_revision: matched.goal_revision ?? null,
+          channel: 'source_room',
+          message_id: msg.id,
+          status: 'delivered',
+        });
+      };
+
+      const toRegister = new Map();
+      const deliveriesWithArtifacts = roomDeliveries.filter(r => Array.isArray(r.artifacts) && r.artifacts.length);
+
+      // Resolve EACH sent attachment independently first so multi-attachment messages bind all unambiguous versions!
+      const attachmentMatched = new Map();
+      for (const att of sentAttachments) {
+        const attId = String(att?.id || '').trim();
+        const attName = String(att?.name || '').trim().toLowerCase();
+        if (!attId && !attName) continue;
+
+        // Priority 1: exact immutable file ID match for this attachment
+        if (attId) {
+          const idMatches = deliveriesWithArtifacts.filter(rec =>
+            rec.artifacts.some(art => art && typeof art === 'object' && art.id && String(art.id) === attId),
+          );
+          if (idMatches.length === 1) {
+            const m = idMatches[0];
+            attachmentMatched.set(`${m.result_id}:${m.result_revision}`, m);
+            continue;
+          }
+          if (idMatches.length > 1) continue; // Ambiguous ID match — do not guess
+        }
+
+        // Priority 2: basename match ONLY on records WITHOUT an explicit conflicting file ID (and strictly 1 unique match!)
+        if (attName) {
+          const nameMatches = deliveriesWithArtifacts.filter(rec =>
+            rec.artifacts.some(art => {
+              if (!art) return false;
+              if (typeof art === 'string') {
+                const base = art.replace(/\\/g, '/').split('/').pop()?.toLowerCase() || '';
+                return Boolean(base && base === attName);
+              }
+              if (typeof art === 'object') {
+                if (attId && art.id && String(art.id) !== attId) return false;
+                const artName = String(art.name || (art.path ? String(art.path).replace(/\\/g, '/').split('/').pop() : '')).trim().toLowerCase();
+                return Boolean(artName && artName === attName);
+              }
+              return false;
+            }),
+          );
+          if (nameMatches.length === 1) {
+            const m = nameMatches[0];
+            attachmentMatched.set(`${m.result_id}:${m.result_revision}`, m);
+          }
+        }
+      }
+
+      if (explicitId) {
+        const candidates = roomDeliveries.filter(r => r.result_id === explicitId);
+        const matched = explicitRev
+          ? candidates.find(r => (Number(r.result_revision) || 1) === explicitRev)
+          : (candidates.length === 1 ? candidates[0] : null);
+        if (matched) {
+          const sentIds = new Set(sentAttachments.map(a => String(a?.id || '').trim()).filter(Boolean));
+          const matchedArtIds = new Set(
+            (Array.isArray(matched.artifacts) ? matched.artifacts : [])
+              .map(art => (art && typeof art === 'object' && art.id ? String(art.id).trim() : ''))
+              .filter(Boolean),
+          );
+          // Conflict ONLY when:
+          // (a) an attachment explicitly matches a DIFFERENT revision of the SAME result_id, OR
+          // (b) matched declares explicit file IDs and sentAttachments declare explicit file IDs with ZERO overlap!
+          const sameResultConflict = [...attachmentMatched.values()].some(other =>
+            other.result_id === matched.result_id && Number(other.result_revision) !== Number(matched.result_revision),
+          );
+          const idDisjointConflict = sentIds.size > 0 && matchedArtIds.size > 0
+            && ![...sentIds].some(id => matchedArtIds.has(id));
+          if (!sameResultConflict && !idDisjointConflict) {
+            toRegister.set(`${matched.result_id}:${matched.result_revision}`, matched);
+          }
+        }
+      }
+
+      // Also include every unambiguous per-attachment match (so explicit A + attached B registers BOTH without dropping B!)
+      for (const [k, rec] of attachmentMatched.entries()) {
+        if (explicitId && rec.result_id === explicitId && toRegister.size > 0 && !toRegister.has(k)) continue;
+        toRegister.set(k, rec);
+      }
+
+      for (const matched of toRegister.values()) {
+        registerMatched(matched);
+      }
+    } catch {}
   }
 
   #backfillProposalMessageId(roomId, actor, context, sendResult) {

@@ -235,6 +235,12 @@ export class UsageLedger {
       .run('进程停止前未收到完整回执，实际扣费未知', botId);
   }
 
+  recoverAllPending() {
+    const res = this.db.prepare("UPDATE model_usage SET status='unknown', error=? WHERE status='pending'")
+      .run('进程重启前未收到完整回执，实际扣费未知');
+    return res?.changes || 0;
+  }
+
   coverage(range) {
     const startedAt = this.db.prepare("SELECT value FROM usage_meta WHERE key='collectionStartedAt'").get().value;
     return { collectionStartedAt: startedAt, includesUntrackedHistory: !range.from || range.from < startedAt };

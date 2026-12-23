@@ -2,7 +2,7 @@ const SUBSTANTIVE_TASK_MIN_MS = 3 * 60_000;
 const CONSOLIDATE_SILENCE_BUFFER_MS = 2 * 60_000;
 const PROMOTE_SILENCE_BUFFER_MS = 3 * 60_000;
 
-export function postDreamTension(nerves, { mode, roomId = null, summary, evidenceRefs = [], energy = 0.7, delayMs = 0, meta = {}, preserveExistingSchedule = false }) {
+export function postDreamTension(nerves, { mode, roomId = null, summary, reason = null, evidenceRefs = [], energy = 0.7, delayMs = 0, meta = {}, forceInFlight = false, preserveExistingSchedule = false }) {
   if (nerves.closed || !nerves.platform.field) return null;
   if (!['digest', 'consolidate', 'promote'].includes(mode)) return null;
   const nowMs = Date.now();
@@ -23,7 +23,7 @@ export function postDreamTension(nerves, { mode, roomId = null, summary, evidenc
     domain: 'team.reflect',
     tension_type: 'cognitive',
     subject,
-    summary: summary || `后台记忆整理张力（${mode}）`,
+    summary: summary || reason || `后台记忆整理张力（${mode}）`,
     // Keep ALL dream tensions domain_private (readable by platform/user/Summon lead only, never broadcast to sibling domain bots)
     visibility: 'domain_private',
     room_id: targetRoomId,
@@ -34,6 +34,7 @@ export function postDreamTension(nerves, { mode, roomId = null, summary, evidenc
     meta: {
       dream_mode: mode,
       ...(roomId ? { source_room_id: roomId } : {}),
+      ...(forceInFlight ? { force_in_flight: true } : {}),
       ...meta,
     },
     now_ms: nowMs,
@@ -206,22 +207,11 @@ export function noteTaskDelivered(nerves, task) {
 
 function trackDeliveredTask(nerves, task) {
   try {
-    let deliveryMsgId = null;
-    try {
-      const row = nerves.platform.store?.db?.prepare?.(
-        `SELECT id FROM records WHERE kind='messages'
-          AND json_extract(data,'$.roomId')=?
-          AND json_extract(data,'$.taskId')=?
-          AND json_extract(data,'$.senderId') NOT IN ('user','system')
-          AND COALESCE(TRIM(json_extract(data,'$.content')), '') != ''
-         ORDER BY created_at DESC, rowid DESC LIMIT 1`,
-      )?.get(task.room_id, task.id);
-      if (row?.id) deliveryMsgId = row.id;
-    } catch {}
-    const viewingSource = nerves.isUserActivelyViewingRoom(task.room_id);
-    const effectiveStatus = deliveryMsgId
-      ? (viewingSource ? 'displayed' : 'delivered')
-      : 'generated';
+    // Never fabricate 'delivered'/'displayed' from an arbitrary progress Bot message on task completion!
+    // Real delivery proofs are registered strictly by explicit send delivery binding or artifact receipts.
+    const existingForTask = (nerves.platform.store?.list?.('delivery-results') || [])
+      .filter(r => r && r.room_id === task.room_id && r.task_id === task.id);
+    if (existingForTask.some(r => Array.isArray(r.deliveries) && r.deliveries.length > 0)) return;
     nerves.platform.cognitionStore?.registerDeliveryResult?.({
       user_id: 'user',
       result_id: `task:${task.id}`,
@@ -230,9 +220,7 @@ function trackDeliveredTask(nerves, task) {
       task_id: task.id,
       goal_revision: task.goal_revision || 1,
       title: String(task.title || '').slice(0, 120),
-      channel: 'source_room',
-      message_id: deliveryMsgId,
-      status: effectiveStatus,
+      status: 'generated',
     });
   } catch {}
 }

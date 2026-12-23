@@ -105,12 +105,13 @@ export function recoverInterrupted(runner) {
   for (const row of runner.activeOps.all()) {
     const op = JSON.parse(row.data);
     if (settled(op.status) || runner.running.has(op.session_id) || recoveredSessions.has(op.session_id)) continue;
-    runner.store.save(operationRecords, {
+    const savedOp = runner.store.save(operationRecords, {
       id: op.id,
       status: 'failed',
       pending: [],
       error: op.interrupted_by_restart ? '后台服务更新或重启中断了本次执行' : '后台执行进程在服务重启时已终止',
       finished_at: nowIso,
     });
+    try { runner.onOperationSettled?.(savedOp); } catch {}
   }
 }

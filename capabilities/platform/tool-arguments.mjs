@@ -370,7 +370,11 @@ export class ToolArguments {
     if (args.owner_hint != null) args.owner_hint = this.handles.resolve(args.owner_hint, 'bot', context);
     const roomId = typeof args.room_id === 'string' ? args.room_id : currentRoomId;
     if (args.task_id != null) args.task_id = this.handles.resolve(args.task_id, 'task', context, { roomId });
-    if (args.origin_message_id != null) args.origin_message_id = this.handles.resolve(args.origin_message_id, 'event', context, { roomId });
+    const originMsgRoomId = args.action === 'instruct_supervisor' ? (currentRoomId || roomId) : roomId;
+    if (args.origin_message_id != null) args.origin_message_id = this.handles.resolve(args.origin_message_id, 'event', context, { roomId: originMsgRoomId });
+    if (args.message_id != null && args.action === 'instruct_supervisor') {
+      args.message_id = this.handles.resolve(args.message_id, 'event', context, { roomId: originMsgRoomId });
+    }
   }
 
   #resources(refs, context, currentRoomId) {

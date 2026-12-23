@@ -92,6 +92,10 @@ export async function runCardAction(context, messageId, args) {
   if (card.kind === 'mandate' && card.mandate_id && ['confirm_mandate', 'pause_mandate', 'revoke_mandate'].includes(cleanAction)) {
     return updateMandate(context, messageId, card, cleanAction, args.version, nowIso);
   }
+  if (card.policy_lease_key && cleanAction.startsWith('policy_')) {
+    const res = platform.tensionSupervisor.resolveModelPolicyAction(card.policy_lease_key, cleanAction, { messageId });
+    return { ...res, message: room.getMessage(messageId) };
+  }
   if (cleanAction === 'snooze_reminder') return snoozeReminder(context, messageId, msg, args, nowIso);
   if (cleanAction === 'less_like_this') {
     const sourceLabel = card.source_room_name || card.title || card.source_bot_name || '该来源';

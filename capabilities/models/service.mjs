@@ -13,7 +13,7 @@ import { initialCatalog, catalogUpdate, connectionIdForSave, initialModelLookup,
   planActivation, activationError, applyConnectionSave, reportActivationError } from './connection-settings.mjs';
 import { connectionChoices, cachedConnectionModels, engineOverview, settingsSnapshot, localLogins, localSubscription } from './directory.mjs';
 import { recommendRouting, applyRecommendation } from './recommendation.mjs';
-import { DeepBurnTracker, describeDeepTrackSummary, resolveDeepTrackTarget } from './deep-resolver.mjs';
+import { DeepBurnTracker, describeDeepTrackSummary, evaluateTankPolicy, resolveDeepTrackTarget } from './deep-resolver.mjs';
 import { ModelVision } from './vision.mjs';
 
 const WORKSPACE_PLACEHOLDER_ENTRIES = new Set(['.git', '.ds_store', 'thumbs.db', 'desktop.ini', 'node_modules']);
@@ -190,6 +190,7 @@ export class ModelConnections {
       return resolveDeepTrackTarget({
         catalog: cat,
         bot,
+        roomId,
         baseConversationSelection: baseConv,
         hasWorkspace: Boolean(roomHasWorkspace),
         hasImages: Boolean(hasImages),
@@ -204,6 +205,10 @@ export class ModelConnections {
         tanks: liveTanks,
         burnTracker: this.deepBurn,
         connModelsMap: this.connModelsCache,
+        getPolicyLease: info => this.platform?.tensionSupervisor?.resolveEffectivePolicyLease?.(info) || null,
+        onPolicyBlocked: roomId
+          ? (info => this.platform?.tensionSupervisor?.notifyModelPolicyChoice?.(info))
+          : null,
       });
     } catch {
       return { mode: 'none', reason: 'resolve_error' };
@@ -226,6 +231,52 @@ export class ModelConnections {
       const tank = tanks.find(t => t.id === tankId);
       return tank && Number.isFinite(tank.primaryPercent) ? tank.primaryPercent : null;
     } catch { return null; }
+  }
+  canReuseStickyDeepTarget(target, { roomId = null, catalog = null } = {}) {
+    if (!target) return false;
+    try {
+      if (target.candidate_key && this.isDeepCoolingDown(target.candidate_key)) return false;
+      const cat = catalog || this.catalog();
+      const mode = String(cat?.deepDiscuss?.mode || 'auto').trim().toLowerCase();
+      if (mode === 'off') return false;
+      if (mode === 'chat' && target.mode === 'engine') return false;
+      if (mode === 'engine') {
+        const pinnedEng = cat?.deepDiscuss?.engine_id || null;
+        const needsFallbackAuth = target.mode === 'chat' || (pinnedEng && target.engine_id !== pinnedEng);
+        if (needsFallbackAuth) {
+          const fbLease = pinnedEng
+            ? this.platform?.tensionSupervisor?.resolveEffectivePolicyLease?.({
+                kind: 'engine_unavailable', engineId: pinnedEng, roomId,
+              })
+            : null;
+          if (fbLease?.decision !== 'allow_engine_fallback') return false;
+        }
+      }
+      if (mode === 'chat' && target.mode === 'chat' && cat?.deepDiscuss?.connection_id && target.connection_id !== cat.deepDiscuss.connection_id) {
+        return false;
+      }
+      // Look up live tank by connection_id / engine_id FIRST (since tank.id can transition from local path to account ID after quota probe!)
+      const tanks = this.buildQuotaTanks(cat, this.engines?.available?.() || []);
+      const tank = (target.mode === 'chat' && target.connection_id
+        ? tanks.find(t => Array.isArray(t.connectionIds) && t.connectionIds.includes(target.connection_id))
+        : (target.mode === 'engine' && target.engine_id
+            ? tanks.find(t => Array.isArray(t.engineIds) && t.engineIds.includes(target.engine_id))
+            : null))
+        || (target.tank_id ? tanks.find(t => t.id === target.tank_id) : null)
+        || null;
+      if (tank) {
+        const policyLease = this.platform?.tensionSupervisor?.resolveEffectivePolicyLease?.({
+          kind: 'credits_deep', tankId: tank.id, roomId,
+        }) || null;
+        const policy = evaluateTankPolicy(tank, cat.workStyle, this.deepBurn, { policyLease });
+        if (!policy.allowed) return false;
+        const stickyEffort = String(target.thinking_level || target.effort || '').toLowerCase();
+        if (policy.ceiling === 'high' && (stickyEffort === 'max' || stickyEffort === 'xhigh')) {
+          return false;
+        }
+      }
+      return true;
+    } catch { return false; }
   }
   effectiveDeepTrackOverview(catalog, availableEngines, tanks) {
     const general = this.resolveDeepTrack(null, { hasWorkspace: false, catalog, availableEngines, tanks });

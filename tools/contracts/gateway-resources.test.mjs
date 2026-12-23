@@ -95,7 +95,7 @@ test('task controls enforce draining, target precedence and waiting-only dismiss
     ['cancel', 'a/b', 't', user], ['cancel', 'a/b', 't/1', user],
     ['approve', 'a/b', null, user, { gate_id: 'gate', goal_revision: 0, revision: null, stage_id: null }],
     ['dismiss', 'a/b', 'user', { taskId: 'waiting' }], ['dismiss', 'a/b', 'user', { taskId: null }],
-    ['cancel', 'a/b', 'live', user], ['alert', 'alert'], ['view', 'alert'],
+    ['cancel', 'a/b', 'live', user], ['alert', 'alert', { force: true }], ['view', 'alert'],
     ['resume', 'a/b', null, user, { goal_revision: null, revision: 1 }],
   ]);
   const result = { updated: true };

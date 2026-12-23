@@ -366,6 +366,16 @@ export class TaskManager {
     const patch = observerPatch(this, task, { live_summary, milestone, step_updates, complete_solo_task, expected_revision });
     if (!patch) return task;
     const saved = this.platform.store.save(taskRecords, patch);
+    if (Array.isArray(patch.steps) && Array.isArray(task.steps)) {
+      const prevById = new Map(task.steps.map(s => [s.id, s]));
+      const changedSteps = saved.steps.filter(s => {
+        const prev = prevById.get(s.id);
+        return prev && prev.status !== s.status;
+      });
+      if (changedSteps.length) {
+        try { this.platform.tensionSupervisor?.onTaskStageChanged?.(roomId, saved, changedSteps); } catch {}
+      }
+    }
     if (saved.status === 'completed') {
       this.archiveTaskCase(saved, { reason: 'observer_completed', terminalStatus: 'completed' });
       this.closeAlertOpenQuestions(saved, 'task_completed');
@@ -507,6 +517,11 @@ export class TaskManager {
       updated_at: nowIso,
     });
     notifyTaskState(this.platform, roomId, task.id);
+    if (session.engine && session.engine !== 'exec' && task.intent === 'execute') {
+      try {
+        this.platform.tensionSupervisor?.onGoalOrPlanChanged?.(roomId, task, { firstHeavyLaunch: true, sessionId: session.id });
+      } catch {}
+    }
     return task.id;
   }
 
@@ -687,6 +702,7 @@ export class TaskManager {
       this.archiveTaskCase(task, { reason: 'cancelled', terminalStatus: 'cancelled' });
       try { this.platform.room?.closeTaskPrompts?.(roomId, task.id, { reason: '任务已取消' }); } catch {}
       try { this.platform.inferenceSpeed?.onTaskEnded?.(roomId, task.id, 'cancelled'); } catch {}
+      try { this.platform.tensionSupervisor?.onTaskStopped?.(roomId, task.id); } catch {}
       this.platform.store.remove(taskRecords, task.id);
     }
     if (scope.roomNowEmptyOfActiveTasks) clearRoomTrack(this, roomId);

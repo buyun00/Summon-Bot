@@ -672,6 +672,13 @@ export class TaskObserver {
             task_id: targetId,
             summary: esc.summary.trim(),
           });
+          try {
+            this.platform.tensionSupervisor?.onObserverSignal?.(track.roomId, {
+              kind,
+              taskId: targetId,
+              summary: esc.summary.trim(),
+            });
+          } catch {}
         }
       }
 
@@ -717,11 +724,21 @@ export class TaskObserver {
               });
               linkedOpenQuestionId = oq?.id || null;
             } catch {}
-            this.platform.tasks.deliverTaskAlert(
+            const alertRec = this.platform.tasks.deliverTaskAlert(
               targetId,
               linkedOpenQuestionId ? { ...alert, open_question_id: linkedOpenQuestionId } : alert,
               { sessionId: taskSessionId },
             );
+            try {
+              this.platform.tensionSupervisor?.onObserverSignal?.(track.roomId, {
+                kind: 'alert',
+                taskId: targetId,
+                sessionId: taskSessionId,
+                alertId: alertRec?.id || null,
+                severity,
+                summary: alert.summary.trim(),
+              });
+            } catch {}
           }
         }
       }

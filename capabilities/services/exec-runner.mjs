@@ -28,7 +28,7 @@ const SESSION_RESOURCE_STALE_MS = 24 * 3600_000;
  * Two modes only: Bot `scripts/*.mjs` (via Summon's built-in Node) or native `shell`.
  */
 export class ExecRunner {
-  constructor({ store, dataRoot, releaseRoot = programRoot, workspace, onEvent, onWorkEvent, onProgressChange, onEngineHealth, onObserverSignal, onSessionStateChange, onShellSuccess, ensureKnowledgeIndex, getNativeSearchConfig = null, getCognitionQueryUrl = null, getGatewayBaseUrl = null, resolveEngineSpeed = null, onSpeedInFlight = null, onSpeedResult = null, redact, secrets = null, secretBroker = null }) {
+  constructor({ store, dataRoot, releaseRoot = programRoot, workspace, onEvent, onWorkEvent, onProgressChange, onEngineHealth, onObserverSignal, onSessionStateChange, onOperationSettled = null, onShellSuccess, ensureKnowledgeIndex, getNativeSearchConfig = null, getCognitionQueryUrl = null, getGatewayBaseUrl = null, resolveEngineSpeed = null, onSpeedInFlight = null, onSpeedResult = null, redact, secrets = null, secretBroker = null }) {
     Object.assign(this, {
       store,
       dataRoot: resolve(dataRoot),
@@ -48,6 +48,7 @@ export class ExecRunner {
       resolveEngineSpeed,
       onSpeedInFlight,
       onSpeedResult,
+      onOperationSettled,
       secrets,
       secretBroker,
       redact: typeof redact === 'function' ? redact : (v => v),

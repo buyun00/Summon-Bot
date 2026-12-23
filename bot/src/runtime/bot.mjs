@@ -81,6 +81,7 @@ export class BotRuntime {
     this.shutdown = new RoomShutdown({
       platform, directory, active, inspection, controls, receipts, ledger, fastRead,
       reflection: () => this.reflection,
+      tensionSupervisor: () => this.tensionSupervisor,
       deepEngineRunner: () => this.deepEngineRunner,
       deepTrack,
     });
@@ -117,11 +118,13 @@ export class BotRuntime {
   get reflection() { return this.workers.reflection; }
   get taskObserver() { return this.workers.taskObserver; }
   get roomDreamer() { return this.workers.roomDreamer; }
+  get tensionSupervisor() { return this.workers.tensionSupervisor; }
   get disambiguateGateRelease() { return this.workers.disambiguateGateRelease; }
 
   async initialize() {
     await assertInstallationWritable(this.dataRoot, this.releaseRoot);
     this.directory.openUsage();
+    try { this.usage?.recoverAllPending?.(); } catch {}
     this.workers.start({
       model: this.model, platform: this.platform, usage: this.usage, emit: this.emit, clean: this.clean,
       gate: this.gate, jobs: this.jobs, presence: this.presence, ledger: this.ledger,

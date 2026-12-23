@@ -16,7 +16,7 @@ export function registerDeliveryResult(cognition, {
   evaluation_summary = null,
   applicable_conditions = null,
   known_limitations = null,
-  unverified_items = [],
+  unverified_items = undefined,
   bundled_results = null,
   channel = null,
   message_id = null,

@@ -2,6 +2,8 @@ import { DEFAULT_FOREGROUND_RESERVE_PCT } from './attention-admission.mjs';
 import { isDreamTension } from './attention-signals.mjs';
 
 const DREAM_CONSOLIDATE_SILENCE_MS = 2 * 60_000;
+const DREAM_CONSOLIDATE_INFLIGHT_COOLDOWN_MS = 30 * 60_000;
+const DREAM_CONSOLIDATE_FORCE_MIN_COOLDOWN_MS = 5 * 60_000;
 const DREAM_PROMOTE_SILENCE_MS = 3 * 60_000;
 const CROSS_ROOM_TAG_SCAN_INTERVAL_MS = 10 * 60_000;
 
@@ -140,6 +142,36 @@ export function scanCrossRoomPromotionTags(scheduler, nowMs = Date.now()) {
   return candidates.length;
 }
 
+function isDreamerQuotaHealthy(scheduler) {
+  try {
+    const dreamerModel = scheduler.platform.runtime?.roomDreamer?.resolveModel?.();
+    const models = scheduler.platform.models;
+    if (dreamerModel?.connection_id && models?.buildQuotaTanks && models?.catalog) {
+      const tanks = models.buildQuotaTanks(models.catalog(), scheduler.platform.engines?.list?.({ fresh: false }) || []);
+      const tank = tanks.find(t => Array.isArray(t.connectionIds) && t.connectionIds.includes(dreamerModel.connection_id));
+      if (tank && Array.isArray(tank.usage?.windows)) {
+        for (const w of tank.usage.windows) {
+          const rem = Number(w.remainingPercent);
+          if (Number.isFinite(rem) && rem <= DEFAULT_FOREGROUND_RESERVE_PCT) return false;
+        }
+      }
+    }
+  } catch {}
+  return true;
+}
+
+function canRunConsolidateInFlight(scheduler, roomId, tension, nowMs) {
+  if (!roomId) return false;
+  if (scheduler.platform.nerves?.isUserComposing?.(roomId, nowMs)) return false;
+  if (!isDreamerQuotaHealthy(scheduler)) return false;
+  const meta = scheduler.platform.store?.get?.('room-dream-meta', roomId) || null;
+  const lastMs = meta?.last_consolidate_at ? (Date.parse(meta.last_consolidate_at) || 0) : 0;
+  if (tension.meta?.force_in_flight === true) {
+    return !lastMs || (nowMs - lastMs) >= DREAM_CONSOLIDATE_FORCE_MIN_COOLDOWN_MS;
+  }
+  return !lastMs || (nowMs - lastMs) >= DREAM_CONSOLIDATE_INFLIGHT_COOLDOWN_MS;
+}
+
 export function tickDreamTensions(scheduler, nowMs = Date.now()) {
   const dreamer = scheduler.platform.runtime?.roomDreamer;
   if (!dreamer || !dreamer.resolveModel?.()) return { detected: 0, dispatched: 0 };
@@ -183,7 +215,12 @@ export function tickDreamTensions(scheduler, nowMs = Date.now()) {
         continue;
       }
     } else if (mode === 'consolidate') {
-      if (!roomId || !scheduler.isRoomQuietForDream(roomId, DREAM_CONSOLIDATE_SILENCE_MS, nowMs)) {
+      const meta = roomId ? (scheduler.platform.store?.get?.('room-dream-meta', roomId) || null) : null;
+      const lastConsolidateMs = meta?.last_consolidate_at ? (Date.parse(meta.last_consolidate_at) || 0) : 0;
+      const minCooldownPassed = !lastConsolidateMs || (nowMs - lastConsolidateMs) >= DREAM_CONSOLIDATE_FORCE_MIN_COOLDOWN_MS;
+      const quietReady = Boolean(minCooldownPassed && roomId && scheduler.isRoomQuietForDream(roomId, DREAM_CONSOLIDATE_SILENCE_MS, nowMs));
+      const inFlightReady = !quietReady && minCooldownPassed && canRunConsolidateInFlight(scheduler, roomId, tension, nowMs);
+      if (!quietReady && !inFlightReady) {
         scheduler.platform.field.updateCheckState(tension.id, {
           next_check_at: new Date(nowMs + DREAM_CONSOLIDATE_SILENCE_MS).toISOString(),
           check_outcome: 'active_wait',

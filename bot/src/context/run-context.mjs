@@ -361,7 +361,13 @@ function appendReceiptFact({ runtime, inbox, conversation, runId, context, facts
     call.result?.output_call_id === event.call_id && call.result?.in_progress === false &&
     Boolean(call.result?.output || call.result?.error));
   const effectiveResult = alreadyReadTerminal
-    ? { already_read_in_run: true, status: event.status, note: '本 Run 此前 summon_read(session) 已获取该调用的完整终态输出，不再重复粘贴。' }
+    ? {
+        already_read_in_run: true,
+        status: event.status,
+        note: '本 Run 此前 summon_read(session) 已获取该调用的完整终态输出，不再重复粘贴。',
+        ...(result?.delivery_version ? { delivery_version: result.delivery_version } : {}),
+        ...(result?.room_parallel_delta ? { room_parallel_delta: result.room_parallel_delta } : {}),
+      }
     : result;
   const content = JSON.stringify(effectiveResult ?? null);
   const isRoomMainReceipt = !conversation.session_id && conversation.kind === 'room' && event.status === 'completed';

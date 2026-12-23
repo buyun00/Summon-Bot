@@ -1,17 +1,71 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fail } from '../shared/validation.mjs';
 import { idOf, identity } from '../platform/contract.mjs';
 import { groupLeadRole } from '../bot-management/roles.mjs';
 import { identifier, messageEvent, roomActivity, rowMessage } from './message-data.mjs';
 
+const CONFLICT_INLINE_LIMIT = 24_000;
+
+function countLines(text) {
+  if (typeof text !== 'string' || !text.length) return 0;
+  let n = 1;
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) n++;
+  return n;
+}
+
+function spillConflictField(dataRoot, msgId, field, body) {
+  if (!dataRoot || typeof body !== 'string') return null;
+  try {
+    const dir = join(dataRoot, 'capabilities', 'tool-spills');
+    mkdirSync(dir, { recursive: true });
+    const safeId = String(msgId || 'msg').replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 48);
+    const target = join(dir, `seq-conflict-${safeId}-${field}.txt`);
+    writeFileSync(target, body, 'utf8');
+    return {
+      [`${field}_file`]: target,
+      [`${field}_total_chars`]: body.length,
+      [`${field}_total_lines`]: countLines(body),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function projectConflictText(dataRoot, msgId, field, raw) {
+  const value = typeof raw === 'string' ? raw : '';
+  if (!value) return {};
+  if (value.length <= CONFLICT_INLINE_LIMIT) return { [field]: value };
+  const spilled = spillConflictField(dataRoot, msgId, field, value);
+  if (spilled) return spilled;
+  return { [field]: value };
+}
+
+function isBlockingConflictMessage(msg, actor, draft) {
+  if (!msg) return false;
+  if (msg.senderId === 'user') return true;
+  // Any public visible message (peer public message, prompt/card, or [张力监制] public correction) must trigger re-evaluation.
+  if (!msg.internalOnly) return true;
+  // Internal details-only handoffs block ONLY when directly relevant to this sender or the exact parent/session being addressed.
+  if (Array.isArray(msg.mentions) && msg.mentions.includes(actor)) return true;
+  if (msg.replyAuthorId && msg.replyAuthorId === actor) return true;
+  const draftReplyTo = draft?.parent?.id || draft?.replyTo || null;
+  if (draftReplyTo && msg.replyTo && msg.replyTo === draftReplyTo) return true;
+  const draftForSession = draft?.forSessionId || null;
+  if (draftForSession && msg.forSessionId && msg.forSessionId === draftForSession) return true;
+  return false;
+}
+
 // Room activity uses SQLite row sequence. Presentation order by creation time belongs to MessageIndex.
 export class RoomHistory {
-  constructor({ store, messageRow, requireRoom, currentUserName, canReadEvent, emit }) {
+  constructor({ store, messageRow, requireRoom, currentUserName, canReadEvent, emit, dataRoot = null }) {
     this.store = store;
     this.messageRow = messageRow;
     this.requireRoom = requireRoom;
     this.currentUserName = currentUserName;
     this.canReadEvent = canReadEvent;
     this.emit = emit;
+    this.dataRoot = typeof dataRoot === 'function' ? dataRoot : (() => dataRoot);
     this.messageSummaryRows = store.db.prepare(`
       SELECT data FROM records
       WHERE kind='room-message-summaries' AND json_extract(data,'$.roomId')=? AND json_extract(data,'$.messageId')=?
@@ -70,7 +124,7 @@ export class RoomHistory {
     return kept;
   }
 
-  sequenceConflict(id, actor, options, userName) {
+  sequenceConflict(id, actor, options, userName, draft = null) {
     if (actor !== 'user' && Number.isSafeInteger(options.expectedSequence)) {
       const latestSeq = this.lastSavedMessage.get(id)?.sequence ?? 0;
       if (latestSeq > options.expectedSequence) {
@@ -78,25 +132,37 @@ export class RoomHistory {
         const newer = this.publicMessages.all(id, options.expectedSequence, latestSeq)
           .map(row => rowMessage(row, userName))
           .filter(msg => !msg.excludeFromContext && !(msg.senderId === actor && msg.callId && ownCalls.has(msg.callId)));
-        if (newer.length) {
+        const blocking = newer.filter(msg => isBlockingConflictMessage(msg, actor, draft));
+        if (blocking.length) {
+          const dataRoot = this.dataRoot?.() || null;
+          const included = blocking.slice(-16);
           return {
             sent: false,
             status: 'room_sequence_changed',
             expected_sequence: options.expectedSequence,
             latest_sequence: latestSeq,
-            new_messages: newer.slice(-8).map(msg => ({
+            total_blocking_messages: blocking.length,
+            skipped_unrelated_handoffs: newer.length - blocking.length,
+            ...(blocking.length > included.length ? {
+              earlier_blocking_omitted: blocking.length - included.length,
+              earliest_blocking_sequence: blocking[0]?.sequence ?? null,
+              read_room_handle: { ref: { kind: 'room', id } },
+            } : {}),
+            new_messages: included.map(msg => ({
               id: msg.id,
               sequence: msg.sequence,
               sender_id: msg.senderId,
               author: msg.author,
-              text: msg.content.slice(0, 8000),
-              ...(msg.details ? { details: msg.details.slice(0, 8000) } : {}),
+              ...(msg.senderName ? { sender_name: msg.senderName } : {}),
+              ...projectConflictText(dataRoot, msg.id, 'text', msg.content),
+              ...projectConflictText(dataRoot, msg.id, 'details', msg.details),
               ...(msg.internalOnly ? { internal_only: true } : {}),
               reply_to: msg.replyTo,
               mentions: msg.mentions,
+              ...(msg.forSessionId ? { for_session_id: msg.forSessionId } : {}),
               created_at: msg.createdAt,
             })),
-            guidance: 'New room messages arrived while you were composing. Read them carefully: if the question is already fully answered and no correction or delta is needed, stay silent; otherwise send only the concise delta or correction.',
+            guidance: 'New relevant room messages arrived while you were composing. Read them carefully: if the question is already fully answered and no correction or delta is needed, stay silent; otherwise send only the concise delta or correction.',
           };
         }
       }

@@ -2,7 +2,7 @@ import { readRoomMemory, mutateRoomMemory, readHostProfile, mutateHostProfile, r
   mutateHostExperience } from '../../../capabilities/memory/store.mjs';
 import { validateKnowledgeRelPath } from '../../../capabilities/knowledge/service.mjs';
 import { posix, resolve, sep, dirname } from 'node:path';
-import { existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, mkdirSync, writeFileSync } from 'node:fs';
 
 function formatDateTag(ts = Date.now()) {
   try {
@@ -259,7 +259,7 @@ export function applyKnowledgeUpdates(dream, items, { projectOnly = false, everg
   return { updated, failed };
 }
 
-export function applyRoomDocUpdates(dream, roomId, items) {
+export function applyRoomDocUpdates(dream, roomId, items, { currentDocStartMtimeMs = null } = {}) {
   const updated = [];
   const failed = [];
   if (!Array.isArray(items) || !items.length) return { updated, failed };
@@ -272,6 +272,7 @@ export function applyRoomDocUpdates(dream, roomId, items) {
   }
   const docsRoot = resolve(roomWs.path, 'docs');
   const dateTag = formatDateTag();
+  let liveCurrentMtimeMs = currentDocStartMtimeMs;
 
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
@@ -280,7 +281,6 @@ export function applyRoomDocUpdates(dream, roomId, items) {
     const summary = typeof item.summary === 'string' ? item.summary.replace(/\s+/g, ' ').trim() : '';
     const section = typeof item.section === 'string' ? item.section.replace(/\s+/g, ' ').trim() : '';
     const replaces = typeof item.replaces === 'string' ? item.replaces.replace(/\s+/g, ' ').trim() : '';
-    const mode = item.mode === 'replace' ? 'replace' : 'merge';
     if (!rawPath) continue;
     if (!rawContent) { failed.push(rawPath); continue; }
     const stripped = rawPath.startsWith('docs/') ? rawPath.slice(5) : rawPath;
@@ -289,22 +289,44 @@ export function applyRoomDocUpdates(dream, roomId, items) {
     if (!absTarget.startsWith(docsRoot + sep)) { failed.push(rawPath); continue; }
     if (dream.hasSecret(stripped) || dream.hasSecret(summary) || dream.hasSecret(rawContent)) { failed.push(rawPath); continue; }
 
+    // Protect living index docs/CURRENT.md from full-file background replace & stale concurrent overwrite!
+    const isCurrentIndex = stripped.toLowerCase() === 'current.md';
+    const mode = isCurrentIndex ? 'merge' : (item.mode === 'replace' ? 'replace' : 'merge');
+
     try {
       let nextDoc;
       if (existsSync(absTarget)) {
+        const liveMtime = statSync(absTarget).mtimeMs;
+        const modifiedConcurrently = Boolean(isCurrentIndex && liveCurrentMtimeMs != null && liveMtime > liveCurrentMtimeMs);
         const existing = readFileSync(absTarget, 'utf8').replace(/\r\n/g, '\n').trim();
         if (existing.includes(rawContent)) continue;
-        if (mode === 'replace') {
+        const targetHeading = section.replace(/^#+\s*/, '').trim() || rawContent.match(/^##\s+(.+)$/m)?.[1]?.trim() || '';
+        const headingExistsInLive = Boolean(
+          targetHeading && existing.split('\n').some(line => {
+            const m = line.match(/^##\s+(.+)$/);
+            return Boolean(m && m[1].trim().toLowerCase() === targetHeading.toLowerCase());
+          }),
+        );
+        if (modifiedConcurrently && headingExistsInLive) {
+          // Foreground modified CURRENT.md while background ran and this section already exists live:
+          // record as failed so commitConsolidation preserves L1 project_memory and retries cleanly without losing facts!
+          failed.push(rawPath);
+          continue;
+        }
+        if (modifiedConcurrently && !section) {
+          const heading = summary ? `## 后台增量同步：${summary}（${dateTag}）` : `## 后台增量同步（${dateTag}）`;
+          nextDoc = mergeMarkdownSection(existing, heading, rawContent, '');
+        } else if (mode === 'replace') {
           nextDoc = rawContent.startsWith('#') ? `${rawContent}\n` : `# ${summary || posix.basename(stripped, '.md')}\n\n${rawContent}\n`;
         } else if (section) {
-          nextDoc = mergeMarkdownSection(existing, section, rawContent, replaces);
+          nextDoc = mergeMarkdownSection(existing, section, rawContent, modifiedConcurrently ? '' : replaces);
         } else {
           const firstH2 = rawContent.match(/^##\s+(.+)$/m)?.[1]?.trim();
           if (firstH2) {
-            nextDoc = mergeMarkdownSection(existing, firstH2, rawContent, replaces);
+            nextDoc = mergeMarkdownSection(existing, firstH2, rawContent, modifiedConcurrently ? '' : replaces);
           } else {
             const heading = summary ? `## ${summary}（${dateTag}）` : `## 补充记录（${dateTag}）`;
-            nextDoc = mergeMarkdownSection(existing, heading, rawContent, replaces);
+            nextDoc = mergeMarkdownSection(existing, heading, rawContent, '');
           }
         }
       } else {
@@ -314,6 +336,9 @@ export function applyRoomDocUpdates(dream, roomId, items) {
       if (nextDoc.length > 500_000) { failed.push(rawPath); continue; }
       mkdirSync(dirname(absTarget), { recursive: true });
       writeFileSync(absTarget, nextDoc, 'utf8');
+      if (isCurrentIndex) {
+        try { liveCurrentMtimeMs = statSync(absTarget).mtimeMs; } catch {}
+      }
       updated.push(`docs/${stripped}`);
     } catch {
       failed.push(rawPath);

@@ -288,6 +288,7 @@ function createSession(platform, args, context, call, {
       ...(goal_origin_message_id ? { goal_origin_message_id } : {}),
       ...(trigger_message_id ? { trigger_message_id } : {}),
       ...(typeof args.first_feedback_point === 'string' && args.first_feedback_point.trim() ? { first_feedback_point: args.first_feedback_point.trim() } : {}),
+      ...(typeof args.exclusive_resource === 'string' && args.exclusive_resource.trim() ? { exclusive_resource: args.exclusive_resource.trim().slice(0, 80) } : {}),
       owner_conversation_id, owner_run_id: context.origin?.run_id ?? null, work_summary,
       stop_epoch,
       goal_revision,

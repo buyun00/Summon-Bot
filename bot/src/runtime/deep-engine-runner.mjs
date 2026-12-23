@@ -153,8 +153,12 @@ function resolveEngineBatch(runner, entry, bot, roomId) {
   entry.hasWorkspace = hasWorkspace;
   // #10: Always pass bot.id to deepTrack.get so concurrent peer researchers never overwrite or read each other's sessions!
   const sticky = runner.deepTrack.get(roomId, Date.now(), bot.id);
-  const target = sticky?.lead_bot_id === bot.id && sticky?.backend === 'engine'
-    ? sticky.target_snapshot
+  const stickySnap = sticky?.lead_bot_id === bot.id && sticky?.backend === 'engine' ? sticky.target_snapshot : null;
+  const stickyUsable = Boolean(
+    stickySnap && runner.platform.models?.canReuseStickyDeepTarget?.(stickySnap, { roomId }),
+  );
+  const target = stickyUsable
+    ? stickySnap
     : runner.platform.models?.resolveDeepTrack?.(liveBot, { roomId, hasWorkspace, needsCodeInspection: false, allowEngine: true });
   return { liveBot, botWithInstructions, room, hasWorkspace, sticky, target };
 }
@@ -215,12 +219,15 @@ function selectReusableSession({ runner, bot, roomId, batch, sticky, target, msg
 
   const existingSessionId = sticky?.engine_session_id || null;
   const existingSession = existingSessionId ? runner.platform.executions.record({ kind: 'session', id: existingSessionId }) : null;
-  // #10: Verify existingSession belongs to THIS bot AND matches current task_id + goal_revision before reusing!
+  const prevModelId = existingSession?.effective_model || sticky?.target_snapshot?.model_id || null;
+  const sameModel = !target.model_id || !prevModelId || prevModelId === target.model_id;
+  // #10 & #04: Verify existingSession belongs to THIS bot, matches task_id + goal_revision, AND same model (effort downgrades pass explicitly on send_input)!
   const canReuse = Boolean(
     existingSession &&
     (existingSession.bot_id === bot.id || existingSession.owner?.id === bot.id) &&
     existingSession.internal_deep_discuss === true &&
     existingSession.engine === target.engine_id &&
+    sameModel &&
     existingSession.control?.state === 'active' &&
     !existingSession.authority_revoked &&
     existingSession.can_continue === true &&
@@ -578,7 +585,11 @@ export class DeepEngineRunner {
         const submitRes = await this.platform.executions.submit({
           target: { kind: 'session', id: activeSessionId },
           kind: 'next',
-          input: prompt,
+          input: {
+            text: prompt,
+            ...(target.model_id ? { model: target.model_id } : {}),
+            ...(target.effort ? { effort: target.effort } : {}),
+          },
           ...(resourceRefs.length ? { resource_refs: resourceRefs } : {}),
         }, execContext, call);
         if (terminal.has(submitRes?.status)) immediateFacts = submitRes;

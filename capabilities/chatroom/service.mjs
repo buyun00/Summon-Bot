@@ -41,6 +41,7 @@ export class ChatroomService {
     this.#noteRoomUserMessage = (roomId, message) => {
       try { platform?.inferenceSpeed?.noteRoomUserMessage?.(roomId); } catch {}
       try { platform?.nerves?.onAcceleratedRoomUserMessage?.(roomId, message); } catch {}
+      try { platform?.tensionSupervisor?.onUserMessage?.(roomId, message); } catch {}
     };
     this.#setRoomHorizon = (roomId, opts) => platform?.attentionSurface?.setRoomHorizon?.(roomId, opts);
     this.#reconcileAttentionSurface = (nowMs, opts) => platform?.attentionSurface?.reconcile?.(nowMs, opts);
@@ -53,6 +54,7 @@ export class ChatroomService {
       store, messageRow, currentUserName, requireRoom,
       canReadEvent: (event, context) => platform.canReadEvent(event, context),
       emit: (...args) => this.emit(...args),
+      dataRoot: this.#dataRoot,
     });
     // Active run and notification readers also use these statements directly.
     this.messageRow = messageRow;
@@ -612,7 +614,7 @@ export class ChatroomService {
     const result = this.store.transaction(() => {
       const card = normalizeCard(input.card ?? options.card);
       const excludeFromContext = Boolean(options.excludeFromContext || input.exclude_from_context);
-      const room = actor === 'system' && (options.webhookNotify !== undefined || Boolean(card))
+      const room = actor === 'system' && (options.webhookNotify !== undefined || Boolean(card) || options.supervisorCorrection === true)
         ? this.store.get('rooms', id) || fail('会话不存在', 404)
         : this.room(id, actor);
       if (room.archivedAt) fail('该群聊已归档，请先移出归档后再发送消息', 409);
@@ -628,7 +630,7 @@ export class ChatroomService {
         if (previous) return this.#writer.receipt(previous);
       }
       const draft = this.#writer.prepare({ input, actor, room, userName, id, card });
-      const conflict = this.history.sequenceConflict(id, actor, options, userName);
+      const conflict = this.history.sequenceConflict(id, actor, options, userName, draft);
       if (conflict) return conflict;
       // Warm-shelved room: sending directly resurfaces unless marked quiet_background.
       const roomShelfPolicy = room.shelf_policy || defaultShelfPolicy(room.id);

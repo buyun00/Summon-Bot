@@ -5,6 +5,7 @@ import { PulseGlanceRuntime } from './pulse-glance.mjs';
 import { ReflectionRuntime } from './reflection-runtime.mjs';
 import { TaskObserver } from './task-observer.mjs';
 import { RoomDreamer } from './room-dreamer.mjs';
+import { TensionSupervisorRuntime } from './tension-supervisor.mjs';
 
 export class BotWorkers {
   start({ model, platform, usage, clean, emit, gate, jobs, presence, ledger, deepTrack = null, wake }) {
@@ -45,6 +46,7 @@ export class BotWorkers {
     this.disambiguateGateRelease = options => this.reflection.disambiguateGateRelease(options);
     this.taskObserver = new TaskObserver({ ...shared, get draining() { return gate.draining; } });
     this.roomDreamer = new RoomDreamer({ ...shared, emit, clean, get draining() { return gate.draining; } });
+    this.tensionSupervisor = new TensionSupervisorRuntime({ ...shared, emit, clean, get draining() { return gate.draining; } });
   }
 
   drainSnapshot() {
@@ -53,6 +55,7 @@ export class BotWorkers {
       pulse_glance: this.pulseGlance ? this.pulseGlance.drainActive().map(item => item.id) : [],
       reflection: this.reflection ? this.reflection.activeList().map(item => item.id) : [],
       room_dreamer: this.roomDreamer ? this.roomDreamer.activeList().map(item => item.id) : [],
+      tension_supervisor: this.tensionSupervisor ? this.tensionSupervisor.activeList().map(item => item.id) : [],
     };
   }
 
@@ -62,13 +65,14 @@ export class BotWorkers {
       ...(this.pulseGlance ? this.pulseGlance.drainActive() : []),
       ...(this.reflection ? this.reflection.activeList() : []),
       ...(this.roomDreamer ? this.roomDreamer.activeList() : []),
+      ...(this.tensionSupervisor ? this.tensionSupervisor.activeList() : []),
     ];
   }
 
   close() {
     const pending = [
       this.fastRead?.close(), this.pulseGlance?.close(), this.reflection?.close(),
-      this.taskObserver?.close(), this.roomDreamer?.close(),
+      this.taskObserver?.close(), this.roomDreamer?.close(), this.tensionSupervisor?.close(),
     ];
     this.engine?.stop();
     return pending;

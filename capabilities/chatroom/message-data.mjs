@@ -192,6 +192,31 @@ export function normalizeCard(raw) {
     ...(cleanCardText(raw.speed_label, 80) ? { speed_label: cleanCardText(raw.speed_label, 80) } : {}),
     ...(cleanCardText(raw.speed_action_kind, 40) ? { speed_action_kind: cleanCardText(raw.speed_action_kind, 40) } : {}),
     ...(raw.private_to_user === true ? { private_to_user: true } : {}),
+    ...(raw.no_fold === true ? { no_fold: true } : {}),
+    ...(cleanCardText(raw.decision_id, 120) ? { decision_id: cleanCardText(raw.decision_id, 120) } : {}),
+    ...(cleanCardText(raw.decision_kind, 48) ? { decision_kind: cleanCardText(raw.decision_kind, 48) } : {}),
+    ...(cleanCardText(raw.supervisor_room_id, 200) ? { supervisor_room_id: cleanCardText(raw.supervisor_room_id, 200) } : {}),
+    ...(cleanCardText(raw.task_id, 120) ? { task_id: cleanCardText(raw.task_id, 120) } : {}),
+    ...(Number.isSafeInteger(Number(raw.goal_revision)) ? { goal_revision: Number(raw.goal_revision) } : {}),
+    ...(cleanCardText(raw.policy_lease_key, 200) ? { policy_lease_key: cleanCardText(raw.policy_lease_key, 200) } : {}),
+    ...(raw.revocable_policy === true ? { revocable_policy: true } : {}),
+    ...(cleanCardText(raw.expires_at, 64) ? { expires_at: cleanCardText(raw.expires_at, 64) } : {}),
+    ...(cleanCardText(raw.updated_status_note, 240) ? { updated_status_note: cleanCardText(raw.updated_status_note, 240) } : {}),
+    ...(Array.isArray(raw.policy_options) && raw.policy_options.length
+      ? {
+          policy_options: raw.policy_options.slice(0, 6).map(opt => {
+            if (!opt || typeof opt !== 'object') return null;
+            const action = cleanCardText(opt.action, 64);
+            const label = cleanCardText(opt.label, 80);
+            if (!action || !label) return null;
+            return {
+              action,
+              label,
+              ...(opt.tone === 'primary' || opt.tone === 'danger' ? { tone: opt.tone } : {}),
+            };
+          }).filter(Boolean),
+        }
+      : {}),
     ...(items && items.length ? { items } : {}),
   };
 }

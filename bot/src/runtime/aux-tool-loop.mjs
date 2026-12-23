@@ -428,13 +428,17 @@ function extractTextFromMessage(message) {
     .join('')
     .trim();
 }
-function prepareAuxMessages({ systemPrompt, initialMessages, userText, allowReadOnlyEngine, shadowMode, canUseTools, declarations }) {
+function prepareAuxMessages({ systemPrompt, initialMessages, userText, allowReadOnlyEngine, shadowMode, readOnlyMode = false, canUseTools, declarations }) {
   const toolGuidance = canUseTools
     ? (shadowMode
       ? '\n\n[影子评估只读工具权限] 当前处于影子评估模式，仅开放严格只读的 summon_read、summon_find、summon_web_search 工具（禁止 summon_exec、文件写入与任何外部副作用）。请按需查阅原件与反例后直接输出评估结果。'
-      : '\n\n[调查取证工具权限] 你默认拥有 summon_read、summon_find、summon_web_search、summon_exec（直挂真实工作区，可自由写并跑排查/检索/验算脚本）'
-        + (allowReadOnlyEngine ? '以及只读 summon_open_session(access:"read")' : '')
-        + '。常规清晰情况直接 1 轮输出最终结果即可，无需多余调用；遇到信息不全、需核对完整文件/记忆/代码/日志或需运行脚本查证时，请直接调用工具取证后再下判断，严禁凭残缺线索猜测。')
+      : readOnlyMode
+        ? '\n\n[只读核查工具权限] 你处于严格只读监制/核查角色，可使用 summon_read（含直接看图/视频附件/文档）、summon_find、summon_web_search、只读排查命令 summon_exec'
+          + (allowReadOnlyEngine ? '以及只读 summon_open_session(access:"read")' : '')
+          + '。严禁借 exec 修改业务源码、写入工程文件或启动写型施工；如缺少可验证证据，直接如实标明“未核验”及原因。'
+        : '\n\n[调查取证工具权限] 你默认拥有 summon_read、summon_find、summon_web_search、summon_exec（直挂真实工作区，可自由写并跑排查/检索/验算脚本）'
+          + (allowReadOnlyEngine ? '以及只读 summon_open_session(access:"read")' : '')
+          + '。常规清晰情况直接 1 轮输出最终结果即可，无需多余调用；遇到信息不全、需核对完整文件/记忆/代码/日志或需运行脚本查证时，请直接调用工具取证后再下判断，严禁凭残缺线索猜测。')
     : '';
 
   const messages = [];
@@ -736,6 +740,7 @@ export async function runAuxModelWithTools({
   actor = null,
   allowReadOnlyEngine = false,
   shadowMode = false,
+  readOnlyMode = false,
   maxSteps = AUX_SAFETY_MAX_STEPS,
   checkpointInterval = AUX_REFLECTION_CHECKPOINT_INTERVAL,
   budgetHint = null,
@@ -744,7 +749,7 @@ export async function runAuxModelWithTools({
 } = {}) {
   const { provider, platform, engine, effectiveActor, canUseTools, specsByName, declarations } = resolveAuxTools({ runtime, model, actor, allowReadOnlyEngine, shadowMode, enableTools });
 
-  const messages = prepareAuxMessages({ systemPrompt, initialMessages, userText, allowReadOnlyEngine, shadowMode, canUseTools, declarations });
+  const messages = prepareAuxMessages({ systemPrompt, initialMessages, userText, allowReadOnlyEngine, shadowMode, readOnlyMode, canUseTools, declarations });
 
   const makePlatformCtx = createAuxContext(roomId, streamOptions, platform, effectiveActor);
 
@@ -756,7 +761,7 @@ export async function runAuxModelWithTools({
   const maxTurns = Math.max(1, Number(maxSteps) || AUX_SAFETY_MAX_STEPS);
   const reflectEvery = Math.max(4, Number(checkpointInterval) || AUX_REFLECTION_CHECKPOINT_INTERVAL);
 
-  const autonomousPurpose = ['reflection', 'discovery', 'investigation', 'pulse_glance', 'reflection_shadow', 'discovery_shadow']
+  const autonomousPurpose = ['reflection', 'discovery', 'investigation', 'pulse_glance', 'reflection_shadow', 'discovery_shadow', 'tension_supervisor']
     .includes(streamOptions?.usageContext?.purpose);
   const executedToolCallIds = [];
 

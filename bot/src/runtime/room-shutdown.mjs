@@ -43,7 +43,7 @@ function stopRoomRuns(inbox, roomConvIds, message) {
 }
 
 export class RoomShutdown {
-  constructor({ platform, directory, active, inspection, controls, receipts, ledger, fastRead, reflection, deepEngineRunner = null, deepTrack = null }) {
+  constructor({ platform, directory, active, inspection, controls, receipts, ledger, fastRead, reflection, tensionSupervisor = null, deepEngineRunner = null, deepTrack = null }) {
     this.platform = platform;
     this.directory = directory;
     this.active = active;
@@ -53,6 +53,7 @@ export class RoomShutdown {
     this.ledger = ledger;
     this.fastRead = fastRead;
     this.reflection = reflection;
+    this.tensionSupervisor = tensionSupervisor;
     this.deepEngineRunner = deepEngineRunner;
     this.deepTrack = deepTrack;
   }
@@ -123,6 +124,7 @@ export class RoomShutdown {
     if (!roomId) return;
     await this.fastRead()?.stopRoom?.(roomId);
     await this.reflection()?.stopRoom?.(roomId);
+    this.tensionSupervisor?.()?.stopRoom?.(roomId);
     await this.deepEngineRunner?.()?.stopRoom?.(roomId);
     this.deepTrack?.clearRoom?.(roomId);
     const botIds = new Set([...this.directory.inboxes.keys(), ...memberIds.filter(id => id && id !== 'user')]);
@@ -210,6 +212,7 @@ export class RoomShutdown {
     if (!roomId) return;
     await this.fastRead()?.stopRoom?.(roomId);
     await this.reflection()?.stopRoom?.(roomId);
+    this.tensionSupervisor?.()?.stopRoom?.(roomId);
     const botIds = new Set([...this.directory.inboxes.keys(), ...memberIds.filter(id => id && id !== 'user')]);
     for (const botId of botIds) {
       const inbox = await this.directory.inbox(botId, { create: false }).catch(() => null);

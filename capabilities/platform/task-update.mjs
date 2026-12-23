@@ -170,6 +170,83 @@ function goalRevision(args, existing, details, plan, actor, nowIso) {
   return { goalScopeChanged, gate, goal_revision, source_kind, mandate_id, mandate_version, active_constraints, constraint_changes };
 }
 
+function mergeExecutionPreferences(existingPrefs, incomingPrefs, nowIso) {
+  const prev = existingPrefs && typeof existingPrefs === 'object' ? { ...existingPrefs } : {};
+  if (!incomingPrefs || typeof incomingPrefs !== 'object' || Array.isArray(incomingPrefs)) {
+    return Object.keys(prev).length ? prev : null;
+  }
+  const SLOTS = ['speed', 'engine', 'parallelism', 'delivery_cadence'];
+  for (const slot of SLOTS) {
+    if (!Object.hasOwn(incomingPrefs, slot)) continue;
+    const raw = incomingPrefs[slot];
+    if (raw === null || raw === '') {
+      delete prev[slot];
+      continue;
+    }
+    if (typeof raw === 'string') {
+      const val = cleanText(raw, 240);
+      if (val) prev[slot] = { value: val, updated_at: nowIso };
+    } else if (typeof raw === 'object') {
+      const val = cleanText(raw.value ?? raw.text ?? '', 240);
+      if (!val) {
+        delete prev[slot];
+      } else {
+        prev[slot] = {
+          value: val,
+          ...(raw.source_message_id ? { source_message_id: String(raw.source_message_id).trim() } : {}),
+          ...(raw.scope ? { scope: cleanText(raw.scope, 64) } : {}),
+          ...(raw.expires_at ? { expires_at: String(raw.expires_at).trim() } : {}),
+          updated_at: nowIso,
+        };
+      }
+    }
+  }
+  return Object.keys(prev).length ? prev : null;
+}
+
+function mergeRejectedRoutes(existingRoutes, incomingRoutes, actor, nowIso) {
+  const routeKey = (route, scope) => `${String(route || '').trim().toLowerCase()}::${String(scope || '').trim().toLowerCase()}`;
+  const byKey = new Map();
+  for (const item of (Array.isArray(existingRoutes) ? existingRoutes : [])) {
+    if (item && typeof item.route === 'string' && item.route.trim()) {
+      byKey.set(routeKey(item.route, item.scope), item);
+    }
+  }
+  if (Array.isArray(incomingRoutes)) {
+    for (const raw of incomingRoutes) {
+      if (!raw) continue;
+      if (typeof raw === 'string') {
+        const route = cleanText(raw, 180);
+        if (!route) continue;
+        byKey.set(routeKey(route, ''), { route, reason: null, scope: null, reconsider_if: null, recorded_by: actor?.id || 'bot', updated_at: nowIso });
+      } else if (typeof raw === 'object' && typeof raw.route === 'string' && raw.route.trim()) {
+        const route = cleanText(raw.route, 180);
+        const scope = raw.scope ? cleanText(raw.scope, 120) : null;
+        if (raw.remove === true) {
+          if (scope) {
+            byKey.delete(routeKey(route, scope));
+          } else {
+            for (const [k, v] of [...byKey.entries()]) {
+              if (String(v.route || '').trim().toLowerCase() === route.toLowerCase()) byKey.delete(k);
+            }
+          }
+          continue;
+        }
+        byKey.set(routeKey(route, scope), {
+          route,
+          scope,
+          reason: raw.reason ? cleanText(raw.reason, 280) : null,
+          reconsider_if: raw.reconsider_if ? cleanText(raw.reconsider_if, 240) : null,
+          ...(raw.source_message_id ? { source_message_id: String(raw.source_message_id).trim() } : {}),
+          recorded_by: actor?.id || 'bot',
+          updated_at: nowIso,
+        });
+      }
+    }
+  }
+  return [...byKey.values()].slice(-24);
+}
+
 export function taskChange({ args, existing, details, plan, actor, roomId, nowIso, appendMilestone }) {
   const isCreating = !existing;
   const { title, done_criteria, owner_bot_id, origin_message_id, goal_origin_message_id, trigger_message_id, original_request_snapshot, original_request_gap } = details;
@@ -197,6 +274,8 @@ export function taskChange({ args, existing, details, plan, actor, roomId, nowIs
 
   const { goalScopeChanged, gate, goal_revision, source_kind, mandate_id, mandate_version, active_constraints, constraint_changes } =
     goalRevision(args, existing, details, plan, actor, nowIso);
+  const execution_preferences = mergeExecutionPreferences(existing?.execution_preferences, args.execution_preferences, nowIso);
+  const rejected_routes = mergeRejectedRoutes(existing?.rejected_routes, args.rejected_routes, actor, nowIso);
   const taskId = existing?.id || randomUUID();
   const milestones = status === 'completed' && existing?.status !== 'completed'
     ? appendMilestone(existing || {}, `已完成：${title}`, 'done')
@@ -212,8 +291,10 @@ export function taskChange({ args, existing, details, plan, actor, roomId, nowIs
     source_kind,
     ...(mandate_id ? { mandate_id } : {}),
     ...(mandate_version != null ? { mandate_version } : {}),
-    // Always persist active_constraints (including []) so clearing constraints overwrites prior stored values!
+    // Always persist active_constraints, execution_preferences, and rejected_routes explicitly so deleting the last item overwrites stored values in store.save!
     active_constraints,
+    execution_preferences: execution_preferences ?? null,
+    rejected_routes,
     ...(constraint_changes.length ? { constraint_changes } : {}),
     status,
     status_label: null,
@@ -341,33 +422,67 @@ function recordFeedback(platform, existing, saved, goalScopeChanged, args = {}) 
         usability_status: explicitAdoption ? 'adopted' : 'delivered',
       });
     } catch {}
-    if (explicitAdoption && platform.cognitionStore?.registerDeliveryResult) {
+    if (explicitAdoption && platform.cognitionStore?.markResultConfirmed) {
       try {
-        const resultId = `task:${saved.id}`;
+        const defaultResultId = `task:${saved.id}`;
+        const savedGoalRev = saved.goal_revision || 1;
         const existingDeliveries = (platform.store?.list?.('delivery-results') || [])
-          .filter(r => r && r.room_id === saved.room_id && r.result_id === resultId);
-        const latestRev = existingDeliveries.reduce((max, r) => Math.max(max, Number(r.result_revision) || 0), 0);
-        const rev = latestRev > 0 ? latestRev : (saved.goal_revision || 1);
-        platform.cognitionStore.registerDeliveryResult({
-          user_id: 'user',
-          result_id: resultId,
-          result_revision: rev,
-          room_id: saved.room_id,
-          task_id: saved.id,
-          goal_revision: saved.goal_revision || 1,
-          title: String(saved.title || ''),
-          channel: 'source_room',
-          status: 'delivered',
-        });
-        platform.cognitionStore.markResultConfirmed?.({
-          user_id: 'user',
-          result_id: resultId,
-          result_revision: rev,
-          task_id: saved.id,
-          goal_revision: saved.goal_revision || 1,
-          adopted_state: 'adopted',
-          user_message_id: verifiedUserMsg.id,
-        });
+          .filter(r => r && r.room_id === saved.room_id && (r.task_id === saved.id || (!r.task_id && r.result_id === defaultResultId)));
+
+        const sent = d => d?.status === 'delivered' || d?.status === 'displayed';
+        const isDeliveredRecord = r => Boolean(r.delivered_at || (Array.isArray(r.deliveries) && r.deliveries.some(sent)));
+        const deliveredInMessage = (r, msgId) => Boolean(
+          msgId && Array.isArray(r.deliveries) && r.deliveries.some(d => sent(d) && d.message_id === msgId),
+        );
+
+        // Priority 1: follow verifiedUserMsg.replyTo to locate the EXACT delivered version for THIS task (never reassign Task A's delivery to Task B!)
+        let matchedRecord = null;
+        if (verifiedUserMsg.replyTo) {
+          const byReplyDelivery = existingDeliveries.filter(r =>
+            deliveredInMessage(r, verifiedUserMsg.replyTo)
+            && (r.goal_revision == null || Number(r.goal_revision) === savedGoalRev),
+          );
+          if (byReplyDelivery.length === 1) {
+            matchedRecord = byReplyDelivery[0];
+          } else if (byReplyDelivery.length === 0) {
+            const repliedMsg = platform.room?.getMessage?.(verifiedUserMsg.replyTo)
+              || platform.store?.get?.('messages', verifiedUserMsg.replyTo);
+            const replyMeta = repliedMsg?.delivery_meta || repliedMsg?.card?.delivery_meta || null;
+            if (replyMeta?.result_id) {
+              const revNum = Number(replyMeta.result_revision) || 1;
+              const candidate = existingDeliveries.find(r =>
+                r.result_id === replyMeta.result_id
+                && (Number(r.result_revision) || 1) === revNum
+                && r.task_id === saved.id
+                && (r.goal_revision == null || Number(r.goal_revision) === savedGoalRev)
+                && isDeliveredRecord(r)
+                && !r.deliveries?.some(d => d?.message_id === verifiedUserMsg.replyTo && !sent(d)),
+              );
+              if (candidate) matchedRecord = candidate;
+            }
+          }
+        } else {
+          // Priority 2: when not replying to a specific message, ONLY adopt if strictly 1 delivered version exists for this task (never guess across multiple versions or stamp unsent V3!)
+          const delivered = existingDeliveries.filter(r =>
+            isDeliveredRecord(r) && (r.goal_revision == null || Number(r.goal_revision) === savedGoalRev),
+          );
+          if (delivered.length === 1) {
+            matchedRecord = delivered[0];
+          }
+        }
+
+        // Only confirm an already-verified existing delivery record; NEVER fabricate or overwrite ownership via registerDeliveryResult!
+        if (matchedRecord) {
+          platform.cognitionStore.markResultConfirmed({
+            user_id: 'user',
+            result_id: matchedRecord.result_id,
+            result_revision: Number(matchedRecord.result_revision) || 1,
+            task_id: matchedRecord.task_id || saved.id,
+            goal_revision: matchedRecord.goal_revision ?? savedGoalRev,
+            adopted_state: 'adopted',
+            user_message_id: verifiedUserMsg.id,
+          });
+        }
       } catch {}
     }
   } else if (goalScopeChanged && existing) {
@@ -401,6 +516,7 @@ function completeTask(manager, saved, existing) {
   try { platform.inferenceSpeed?.onTaskEnded?.(roomId, taskId, 'completed'); } catch {}
   if (existing?.status !== 'completed') {
     try { platform.nerves?.noteTaskDelivered?.(saved); } catch {}
+    try { platform.tensionSupervisor?.onTaskCompletedNormally?.(roomId, saved); } catch {}
   }
 }
 
@@ -419,6 +535,21 @@ export function notifyTaskChange(manager, saved, existing, goalScopeChanged, unl
   }
   recordFeedback(platform, existing, saved, goalScopeChanged, args);
   if (status === 'completed') completeTask(manager, saved, existing);
+  else {
+    if (isCreating || goalScopeChanged) {
+      try { platform.tensionSupervisor?.onGoalOrPlanChanged?.(roomId, saved, { isNew: isCreating, scopeChanged: goalScopeChanged }); } catch {}
+    }
+    if (existing && Array.isArray(saved.steps) && saved.steps.length) {
+      const prevById = new Map((existing.steps || []).map(s => [s.id, s]));
+      const changedSteps = saved.steps.filter(s => {
+        const prev = prevById.get(s.id);
+        return prev && prev.status !== s.status;
+      });
+      if (changedSteps.length) {
+        try { platform.tensionSupervisor?.onTaskStageChanged?.(roomId, saved, changedSteps); } catch {}
+      }
+    }
+  }
 }
 
 export function completionView(manager, roomId, taskId, view) {
