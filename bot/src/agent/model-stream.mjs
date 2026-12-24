@@ -2,7 +2,6 @@ import { getCurrentTools, normalizeContext } from '@earendil-works/pi-ai';
 import { boundModel } from './model.mjs';
 import { contextTokens } from '../context/projection.mjs';
 import { runtimeFailure } from '../storage/runtime-records.mjs';
-import { inboundAttachments, injectInboundImages, injectReadImages } from './model-images.mjs';
 import { asError } from './tool-invocation.mjs';
 import { eggbotRole } from '../../../capabilities/bot-management/roles.mjs';
 import { resolveSearchSurface } from '../../../capabilities/services/web-search.mjs';
@@ -33,7 +32,7 @@ function usageRoom(engine, job, currentInboundEvents) {
       || null);
 }
 
-async function beforeModelFetch(engine, job, streamSignal, view, images, inject, onBeforeFetchError) {
+async function beforeModelFetch(engine, job, streamSignal, view, inject, onBeforeFetchError) {
   try {
     streamSignal.throwIfAborted();
     await job.checkInstallation();
@@ -42,19 +41,6 @@ async function beforeModelFetch(engine, job, streamSignal, view, images, inject,
       throw runtimeFailure('access_changed', 'Execution authorization changed before model transport', 409);
     job.check();
     streamSignal.throwIfAborted();
-    const currentModel = boundModel(engine.model, job.binding.model);
-    if (images.length) {
-      const current = engine.platform.context(job.context());
-      if (!currentModel.input.includes('image')) {
-        throw runtimeFailure('access_changed', 'The image input capability changed before model transport', 409);
-      }
-      for (const imgResult of images) {
-        const stillValid = await engine.platform.files.verifyModelImage(imgResult, current);
-        if (!stillValid) {
-          throw runtimeFailure('access_changed', 'The image input or File revision changed before model transport', 409);
-        }
-      }
-    }
     inject?.();
   } catch (error) {
     onBeforeFetchError?.(error);
@@ -70,9 +56,6 @@ export async function streamModel(engine, job, model, context, { inject, neededV
   if (neededView && neededView !== view.view_revision)
     throw runtimeFailure('access_changed', 'Execution authorization changed before model transport', 409);
   const estimate = contextTokens(context.messages || []);
-  const images = [];
-  const platformCtx = engine.platform.context(job.context());
-  const resizeOpts = model.inputLimits?.images?.resize || {};
   const liveBound = boundModel(engine.model, job.binding.model);
   if ((purpose === 'conversation' || purpose === 'deep_discuss' || purpose === 'pi_session') && liveBound.visionStatus === 'unsupported') {
     throw runtimeFailure(
@@ -80,21 +63,6 @@ export async function streamModel(engine, job, model, context, { inject, neededV
       `当前${purpose === 'pi_session' ? ' Pi 工作会话' : purpose === 'deep_discuss' ? '深度方案讨论' : '主聊天'}模型「${liveBound.id}」已确认不支持看图，拒绝继续纯文本盲跑，请在模型设置中更换支持多模态的模型。`,
       422,
     );
-  }
-  const allowImageInput = Array.isArray(liveBound.input) && liveBound.input.includes('image');
-
-  let workingMessages = context.messages || [];
-  if (allowImageInput && (purpose === 'conversation' || purpose === 'deep_discuss' || purpose === 'pi_session') && Array.isArray(currentInboundEvents) && currentInboundEvents.length) {
-    const attachments = inboundAttachments(engine, currentInboundEvents);
-    if (attachments.size) {
-      workingMessages = await injectInboundImages(engine, workingMessages, attachments, images, platformCtx, resizeOpts);
-    }
-  }
-  if (workingMessages.some(msg => msg.role === 'toolResult' && msg.details?.content_status === 'image')) {
-    workingMessages = await injectReadImages(engine, job, workingMessages, images, platformCtx, resizeOpts, { allowImageInput });
-  }
-  if (workingMessages !== context.messages) {
-    context = { ...context, messages: workingMessages };
   }
   const reserveTokens = Math.max(0, Math.floor(estimate) + (Number.isSafeInteger(maxTokens) && maxTokens > 0 ? maxTokens : 0));
   const lease = engine.platform.acquireModel(job.context(), { reserve_tokens: reserveTokens });
@@ -236,7 +204,7 @@ export async function streamModel(engine, job, model, context, { inject, neededV
         chargeAccount: 'host', hostUsageId: lease.id, submittedBy: job.context().submitted_by,
         policyEffort, userRequestedEffort,
         pruneStage: job.lastPruneMeta?.stage ?? null },
-      beforeFetch: () => beforeModelFetch(engine, job, streamSignal, view, images, inject, onBeforeFetchError),
+      beforeFetch: () => beforeModelFetch(engine, job, streamSignal, view, inject, onBeforeFetchError),
     });
     void result.result().then(message => {
       lease.finish({ tokens: message.generationBudget?.input == null || message.generationBudget?.output == null ? undefined :

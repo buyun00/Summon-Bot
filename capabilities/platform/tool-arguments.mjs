@@ -90,6 +90,9 @@ export class ToolArguments {
       case 'read':
         this.#read(args, context, currentRoomId);
         break;
+      case 'inspect_visual':
+        this.#inspectVisual(args, context, currentRoomId);
+        break;
       case 'find': {
         if (args.scope && typeof args.scope === 'object' && typeof args.scope.id === 'string') {
           args.scope = { ...args.scope, id: this.handles.resolve(args.scope.id, args.scope.kind, context, { roomId: currentRoomId }) };
@@ -239,6 +242,46 @@ export class ToolArguments {
     if (Array.isArray(args.resource_refs)) {
       args.resource_refs = this.#resources(args.resource_refs, context, currentRoomId);
     }
+  }
+
+  #inspectVisual(args, context, currentRoomId) {
+    // Zero bureaucratic friction: accept targets, target, images, or refs (single item or array), and normalize handles cleanly.
+    const rawList = args.targets !== undefined
+      ? (Array.isArray(args.targets) ? args.targets : [args.targets])
+      : (args.target !== undefined
+        ? [args.target]
+        : (Array.isArray(args.images) ? args.images : (Array.isArray(args.refs) ? args.refs : [])));
+    delete args.target;
+    delete args.images;
+    delete args.refs;
+    args.targets = rawList.map(raw => {
+      if (typeof raw === 'string' && raw.trim()) {
+        const resolvedId = this.handles.resolve(raw.trim(), 'file', context, { roomId: currentRoomId });
+        return { kind: 'file', id: typeof resolvedId === 'string' ? resolvedId : resolvedId.id };
+      }
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+      const inner = raw.ref && typeof raw.ref === 'object' ? { ...raw.ref, ...(raw.label ? { label: raw.label } : {}) } : { ...raw };
+      const label = typeof inner.label === 'string' && inner.label.trim() ? inner.label.trim() : undefined;
+      if (inner.kind === 'workspace_file' || inner.kind === 'workspace' || (typeof inner.path === 'string' && (inner.workspace_id || inner.workspace))) {
+        const wsHandle = inner.workspace_id ?? inner.workspace ?? inner.id ?? 'room';
+        const resolvedWs = this.handles.resolve(wsHandle, 'workspace', context, { roomId: currentRoomId });
+        return {
+          kind: 'workspace_file',
+          workspace_id: typeof resolvedWs === 'string' ? resolvedWs : resolvedWs.id,
+          path: String(inner.path || '').trim(),
+          ...(label ? { label } : {}),
+        };
+      }
+      if (inner.id != null) {
+        const resolvedId = this.handles.resolve(inner.id, 'file', context, { roomId: currentRoomId });
+        return {
+          kind: 'file',
+          id: typeof resolvedId === 'string' ? resolvedId : resolvedId.id,
+          ...(label ? { label } : {}),
+        };
+      }
+      return inner;
+    }).filter(Boolean);
   }
 
   #read(args, context, currentRoomId) {

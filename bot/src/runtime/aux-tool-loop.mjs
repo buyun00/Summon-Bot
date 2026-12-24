@@ -397,7 +397,7 @@ async function runAuxReadOnlyEngine(platform, { platformArgs, auxExecCtx, signal
 
 function buildAuxToolDefs(runtime, { allowReadOnlyEngine = false, shadowMode = false } = {}) {
   const toolSpecs = Array.isArray(runtime?.engine?.toolSpecs) ? runtime.engine.toolSpecs : [];
-  const allowedPlatformNames = new Set(['read', 'find', 'web_search']);
+  const allowedPlatformNames = new Set(['read', 'find', 'web_search', 'inspect_visual']);
   // Shadow evaluation mode strictly disallows exec & external sessions so zero filesystem/process side effects can occur!
   if (allowReadOnlyEngine && !shadowMode) allowedPlatformNames.add('open_session');
 
@@ -431,14 +431,14 @@ function extractTextFromMessage(message) {
 function prepareAuxMessages({ systemPrompt, initialMessages, userText, allowReadOnlyEngine, shadowMode, readOnlyMode = false, canUseTools, declarations }) {
   const toolGuidance = canUseTools
     ? (shadowMode
-      ? '\n\n[影子评估只读工具权限] 当前处于影子评估模式，仅开放严格只读的 summon_read、summon_find、summon_web_search 工具（禁止 summon_exec、文件写入与任何外部副作用）。请按需查阅原件与反例后直接输出评估结果。'
+      ? '\n\n[影子评估只读工具权限] 当前处于影子评估模式，仅开放严格只读的 summon_read、summon_inspect_visual（同主力多模态模型旁路审图）、summon_find、summon_web_search 工具（禁止 summon_exec、文件写入与任何外部副作用）。请按需查阅原件与反例后直接输出评估结果。'
       : readOnlyMode
-        ? '\n\n[只读核查工具权限] 你处于严格只读监制/核查角色，可使用 summon_read（含直接看图/视频附件/文档）、summon_find、summon_web_search、只读排查命令 summon_exec'
+        ? '\n\n[只读核查工具权限] 你处于严格只读监制/核查角色，可使用 summon_read（读文档/群消息/日志/图片外挂记录）、summon_inspect_visual（同主力多模态模型瞬时旁路审图，支持单图与多图并排对照，严禁未调用 inspect_visual 凭文件名猜画面）、summon_find、summon_web_search、只读排查命令 summon_exec'
           + (allowReadOnlyEngine ? '以及只读 summon_open_session(access:"read")' : '')
           + '。严禁借 exec 修改业务源码、写入工程文件或启动写型施工；如缺少可验证证据，直接如实标明“未核验”及原因。'
-        : '\n\n[调查取证工具权限] 你默认拥有 summon_read、summon_find、summon_web_search、summon_exec（直挂真实工作区，可自由写并跑排查/检索/验算脚本）'
+        : '\n\n[调查取证工具权限] 你默认拥有 summon_read、summon_inspect_visual（同主力多模态模型旁路审图/多图对照）、summon_find、summon_web_search、summon_exec（直挂真实工作区，可自由写并跑排查/检索/验算脚本）'
           + (allowReadOnlyEngine ? '以及只读 summon_open_session(access:"read")' : '')
-          + '。常规清晰情况直接 1 轮输出最终结果即可，无需多余调用；遇到信息不全、需核对完整文件/记忆/代码/日志或需运行脚本查证时，请直接调用工具取证后再下判断，严禁凭残缺线索猜测。')
+          + '。常规清晰情况直接 1 轮输出最终结果即可，无需多余调用；遇到信息不全、需核对完整文件/截图/记忆/代码/日志或需运行脚本查证时，请直接调用工具取证后再下判断，严禁凭残缺线索猜测。')
     : '';
 
   const messages = [];
@@ -530,15 +530,12 @@ function createAuxContext(roomId, streamOptions, platform, effectiveActor) {
   return makePlatformCtx;
 }
 
-function buildAuxToolContext(model, makePlatformCtx, part, platformArgs) {
+function buildAuxToolContext(model, makePlatformCtx, part, _platformArgs) {
   const ctx = makePlatformCtx(
-    part.name === 'read' && ['file', 'workspace', 'workspace_file'].includes(platformArgs?.ref?.kind)
+    part.name === 'inspect_visual'
       ? {
-          imageInput: {
-            supported: Array.isArray(model.input) && model.input.includes('image'),
-            maxBytes: model.inputLimits?.images?.resize?.maxBytes,
-            resize: model.inputLimits?.images?.resize,
-          },
+          isAuxCaller: true,
+          auxFallbackModel: model,
         }
       : (part.name === 'web_search' || part.name === 'find')
         ? {
@@ -761,7 +758,7 @@ export async function runAuxModelWithTools({
   const maxTurns = Math.max(1, Number(maxSteps) || AUX_SAFETY_MAX_STEPS);
   const reflectEvery = Math.max(4, Number(checkpointInterval) || AUX_REFLECTION_CHECKPOINT_INTERVAL);
 
-  const autonomousPurpose = ['reflection', 'discovery', 'investigation', 'pulse_glance', 'reflection_shadow', 'discovery_shadow', 'tension_supervisor']
+  const autonomousPurpose = ['reflection', 'discovery', 'investigation', 'pulse_glance', 'reflection_shadow', 'discovery_shadow', 'tension_supervisor', 'quota_advisor']
     .includes(streamOptions?.usageContext?.purpose);
   const executedToolCallIds = [];
 

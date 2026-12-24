@@ -25,7 +25,7 @@ test('observer can finish steps but only an explicit task update closes the goal
   assert.deepEqual(effects(), ['room', 'execution']);
   log.length = 0;
   assert.equal(edit({ task_id: single.id, status: 'completed' }, lead).status, 'completed');
-  assert.deepEqual(effects(), ['archive', 'feedback', 'dismiss', 'close', 'delivered', 'room', 'execution']);
+  assert.deepEqual(effects(), ['sync_outcome', 'feedback', 'dismiss', 'close', 'delivered', 'room', 'execution']);
   assert.equal(update(single, close), null);
 });
 
@@ -114,7 +114,7 @@ test('prompt dismissal, user messages and room activity isolate the targeted tas
   assert.deepEqual(tasks.dismissWaiting('r', live.id).removedTaskIds, []);
   assert.equal(tasks.get(live.id).steps[0].status, 'pending');
   tasks.onUserMessage('r');
-  assert.equal(tasks.get(done.id), null);
+  assert.ok(tasks.get(done.id).panel_hidden_at);
 });
 
 test('resume checks goal revision, task revision and mandate before unblocking', t => {
@@ -148,7 +148,7 @@ test('cancelling a goal stops its sessions but preserves bots still needed by an
   const result = await tasks.cancel('r', task.id);
   assert.deepEqual([result.cancelled_task_ids, result.stopped_sessions], [[task.id], 1]);
   assert.deepEqual(result.work_state.tasks.map(x => x.id), [other.id]);
-  assert.deepEqual(effects(), ['archive', 'close', 'purge', 'pause', 'room', 'execution', 'stop', 'bots', 'failed', 'purge', 'force', 'room', 'execution']);
+  assert.deepEqual(effects(), ['sync_outcome', 'close', 'purge', 'pause', 'room', 'execution', 'stop', 'bots', 'failed', 'purge', 'force', 'room', 'execution']);
   assert.deepEqual(log[6][1], { target: { kind: 'session', id: 'own' }, scope: 'target_and_owned_calls' });
   assert.deepEqual(log[7], ['bots', 'r', ['worker']]);
   assert.equal(log[8][2], failure);
@@ -169,7 +169,7 @@ test('whole-room stop includes loose sessions, spares revoked sessions and clear
   log.length = 0;
   const all = tasks.cancelAllForRoomSync('r');
   assert.deepEqual(all.sessionIds, ['linked', 'loose']);
-  assert.deepEqual(effects(), ['archive', 'close', 'destroy', 'purge', 'pause', 'room', 'execution']);
+  assert.deepEqual(effects(), ['sync_outcome', 'close', 'destroy', 'purge', 'pause', 'room', 'execution']);
   log.length = 0;
   assert.equal(tasks.cancelSyncSubtree('r', 'unknown').cancelledIds.length, 0);
   assert.deepEqual(log, []);
@@ -231,7 +231,7 @@ test('stale waiting tasks receive one reminder and completed tasks respect final
   tick(1);
   assert.ok(tasks.get(done.id));
   tick(19_999);
-  assert.equal(tasks.get(done.id), null);
+  assert.ok(tasks.get(done.id).panel_hidden_at);
   tick(900_000 - 39_999);
   assert.equal(tasks.get(waiting.id).audit_count, 1);
   tick(900_000);
@@ -245,9 +245,11 @@ test('existing parent and session records migrate together once', t => {
   store.save(taskRecords, { id: 'child', parent_id: 'p', room_id: 'r', status: 'active', session_ids: ['c'] });
   store.save(taskRecords, { id: 'obsolete', room_id: 'r', status: 'stopped' });
   session('c', { task_id: 'child' });
-  const list = tasks.listForRoom('r');
-  assert.equal(list.length, 1);
-  assert.deepEqual([list[0].id, list[0].status, list[0].steps[0].status, list[0].goal_revision], ['p', 'waiting', 'in_progress', 1]);
+  const visible = tasks.buildWorkState('r').tasks;
+  assert.equal(visible.length, 1);
+  assert.deepEqual([visible[0].id, visible[0].status, visible[0].steps[0].status, visible[0].goal_revision], ['p', 'waiting', 'in_progress', 1]);
+  assert.equal(tasks.get('obsolete').status, 'cancelled');
+  assert.ok(tasks.get('obsolete').panel_hidden_at);
   assert.equal(store.get(sessionRecords, 'c').task_id, 'p');
   assert.equal(tasks.findBySession('c').id, 'p');
 });
@@ -327,7 +329,7 @@ test('single-shot room wakeups suppress audits and cancelled rows are cleared on
   platform.deliveries.listRoomTimeWakeups = () => [{ next_due: Date.now() + 2 }];
   tasks.tick();
   assert.equal(tasks.get(task.id).audit_count, 0);
-  assert.equal(tasks.get(done.id), null);
+  assert.ok(tasks.get(done.id).panel_hidden_at);
 });
 
 test('migration normalizes active labels, legacy waiting steps and old terminal goals', t => {
@@ -367,5 +369,6 @@ test('an absent target leaves other work alone and failing bot stop still clears
   assert.equal(tasks.get(active.id).status, 'active');
   platform.runtime.stopRoomBots = async () => { throw new Error('gone'); };
   assert.deepEqual((await tasks.cancel('r', active.id)).cancelled_task_ids, [active.id]);
-  assert.equal(tasks.get(active.id), null);
+  assert.equal(tasks.get(active.id).status, 'cancelled');
+  assert.ok(tasks.get(active.id).panel_hidden_at);
 });

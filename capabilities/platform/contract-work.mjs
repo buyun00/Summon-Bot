@@ -210,6 +210,23 @@ export const workTools = [
   ['stop_session', 'Interrupt the current in-flight run, turn, or process for the selected scope (omit target for your sole active session in this room).',
     mObj({ target: mExecRef, control_version: integer, scope: oneOf('target', 'target_and_owned_calls') }),
     object({ target: executionRefOrId, control_version: integer, scope: oneOf('target', 'target_and_owned_calls') })],
+  ['inspect_visual', 'Inspect one or more images (uploaded Room file attachments, workspace screenshots, or room_pins reference art) using the same primary multimodal model in a clean ephemeral side-channel without injecting raw pixels into your conversation window. Returns high-fidelity visual judgment and permanent handles, and saves notes to the externalized media shelf. Pass targets (1–8 image refs, each {kind:"file", id, label?} or {kind:"workspace_file", workspace_id, path, label?} or string "file:<id>") and any free-form natural language question/criteria/context.',
+    mObj({
+      targets: {
+        type: 'array',
+        items: value,
+        description: '1–8 image handles to inspect or compare side by side: e.g. [{kind:"file", id:"<file_id>", label:"reference"}, {kind:"workspace_file", workspace_id:"room", path:"artifacts/shot.png", label:"current"}].',
+      },
+      question: { type: 'string', description: 'Optional free-form natural language inspection question, aesthetic criteria, or comparison focus.' },
+      context: { type: 'string', description: 'Optional extra background, constraints, or previously rejected directions.' },
+      detail: oneOf('high', 'standard'),
+    }, ['targets']),
+    object({
+      targets: array(value),
+      question: text,
+      context: text,
+      detail: oneOf('high', 'standard'),
+    }, ['targets'])],
   ['set_wakeup', 'Create, update, or remove (remove:true) an event subscription or time reminder. For a time reminder in the current Room, pass subscription:"new", event_or_time:{kind:"time", at:"2026-12-02T10:00:00+08:00"} (bot defaults to self and scope defaults to current Room).',
     mObj({ bot: text, subscription: { description: '"new", wakeup id, or {id, revision} to update/remove.' }, event_or_time: mWakeupRule, enabled: flag, remove: flag }),
     object({ bot: refOrId, event_or_time: { anyOf: [...subscriptionRules, object({ kind: oneOf('time'), ...timeFields, interval_ms: interval }, ['kind', 'at'])] }, id: text, revision: integer, enabled: flag, remove: flag }),

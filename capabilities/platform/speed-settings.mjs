@@ -69,6 +69,12 @@ export async function setSpeed(service, args = {}, context = { actor: { kind: 'u
   service.emit('inference_speed', { roomId, settingId: id, revision: saved.revision });
   service.emit('room', { id: roomId });
 
+  // Hard event: user enabled or changed acceleration -> wake platform Tank QuotaAdvisor asynchronously.
+  try {
+    const tank = service.resolveTankForTarget({ connectionId, engineId });
+    if (tank?.id) service.onSpeedActivated?.(tank.id, { reason: 'speed_activated' });
+  } catch {}
+
   const summary = service.roomSpeedSummary(roomId, { includePanel: true });
   return {
     ok: true,
@@ -128,6 +134,16 @@ export function clearSpeed(service, args = {}, context = { actor: { kind: 'user'
   });
 
   withdrawClearedAdvice({ clearAll, targetRoomId, clearedIds, service });
+  // Reconcile any Tank-level advice whose active scopes have now all been cleared
+  try {
+    const touchedTanks = new Set();
+    for (const cid of clearedIds) {
+      const rec = service.store.get(speedSettingRecords, cid);
+      const t = rec ? service.resolveTankForTarget({ connectionId: rec.connection_id, engineId: rec.engine_id }) : null;
+      if (t?.id) touchedTanks.add(t.id);
+    }
+    for (const tankId of touchedTanks) service.reconcileTankAdviceAfterClear?.(tankId);
+  } catch {}
   // Check live in-flight room runs/sessions as well
   if (targetRoomId && totalInFlight === 0) {
     const activeRoomActs = service.getRuntime()?.roomActivities?.(targetRoomId) || [];

@@ -3,7 +3,7 @@ import { readdir, realpath, rm, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPathAccess, pathWithin } from '../../bot/src/capabilities/file-policy.mjs';
-import { terminateTree } from '../../bot/src/runtime/process-tools.mjs';
+import { isProcessAlive, terminateTree } from '../../bot/src/runtime/process-tools.mjs';
 import { protectedRuntimeDirs } from '../bot-management/folders.mjs';
 import { keyOf, reject } from '../platform/contract.mjs';
 import { operationRecords, executionRecords, settled, rejectUnsubmitted } from './exec-records.mjs';
@@ -388,7 +388,11 @@ export class ExecRunner {
     const deadline = Date.now() + stopGraceMs;
     while (!live.settled && Date.now() < deadline) await new Promise(r => setTimeout(r, 80));
     if (!live.settled) {
-      await terminateTree(live.child).catch(() => {});
+      const terminated = await terminateTree(live.child).catch(() => !isProcessAlive(live.child?.pid));
+      if (!terminated && isProcessAlive(live.child?.pid)) {
+        live.stopping = false;
+        return { status: 'stop_failed', pid: live.child?.pid || null, error: 'Subprocess tree remained alive after termination attempt' };
+      }
       try { live.child.stdout?.destroy(); } catch {}
       try { live.child.stderr?.destroy(); } catch {}
       try { live.child.stdin?.destroy(); } catch {}

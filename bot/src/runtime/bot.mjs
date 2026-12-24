@@ -22,6 +22,7 @@ import { RunJobFactory } from './run-job.mjs';
 import { RunLauncher } from './run-launch.mjs';
 import { RunRecovery } from './run-recovery.mjs';
 import { InputReceipts, SessionInputs } from './session-input.mjs';
+import { inspectVisual } from './visual-inspector.mjs';
 
 export class BotRuntime {
   constructor({ dataRoot, model = { connectionStore: connectionPath(dataRoot) }, platform, emit = () => {}, releaseRoot, clean = null }) {
@@ -118,7 +119,12 @@ export class BotRuntime {
   get reflection() { return this.workers.reflection; }
   get taskObserver() { return this.workers.taskObserver; }
   get roomDreamer() { return this.workers.roomDreamer; }
+
+  inspectVisual(args, context) {
+    return inspectVisual(this, args, context);
+  }
   get tensionSupervisor() { return this.workers.tensionSupervisor; }
+  get quotaAdvisor() { return this.workers.quotaAdvisor; }
   get disambiguateGateRelease() { return this.workers.disambiguateGateRelease; }
 
   async initialize() {

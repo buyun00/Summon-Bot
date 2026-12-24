@@ -165,9 +165,10 @@ export function recordUserReply(manager, roomId, roomTasks, { taskId, isPromptRe
   let changed = false;
   for (const task of roomTasks) {
     if (task.status === 'completed' || task.status === 'cancelled') {
-      manager.archiveTaskCase(task, { reason: 'cleanup_on_user_message', terminalStatus: task.status });
-      manager.remove(roomId, task.id);
-      changed = true;
+      if (!task.panel_hidden_at) {
+        manager.hideFromPanel(roomId, task.id, nowIso);
+        changed = true;
+      }
       continue;
     }
     if (task.gate?.locked) {

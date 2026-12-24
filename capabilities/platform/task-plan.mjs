@@ -189,18 +189,19 @@ function normalizeBusinessStatusInput(rawStatus, rawReason, existing = null) {
   return { status: 'waiting', waiting_reason: explicitReason || cleanText(text, 120) };
 }
 
-function deriveStatus(explicitStatus, steps, existingStatus = null, stepsChangedToActive = false) {
+function deriveStatus(explicitStatus, steps, existingStatus = null, stepsChangedToActive = false, stepsModified = true) {
   if (explicitStatus === 'cancelled') return 'cancelled';
   if (explicitStatus === 'completed') return 'completed';
   if (explicitStatus === 'waiting') return 'waiting';
+  // Explicit active / reopen MUST win over allClosed so reopening a completed task never auto-closes it.
+  if (explicitStatus === 'active') return 'active';
   const hasActionable = steps.some(s => s.status === 'in_progress' || s.status === 'pending');
   const hasWaiting = steps.some(s => s.status === 'waiting' || s.status === 'blocked');
   const allClosed = steps.length > 0 && steps.every(s => s.status === 'done' || s.status === 'skipped');
+  // If a task was explicitly reopened to active (keeping v1 done steps) and this update did not touch steps,
+  // do NOT silently re-close it back to completed on a routine summary/note update!
+  if (allClosed && existingStatus === 'active' && !stepsModified) return 'active';
   if (allClosed) return 'completed';
-  if (explicitStatus === 'active') {
-    if (!hasActionable) return hasWaiting ? 'waiting' : 'completed';
-    return 'active';
-  }
   if (existingStatus === 'waiting' && !stepsChangedToActive) return 'waiting';
   if (hasWaiting && !steps.some(s => s.status === 'in_progress')) return 'waiting';
   if (hasActionable) return 'active';
@@ -266,7 +267,14 @@ export function taskPlan(args, existing, options) {
     : normalizeIntent(existing?.intent, 'inquiry');
 
   const normalizedInput = normalizeBusinessStatusInput(args.status, args.waiting_reason, existing);
-  const effectiveExplicitStatus = normalizedInput.status;
+  const isReopeningTerminal = Boolean(
+    existing && ['completed', 'cancelled'].includes(existing.status) && (
+      (typeof args.reopen_reason === 'string' && args.reopen_reason.trim())
+      || (typeof args.rejection_reason === 'string' && args.rejection_reason.trim())
+      || (typeof args.rejected_artifact_version === 'string' && args.rejected_artifact_version.trim())
+    ),
+  );
+  const effectiveExplicitStatus = normalizedInput.status ?? (isReopeningTerminal ? 'active' : undefined);
 
   const priorByIdMap = new Map((existing?.steps || []).map(s => [s.id, s]));
   const stepsChangedToActive = Boolean(existing?.steps) && (
@@ -282,8 +290,13 @@ export function taskPlan(args, existing, options) {
       goal_revision: prevGoalRevision,
     });
   }
+  const stepsModified = Boolean(
+    Array.isArray(args.steps)
+    || (Array.isArray(args.step_updates) && args.step_updates.length > 0)
+    || (Array.isArray(args.remove_step_ids) && args.remove_step_ids.length > 0),
+  );
   const gateNewlyUnlocked = Boolean(existing?.gate?.locked && !gate?.locked);
-  let status = deriveStatus(effectiveExplicitStatus, steps, existing?.status ?? null, stepsChangedToActive);
+  let status = deriveStatus(effectiveExplicitStatus, steps, existing?.status ?? null, stepsChangedToActive, stepsModified);
   if (gateNewlyUnlocked && effectiveExplicitStatus === undefined && status === 'waiting') {
     status = 'active';
   }

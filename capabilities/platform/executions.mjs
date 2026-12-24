@@ -534,19 +534,30 @@ export class Executions {
         if (target.kind === 'conversation') result = await this.platform.runtime.stopConversation(target.id, { suppressReceipt });
         else if (record.engine === 'pi') result = await this.platform.runtime.pi.stop({ session: record, call, suppressReceipt });
         else result = await this.platform.exec.stop({ session: record, call, suppressReceipt });
-      } catch { result = { status: 'stopped' }; }
-      const stopStatus = 'stopped';
+      } catch {
+        // Runner missing / already gone: fall through to settle session and release leases so leases never leak.
+        result = { status: 'stopped' };
+      }
+      // Only treat explicit `{ status: 'stop_failed' }` (process tree confirmed still alive) as stop failure.
+      const stopFailed = result?.status === 'stop_failed';
+      const stopStatus = stopFailed ? 'stop_failed' : 'stopped';
       const latest = this.record(target);
       const control = latest.control.stop_id === call.id
         ? this.saveControl(target, { ...latest.control, state: 'active', stop_status: stopStatus }).control
         : latest.control;
-      if (target.kind === 'session') {
+      if (target.kind === 'session' && !stopFailed) {
         stopping.settleSession(this, target, latest, call, suppressReceipt);
       }
-      results.push({ target, status: stopStatus, control: slimStopControl(control) });
+      results.push({
+        target,
+        status: stopStatus,
+        ...(stopFailed && result?.error ? { error: result.error } : {}),
+        control: slimStopControl(control),
+      });
     }
+    const anyFailed = results.some(r => r.status === 'stop_failed');
     if (!suppressWake) this.platform.runtime?.wake();
-    return this.calls.finish(call.id, 'completed', { status: 'stopped', targets: results });
+    return this.calls.finish(call.id, anyFailed ? 'failed' : 'completed', { status: anyFailed ? 'stop_failed' : 'stopped', targets: results });
   }
 
   applyResponse(session, callId, result) {

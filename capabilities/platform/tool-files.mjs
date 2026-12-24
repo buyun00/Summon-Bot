@@ -1,7 +1,9 @@
+import { resolve } from 'node:path';
 import { validateBotRelPath, writeBotFolderFile } from '../bot-management/folders.mjs';
 import { writeHostProfile } from '../memory/store.mjs';
 import { detectPlaintextSecret } from '../shared/redaction.mjs';
 import { botRecords } from '../bot-management/service.mjs';
+import { runWithRoomDocLock } from './project-workspaces.mjs';
 import { canConfigureCapability, canConfigureEngine, canWriteGlobalMemory } from './room-administration.mjs';
 import { reject } from './contract.mjs';
 
@@ -221,7 +223,9 @@ export class ToolFileWrites {
     } else {
       content = typeof args.content_or_source === 'string' ? args.content_or_source : args.content_or_source?.text;
     }
-    if (/^canvas\/data\//i.test(String(args.path || ''))) {
+    const normalizedRelPath = String(args.path || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+    const isRoomWorkspaceDoc = Boolean(workspace.room_workspace && /^docs\//i.test(normalizedRelPath));
+    if (isRoomWorkspaceDoc || /^canvas\/data\//i.test(normalizedRelPath)) {
       if (typeof content === 'string') {
         this.#assertSafeText(content);
       } else if (Buffer.isBuffer(content) && content.length <= 512 * 1024) {
@@ -233,19 +237,25 @@ export class ToolFileWrites {
         if (!looksBinary) this.#assertSafeText(content.toString('utf8'));
       }
     }
-    const commit = await this.getFiles().prepareWorkspaceWrite(args, content, workspace, this.projects.protectedDirectories(), () => {
-      const rechecked = authorize();
-      if (rechecked.workspace.root !== workspace.root) reject('workspace_changed', 'The project directory has moved', 409);
-      if (srcWorkspace && rechecked.srcWorkspace?.root !== srcWorkspace.root) {
-        reject('workspace_changed', 'The source workspace directory has changed', 409);
-      }
-    });
-    const result = this.store.transaction(() => {
-      const value = commit();
-      this.calls.bind(record.id, { target: args.space });
-      return this.calls.finish(record.id, 'completed', value);
-    });
-    return { result, call_id: record.id };
+    const performCommit = async () => {
+      const commit = await this.getFiles().prepareWorkspaceWrite(args, content, workspace, this.projects.protectedDirectories(), () => {
+        const rechecked = authorize();
+        if (rechecked.workspace.root !== workspace.root) reject('workspace_changed', 'The project directory has moved', 409);
+        if (srcWorkspace && rechecked.srcWorkspace?.root !== srcWorkspace.root) {
+          reject('workspace_changed', 'The source workspace directory has changed', 409);
+        }
+      });
+      const result = this.store.transaction(() => {
+        const value = commit();
+        this.calls.bind(record.id, { target: args.space });
+        return this.calls.finish(record.id, 'completed', value);
+      });
+      return { result, call_id: record.id };
+    };
+    if (isRoomWorkspaceDoc) {
+      return runWithRoomDocLock(resolve(workspace.root, normalizedRelPath), performCommit);
+    }
+    return performCommit();
   }
 
   #assertSafeText(roomText) {

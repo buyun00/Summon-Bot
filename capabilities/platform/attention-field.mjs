@@ -7,6 +7,7 @@ import { tensionRecords, ideaRecords, effectiveEnergy, ACTIVE_STATUSES, cleanStr
 import { postTension } from './attention-post.mjs';
 import { claimDelivery, releaseDelivery, transferDelivery, claimStep, contributeStep, resolveTension, dismissTension } from './attention-delivery.mjs';
 import { recordIdea, actOnIdea, listIdeas } from './attention-ideas.mjs';
+import { isDreamTension } from './attention-signals.mjs';
 
 export { tensionRecords, ideaRecords, TENSION_DOMAINS, TENSION_STATUSES, TENSION_TYPES, TENSION_VISIBILITIES, EVIDENCE_KINDS, recentPulsePath, effectiveEnergy, backoffMinutesFor } from './attention-values.mjs';
 
@@ -48,7 +49,9 @@ export class AttentionField {
 
   canReadTension(tension, actor, platform = null) {
     if (!tension) return false;
-    if (!actor || actor.kind === 'user') return true;
+    if (!actor || actor.kind === 'user' || actor.kind === 'platform') return true;
+    // Isolate background Dream tensions strictly from all foreground Bots (including group-lead).
+    if (isDreamTension(tension) && actor.kind === 'bot') return false;
     if (tension.visibility === 'shared_signal') return true;
     if (actor.kind !== 'bot') return false;
     if (tension.owner_hint === actor.id || tension.delivery_owner === actor.id || tension.created_by?.id === actor.id) {

@@ -282,7 +282,11 @@ export class RoomDreamer {
       return true;
     });
     if (!safeOps.length) return { skipped: true, conflict: true };
-    return mutateFn(safeOps, { expectedMtimeMs: freshSnap?.mtime_ms ?? 0, strict: false });
+    const retried = mutateFn(safeOps, { expectedMtimeMs: freshSnap?.mtime_ms ?? 0, strict: false });
+    if (safeOps.length < ops.length) {
+      return { ...(retried || {}), partial_conflict: true };
+    }
+    return retried;
   }
 
   async close() {

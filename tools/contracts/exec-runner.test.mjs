@@ -24,7 +24,8 @@ const hooks = registerHooks({
       `);
       if (name.endsWith('/process-tools.mjs')) return localModule(`
         export const cleanEnvironment = () => ({});
-        export const terminateTree = async () => {};
+        export const isProcessAlive = () => false;
+        export const terminateTree = async () => true;
       `);
       if (name.endsWith('/engines/service.mjs')) return localModule(`
         export * from '${next(name, ctx).url}';

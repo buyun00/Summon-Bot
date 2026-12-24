@@ -193,16 +193,16 @@ test('provider errors and interrupted streams retain the original runtime failur
   }
 });
 
-test('inbound image limits preserve text and recheck file revisions before fetch', async () => {
+test('main chat stream stays pure-text even when inbound messages carry image attachments', async () => {
   const { engine, job, model, platform } = fixture();
   model.input.push('image');
-  const checked = [], loaded = [];
+  const loaded = [];
   platform.files = {
     loadAttachmentImage: async id => {
       loaded.push(id);
       return { image: { type: 'image', data: id }, refRecord: { id } };
     },
-    verifyModelImage: async ref => { checked.push(ref.id); return true; },
+    verifyModelImage: async () => true,
   };
   const currentInboundEvents = ['a', 'b'].map(id => ({
     id, type: 'message', attachments: Array.from({ length: 5 }, (_, i) => ({ id: id + i, name: 'photo.png' })),
@@ -215,8 +215,7 @@ test('inbound image limits preserve text and recheck file revisions before fetch
   };
   await engine.stream(job, model, { messages }, { currentInboundEvents }, 100, 'conversation');
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(loaded, ['a0', 'a1', 'a2', 'a3', 'b0', 'b1']);
-  assert.deepEqual(checked, loaded);
+  assert.deepEqual(loaded, []);
   assert.deepEqual(captured.map(m => m.content.at(-1).text), ['a', 'a', 'b']);
   assert.equal(captured[1], messages[1]);
   assert.equal(messages[0].content.length, 1);

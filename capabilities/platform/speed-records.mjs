@@ -2,8 +2,15 @@ import { isAcceleratedSpeed, normalizeSpeed } from '../models/inference-speed.mj
 
 export const speedSettingRecords = 'inference-speed-settings';
 export const speedAdviceRecords = 'inference-speed-advice';
+export const speedTankStateRecords = 'inference-speed-tank-state';
 
 export const LIVE_SESSION_STATUSES = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'needs_input', 'awaiting_input']);
+
+export function windowKeyOf(w) {
+  const limitId = w?.limit_id ?? w?.limitId ?? 'default';
+  const durationMinutes = w?.duration_minutes ?? w?.durationMinutes ?? 0;
+  return `${limitId || 'default'}:${durationMinutes || 0}`;
+}
 
 export function cleanText(value, maxLen = 400) {
   if (typeof value !== 'string') return '';

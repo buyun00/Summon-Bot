@@ -5,6 +5,7 @@ import { buildRoomStateSummary } from '../../../capabilities/platform/room-state
 import { isBuiltinSystemRoom, groupLeadRole, eggbotRole, defaultPublicDuty } from '../../../capabilities/bot-management/roles.mjs';
 import { listMemberTemporaryFocus } from '../../../capabilities/bot-management/service.mjs';
 import { isSurfaceLifecycleTension } from '../../../capabilities/platform/attention-surface.mjs';
+import { isDreamTension } from '../../../capabilities/platform/attention-signals.mjs';
 
 function appendGlanceBriefs({ platform, job, authorizedView, conversation, facts, briefMandateIds }) {
   const runRecord = job.inbox?.run?.(job.runId);
@@ -377,7 +378,7 @@ export function appendAttentionFacts({ platform, job, authorizedView, sameRun, i
       actor: { kind: 'bot', id: conversation.bot_id },
       platform,
       ...(roomId ? { room_id: roomId } : {}),
-    }).filter(t => !isSurfaceLifecycleTension(t)).map(t => ({
+    }).filter(t => !isSurfaceLifecycleTension(t) && !isDreamTension(t)).map(t => ({
       id: t.id,
       revision: t.revision,
       domain: t.domain,

@@ -157,15 +157,17 @@ export function summarizeRoomWork({ tasks, liveExecutions, activities, openPromp
     return untrackedSummary(displayed, liveExecutions, substantiveActs, actorLabel, liveSilenceInfo);
   }
 
-  const workingExecs = displayed.filter(execution => {
+  const primaryDisplayed = displayed.filter(e => !e.internal_deep_discuss);
+  const primaryActs = substantiveActs.filter(a => !a.internal_deep_discuss);
+  const workingExecs = primaryDisplayed.filter(execution => {
     if (waitingForInput(execution)) return false;
     const silence = liveSilenceInfo(execution.execution_ref?.id);
     return !silence || silence.silentMs < WORK_QUIET_THRESHOLD_MS;
   });
   const workingTask = visibleTasks.find(t => t.liveness?.state === 'working');
-  if (workingTask || workingExecs.length || substantiveActs.length) {
+  if (workingTask || workingExecs.length || primaryActs.length) {
     const primary = workingTask || activeGoals[0] || visibleTasks[0];
-    return workingSummary(primary, activeGoals.length, workingExecs[0], substantiveActs[0], actorLabel);
+    return workingSummary(primary, activeGoals.length, workingExecs[0], primaryActs[0], actorLabel);
   }
   return idleTaskSummary(visibleTasks[0], activeGoals.length);
 }

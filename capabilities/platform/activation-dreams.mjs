@@ -1,6 +1,146 @@
+import { randomUUID } from 'node:crypto';
+import { tensionRecords } from './attention-values.mjs';
+
 const SUBSTANTIVE_TASK_MIN_MS = 3 * 60_000;
 const CONSOLIDATE_SILENCE_BUFFER_MS = 2 * 60_000;
 const PROMOTE_SILENCE_BUFFER_MS = 3 * 60_000;
+const DREAM_META_STORE = 'room-dream-meta';
+export const PROMOTION_QUEUE_ID = 'global:promotion-queue';
+
+function normalizePromotionCandidate(raw, { roomId = null, nowIso = new Date().toISOString() } = {}) {
+  if (!raw || typeof raw !== 'object') return null;
+  const summary = String(raw.summary || '').replace(/\s+/g, ' ').trim();
+  const topic = String(raw.topic || '').trim().slice(0, 80);
+  if (!summary && !topic) return null;
+  const id = typeof raw.id === 'string' && raw.id.trim()
+    ? raw.id.trim()
+    : `cand_${randomUUID().slice(0, 12)}`;
+  return {
+    id,
+    topic,
+    category: ['host_experience', 'knowledge', 'policy_idea'].includes(raw.category) ? raw.category : 'host_experience',
+    summary: summary || topic,
+    rationale: String(raw.rationale || '').replace(/\s+/g, ' ').trim(),
+    capability_tags: Array.isArray(raw.capability_tags)
+      ? raw.capability_tags.map(t => String(t).trim()).filter(Boolean)
+      : [],
+    source_room_id: roomId || raw.source_room_id || null,
+    observed_at: raw.observed_at || nowIso,
+  };
+}
+
+// Atomically snapshot & claim all currently pending global promotion candidates (migrating any legacy tension.meta items).
+export function claimPromotionCandidateBatch(store, tension = null) {
+  if (!store) return { candidates: [], claimedIds: [] };
+  return store.transaction(() => {
+    const nowIso = new Date().toISOString();
+    const queueRec = store.get(DREAM_META_STORE, PROMOTION_QUEUE_ID);
+    const items = Array.isArray(queueRec?.items) ? [...queueRec.items] : [];
+    const seenIds = new Set(items.map(i => i?.id).filter(Boolean));
+    let dirty = false;
+
+    const liveTension = tension?.id ? store.get(tensionRecords, tension.id) : null;
+    const legacy = Array.isArray(liveTension?.meta?.promotion_candidates)
+      ? liveTension.meta.promotion_candidates
+      : (Array.isArray(tension?.meta?.promotion_candidates) ? tension.meta.promotion_candidates : []);
+    if (legacy.length) {
+      for (const raw of legacy) {
+        const norm = normalizePromotionCandidate(raw, { nowIso });
+        if (!norm || seenIds.has(norm.id)) continue;
+        seenIds.add(norm.id);
+        items.push(norm);
+        dirty = true;
+      }
+      if (liveTension) {
+        const { promotion_candidates: _migrated, ...restMeta } = liveTension.meta || {};
+        store.save(tensionRecords, {
+          id: liveTension.id,
+          meta: restMeta,
+          updated_at: nowIso,
+        });
+      }
+    }
+
+    if (dirty) {
+      store.save(DREAM_META_STORE, {
+        id: PROMOTION_QUEUE_ID,
+        items,
+        updated_at: nowIso,
+      });
+    }
+    return {
+      candidates: items,
+      claimedIds: items.map(c => c.id),
+    };
+  });
+}
+
+// Atomically subtract ONLY the claimed candidate IDs after promote finishes — newly arrived candidates
+// appended concurrently by sibling rooms' consolidate jobs stay intact, and zero 409 conflicts occur!
+export function consumePromotionCandidateBatch(store, field, tensionId, claimedIds = [], resolution = '', actor = { kind: 'platform', id: 'platform' }) {
+  if (!store) return { remainingCount: 0, resolved: true };
+  const claimedSet = new Set(Array.isArray(claimedIds) ? claimedIds : []);
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  let remainingCount = 0;
+  let resolved = false;
+  let resolvedInStore = false;
+
+  const runTx = fn => (typeof store.transaction === 'function' ? store.transaction(fn) : fn());
+  runTx(() => {
+    const queueRec = store.get(DREAM_META_STORE, PROMOTION_QUEUE_ID);
+    const prevItems = Array.isArray(queueRec?.items) ? queueRec.items : [];
+    const remaining = prevItems.filter(c => c && !claimedSet.has(c.id));
+    remainingCount = remaining.length;
+    store.save(DREAM_META_STORE, {
+      id: PROMOTION_QUEUE_ID,
+      items: remaining,
+      updated_at: nowIso,
+    });
+
+    const liveTension = tensionId ? store.get(tensionRecords, tensionId) : null;
+    if (!liveTension) {
+      resolved = remainingCount === 0;
+      return;
+    }
+    if (remainingCount === 0) {
+      if (liveTension.status !== 'resolved') {
+        store.save(tensionRecords, {
+          id: liveTension.id,
+          status: 'resolved',
+          resolution: String(resolution || '').slice(0, 400) || null,
+          resolved_by: actor,
+          resolved_at: nowIso,
+          needs_external_check: false,
+          revision: (liveTension.revision || 1) + 1,
+          updated_at: nowIso,
+        });
+      }
+      resolved = true;
+      resolvedInStore = true;
+    } else {
+      const nextCheckAt = new Date(nowMs + PROMOTE_SILENCE_BUFFER_MS).toISOString();
+      const prevCheck = liveTension.check_state || {};
+      store.save(tensionRecords, {
+        id: liveTension.id,
+        next_check_at: nextCheckAt,
+        check_state: { ...prevCheck, next_check_at: nextCheckAt },
+        summary: `跨群知识晋升候选队列仍有 ${remainingCount} 条新候选待审定。`,
+        meta: { ...(liveTension.meta || {}), queue_length: remainingCount },
+        revision: (liveTension.revision || 1) + 1,
+        updated_at: nowIso,
+      });
+      resolved = false;
+    }
+  });
+
+  if (resolved && !resolvedInStore && tensionId && field?.resolveTension) {
+    try { field.resolveTension(tensionId, undefined, actor, resolution); } catch {}
+  } else if (resolved && field?.emit) {
+    try { field.emit('field', { action: 'resolve', id: tensionId }); } catch {}
+  }
+  return { remainingCount, resolved };
+}
 
 export function postDreamTension(nerves, { mode, roomId = null, summary, reason = null, evidenceRefs = [], energy = 0.7, delayMs = 0, meta = {}, forceInFlight = false, preserveExistingSchedule = false }) {
   if (nerves.closed || !nerves.platform.field) return null;
@@ -80,38 +220,31 @@ export function noteRoomMemorySoftWatermark(nerves, roomId, { chars = 0, entryCo
 
 export function notePromotionCandidates(nerves, candidates = [], { roomId = null, reason = 'consolidate_candidates', evidenceRefs = [] } = {}) {
   if (nerves.closed || !nerves.platform.field) return null;
+  const nowIso = new Date().toISOString();
   const cleanIncoming = (Array.isArray(candidates) ? candidates : [])
-    .filter(c => c && typeof c === 'object' && (c.summary || c.topic))
-    .map(c => ({
-      topic: String(c.topic || '').trim().slice(0, 60),
-      category: ['host_experience', 'knowledge', 'policy_idea'].includes(c.category) ? c.category : 'host_experience',
-      summary: String(c.summary || '').replace(/\s+/g, ' ').trim().slice(0, 320),
-      rationale: String(c.rationale || '').replace(/\s+/g, ' ').trim().slice(0, 240),
-      capability_tags: Array.isArray(c.capability_tags) ? c.capability_tags.map(t => String(t).trim()).filter(Boolean).slice(0, 8) : [],
-      source_room_id: roomId || c.source_room_id || null,
-      observed_at: new Date().toISOString(),
-    }))
-    .filter(c => c.summary);
+    .map(c => normalizePromotionCandidate(c, { roomId, nowIso }))
+    .filter(Boolean);
   if (!cleanIncoming.length && !evidenceRefs.length) return null;
 
-  const existing = nerves.platform.field.listTensions({
-    actor: { kind: 'user', id: 'user' },
-    platform: nerves.platform,
-    domain: 'team.reflect',
-    tension_type: 'cognitive',
-  }).find(t => t.subject === 'dream:promote:global');
+  // Atomically append immutable-ID candidates to shared global queue (zero 60-char dedup, zero 24-item truncation, zero 409 clobber).
+  let totalQueued = 0;
+  nerves.platform.store.transaction(() => {
+    const queueRec = nerves.platform.store.get(DREAM_META_STORE, PROMOTION_QUEUE_ID);
+    const items = Array.isArray(queueRec?.items) ? [...queueRec.items] : [];
+    const seenIds = new Set(items.map(i => i?.id).filter(Boolean));
+    for (const next of cleanIncoming) {
+      if (seenIds.has(next.id)) continue;
+      seenIds.add(next.id);
+      items.push(next);
+    }
+    totalQueued = items.length;
+    nerves.platform.store.save(DREAM_META_STORE, {
+      id: PROMOTION_QUEUE_ID,
+      items,
+      updated_at: nowIso,
+    });
+  });
 
-  const mergedMap = new Map();
-  for (const prev of (Array.isArray(existing?.meta?.promotion_candidates) ? existing.meta.promotion_candidates : [])) {
-    const k = `${prev.topic || ''}|${String(prev.summary || '').slice(0, 60).toLowerCase()}`;
-    if (k !== '|') mergedMap.set(k, prev);
-  }
-  for (const next of cleanIncoming) {
-    const k = `${next.topic || ''}|${next.summary.slice(0, 60).toLowerCase()}`;
-    mergedMap.set(k, next);
-  }
-  const mergedCandidates = [...mergedMap.values()].slice(-24);
-  const nowIso = new Date().toISOString();
   const refs = evidenceRefs.length
     ? evidenceRefs
     : [{ kind: 'external_event', id: `promote_cand:${String(roomId || 'global').slice(0, 8)}:${Date.now().toString(36)}`, at: nowIso }];
@@ -119,13 +252,13 @@ export function notePromotionCandidates(nerves, candidates = [], { roomId = null
   return nerves.postDreamTension({
     mode: 'promote',
     roomId: null,
-    summary: `跨群知识晋升候选已累计 ${mergedCandidates.length} 条（触发来源：${reason}），待系统静默且配额充裕时对照全局经验与知识库晋升/修订。`,
+    summary: `跨群知识晋升候选队列已累计 ${totalQueued} 条（触发来源：${reason}），待系统静默且配额充裕时按批次 ID 原子审定晋升。`,
     evidenceRefs: refs,
     energy: 0.72,
     delayMs: PROMOTE_SILENCE_BUFFER_MS,
     meta: {
       trigger_reason: reason,
-      promotion_candidates: mergedCandidates,
+      queue_length: totalQueued,
     },
   });
 }
@@ -196,6 +329,12 @@ export function noteTaskDelivered(nerves, task) {
       version: `g${task.goal_revision || 1}`,
       summary: `任务「${String(task.title || task.id)}」已交付（返修 ${repairCount} 次${hasExplicitCorrection ? '，含用户纠偏' : ''}）`,
       capability_tags: Array.isArray(workCase?.capability_tags) ? workCase.capability_tags : [],
+      meta: {
+        task_id: task.id,
+        repair_count: repairCount,
+        has_explicit_correction: hasExplicitCorrection,
+        terminal_status: task.status || 'completed',
+      },
       observed_at: nowIso,
     };
     nerves.platform.cognitionStore?.noteDiscoverySignal?.(sig);

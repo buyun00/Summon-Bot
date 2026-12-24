@@ -20,7 +20,11 @@ export function clearTasks(manager, roomId, existing, actor) {
     if (actor.kind === 'bot' && manager.taskHasLiveSessions(existing)) {
       reject('task_has_live_sessions', 'Cannot clear a task that still has live running sessions.', 409);
     }
-    manager.remove(roomId, existing.id);
+    if (['completed', 'cancelled'].includes(existing.status)) {
+      manager.hideFromPanel(roomId, existing.id);
+    } else {
+      manager.remove(roomId, existing.id);
+    }
     const remainingWaiting = manager.findIdleWaitingTasks(roomId);
     return {
       room_id: roomId,
@@ -30,8 +34,16 @@ export function clearTasks(manager, roomId, existing, actor) {
       ...(remainingWaiting.length ? { remaining_waiting_tasks: remainingWaiting } : {}),
     };
   }
-  const clearable = manager.rawForRoom(roomId).filter(t => !t.gate?.locked && (['completed', 'cancelled', 'waiting'].includes(t.status) || t.stalled) && !manager.taskHasLiveSessions(t));
-  for (const item of clearable) manager.remove(roomId, item.id);
+  const clearable = manager.rawForRoom(roomId).filter(t =>
+    !t.panel_hidden_at
+    && !t.gate?.locked
+    && (['completed', 'cancelled', 'waiting'].includes(t.status) || t.stalled)
+    && !manager.taskHasLiveSessions(t),
+  );
+  for (const item of clearable) {
+    if (['completed', 'cancelled'].includes(item.status)) manager.hideFromPanel(roomId, item.id);
+    else manager.remove(roomId, item.id);
+  }
   return { room_id: roomId, cleared: true, cleared_count: clearable.length, task: null };
 }
 
@@ -128,8 +140,14 @@ function goalRevision(args, existing, details, plan, actor, nowIso) {
     && (existing?.steps || []).some(s => args.remove_step_ids.includes(s.id))
   );
 
+  const isReopeningFromTerminal = Boolean(
+    !isCreating
+    && ['completed', 'cancelled'].includes(existing.status)
+    && !['completed', 'cancelled'].includes(plan.status),
+  );
   const hasRejectionOrReopen = Boolean(
-    (typeof args.reopen_reason === 'string' && args.reopen_reason.trim())
+    isReopeningFromTerminal
+    || (typeof args.reopen_reason === 'string' && args.reopen_reason.trim())
     || (typeof args.rejection_reason === 'string' && args.rejection_reason.trim())
     || (typeof args.rejected_artifact_version === 'string' && args.rejected_artifact_version.trim()),
   );
@@ -204,7 +222,7 @@ function mergeExecutionPreferences(existingPrefs, incomingPrefs, nowIso) {
   return Object.keys(prev).length ? prev : null;
 }
 
-function mergeRejectedRoutes(existingRoutes, incomingRoutes, actor, nowIso) {
+function mergeRejectedRoutes(existingRoutes, existingWithdrawn, incomingRoutes, actor, nowIso) {
   const routeKey = (route, scope) => `${String(route || '').trim().toLowerCase()}::${String(scope || '').trim().toLowerCase()}`;
   const byKey = new Map();
   for (const item of (Array.isArray(existingRoutes) ? existingRoutes : [])) {
@@ -212,27 +230,38 @@ function mergeRejectedRoutes(existingRoutes, incomingRoutes, actor, nowIso) {
       byKey.set(routeKey(item.route, item.scope), item);
     }
   }
+  const withdrawnSet = new Set(Array.isArray(existingWithdrawn) ? existingWithdrawn : []);
   if (Array.isArray(incomingRoutes)) {
     for (const raw of incomingRoutes) {
       if (!raw) continue;
       if (typeof raw === 'string') {
         const route = cleanText(raw, 180);
         if (!route) continue;
-        byKey.set(routeKey(route, ''), { route, reason: null, scope: null, reconsider_if: null, recorded_by: actor?.id || 'bot', updated_at: nowIso });
+        const k = routeKey(route, '');
+        withdrawnSet.delete(k);
+        byKey.set(k, { route, reason: null, scope: null, reconsider_if: null, recorded_by: actor?.id || 'bot', updated_at: nowIso });
       } else if (typeof raw === 'object' && typeof raw.route === 'string' && raw.route.trim()) {
         const route = cleanText(raw.route, 180);
         const scope = raw.scope ? cleanText(raw.scope, 120) : null;
         if (raw.remove === true) {
           if (scope) {
-            byKey.delete(routeKey(route, scope));
+            const k = routeKey(route, scope);
+            byKey.delete(k);
+            withdrawnSet.add(k);
           } else {
             for (const [k, v] of [...byKey.entries()]) {
-              if (String(v.route || '').trim().toLowerCase() === route.toLowerCase()) byKey.delete(k);
+              if (String(v.route || '').trim().toLowerCase() === route.toLowerCase()) {
+                byKey.delete(k);
+                withdrawnSet.add(k);
+              }
             }
+            withdrawnSet.add(routeKey(route, ''));
           }
           continue;
         }
-        byKey.set(routeKey(route, scope), {
+        const k = routeKey(route, scope);
+        withdrawnSet.delete(k);
+        byKey.set(k, {
           route,
           scope,
           reason: raw.reason ? cleanText(raw.reason, 280) : null,
@@ -244,7 +273,10 @@ function mergeRejectedRoutes(existingRoutes, incomingRoutes, actor, nowIso) {
       }
     }
   }
-  return [...byKey.values()].slice(-24);
+  return {
+    rejected_routes: [...byKey.values()],
+    withdrawn_rejected_routes: [...withdrawnSet],
+  };
 }
 
 export function taskChange({ args, existing, details, plan, actor, roomId, nowIso, appendMilestone }) {
@@ -275,11 +307,22 @@ export function taskChange({ args, existing, details, plan, actor, roomId, nowIs
   const { goalScopeChanged, gate, goal_revision, source_kind, mandate_id, mandate_version, active_constraints, constraint_changes } =
     goalRevision(args, existing, details, plan, actor, nowIso);
   const execution_preferences = mergeExecutionPreferences(existing?.execution_preferences, args.execution_preferences, nowIso);
-  const rejected_routes = mergeRejectedRoutes(existing?.rejected_routes, args.rejected_routes, actor, nowIso);
+  const { rejected_routes, withdrawn_rejected_routes } = mergeRejectedRoutes(
+    existing?.rejected_routes,
+    existing?.withdrawn_rejected_routes,
+    args.rejected_routes,
+    actor,
+    nowIso,
+  );
   const taskId = existing?.id || randomUUID();
   const milestones = status === 'completed' && existing?.status !== 'completed'
     ? appendMilestone(existing || {}, `已完成：${title}`, 'done')
     : (existing?.milestones || []);
+  const isTerminal = status === 'completed' || status === 'cancelled';
+  const terminal_at = isTerminal ? (existing?.terminal_at || nowIso) : null;
+  const panel_hidden_at = isTerminal
+    ? (status === 'cancelled' ? (existing?.panel_hidden_at || nowIso) : (existing?.panel_hidden_at ?? null))
+    : null;
 
   const record = {
     id: taskId,
@@ -295,9 +338,12 @@ export function taskChange({ args, existing, details, plan, actor, roomId, nowIs
     active_constraints,
     execution_preferences: execution_preferences ?? null,
     rejected_routes,
+    withdrawn_rejected_routes,
     ...(constraint_changes.length ? { constraint_changes } : {}),
     status,
     status_label: null,
+    terminal_at,
+    panel_hidden_at,
     gate,
     auto_created: false,
     owner_bot_id,
@@ -524,9 +570,8 @@ export function notifyTaskChange(manager, saved, existing, goalScopeChanged, unl
   const { platform } = manager;
   const { room_id: roomId, status } = saved;
   const isCreating = !existing;
-  if (isCreating || goalScopeChanged || status === 'completed') {
-    manager.archiveTaskCase(saved, {
-      reason: isCreating ? 'created' : (status === 'completed' ? 'completed' : 'goal_revised'),
+  if (isCreating || goalScopeChanged || status === 'completed' || ['completed', 'cancelled'].includes(existing?.status)) {
+    manager.syncTaskOutcome(saved, {
       terminalStatus: status === 'completed' ? 'completed' : null,
     });
   }

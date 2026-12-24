@@ -8,7 +8,7 @@ Summon Bot 把长期协作放在群里。一个成员可以在群里接下“把
 
 模型需要原始资料、可用工具和真实工作区来判断该做什么。程序能可靠核对的是成员身份、授权范围、消息与任务版本、停止状态和资源上限。把自然语言含义留给模型，避免同一句“先看看”在不同情境下被硬编码成同一种动作。
 
-- 群与群之间隔离私有资料。凭据使用句柄，受保护的宿主目录保留访问限制。
+- 同一用户的各群共享可检索的知识、经验和工作史。AI 和工作引擎可按需跨群查原件、比较和复用，保留来源与适用范围。各群默认上下文和项目规则独立，由 AI 判断哪些经验适用。用户明确指定的私密范围、实际授权和宿主目录保护始终生效，凭据使用句柄。读取不授予跨群写入、执行、发言、唤醒或对外披露权限。
 - 群内公开消息通过 `send` 发出。主对话派发重型工作，Pi 工作会话遵守 `pi_nesting_forbidden`。
 - 连续执行或重复读取时，提醒模型重新评估方法。上下文窗口、网络与上传限制、进程回收、后台预算和防循环唤醒由运行时处理。
 
@@ -40,17 +40,18 @@ Summon Bot 把长期协作放在群里。一个成员可以在群里接下“把
 每名成员在每个群有一条核心主对话，负责理解意图、公开沟通和决定方向。复杂判断可以在原上下文内提高推理深度。配人、核对进度和调研可按事项 `matter_key` 在 `team_management`、`progress` 和 `research` 中并行处理。
 
 - **群状态摘要（单一事实投影）**：每次上下文组装直接从群成员、目标、在途会话、提议与异议、未决问题、交付版本、临时关注点及更新阻塞记录生成紧凑可恢复的 `room_state_summary`，无需成员之间反复长文复述状态。[群状态摘要](../capabilities/platform/room-state-summary.mjs) · [统一分发](../bot/src/runtime/dispatch.mjs)
-- **按需只读研究助手**：需要查源码或深度对比时，平台结合是否需读工程原件、可用工作区、研究价值与配额在增强推理与硬只读工作引擎之间择优（记录明确的选择/降级原因），研究结论交回原核心主对话，不再单独对外作承诺或另起竞争工程线。[深思后端解析](../capabilities/models/deep-resolver.mjs) · [成员级深思状态](../bot/src/runtime/deep-track-state.mjs) · [只读引擎研究](../bot/src/runtime/deep-engine-runner.mjs)
+- **按需只读研究助手**：需要查源码或深度对比时，平台结合是否需读工程原件、可用工作区、研究价值与配额在增强推理与硬只读工作引擎之间择优（记录明确的选择/降级原因），研究结论交回原核心主对话，不再单独对外作承诺或另起竞争工程线。深度研究引擎不设总墙钟时长上限，按执行器真实工作活性防假死（区分真实工具/输出进展与保活心跳）、纳入 `TaskObserver` 观察与手动停止范围、并与主任务停滞巡检解耦。[深思后端解析](../capabilities/models/deep-resolver.mjs) · [成员级深思状态](../bot/src/runtime/deep-track-state.mjs) · [只读引擎研究](../bot/src/runtime/deep-engine-runner.mjs)
+- **外挂图板与同模型瞬时旁路审图**：群附件、工作区图片与 `room_pins` 参考图在主对话及全部辅助对话中一律以轻量文本句柄呈现，主上下文保持 100% 纯文本纯追加（彻底移除 `8→4` 图片水位线与原地裁剪）。需要审图或对比参考图时，主对话、`pi_session` 与辅助模型（含张力监制、`TaskObserver`、`RoomDreamer` 等）共用统一工具 `inspect_visual`，使用当前主力多模态模型发起瞬时旁路视觉调用，并将结论与客观文件更新时间写入外挂图板（文件更新后客观标注更新时间，不程序强行作废旧结论）。[外挂图板](../capabilities/platform/visual-shelf.mjs) · [旁路审图](../bot/src/runtime/visual-inspector.mjs)
 
-### 任务进度与执行授权
+### 任务进度、张力监制与执行授权
 
-一个群可以有多个并行目标，阶段按 `id` 合并更新。`TaskObserver` 先记录心跳和计数，遇到进展变化、重复错误、失败或新产物时再交给观察模型。负责人结合原目标判断是否完成，保留交付与用户采纳的区别。[任务记录](../capabilities/platform/tasks.mjs) · [任务观察](../bot/src/runtime/task-observer.mjs)
+一个群可以有多个并行目标，`room-tasks` 作为单一任务真相源永不物理删除（顶部任务栏清屏由 `panel_hidden_at` 控制，用户打回重开在原记录原地推进 `goal_revision`，无损保留红线、偏好与已否决路线）；执行轮次、返修与无任务独立会话作为独立原始事实按 `task_id` 关联。`TaskObserver` 先记录心跳和计数，遇到进展变化、重复错误、失败或新产物时再交给观察模型。张力监制通过外挂持久化监制账本（Supervisor Dossier）+ 极薄增量维护用户红线与未闭环关注项（废除重型历史滑窗裁剪，且第 0 条静态锚点不内嵌可变全局画像），对所有正常完成任务逐项做收尾审计并在无活跃执行任务时干净休眠。[任务记录](../capabilities/platform/tasks.mjs) · [任务观察](../bot/src/runtime/task-observer.mjs) · [张力监制](../bot/src/runtime/tension-supervisor.mjs)
 
 平台在 `open_session`、`send_input` 与直写附属代码工作区共享同一条**工作入口边界检查**：严格硬守用户明确边界（`discuss_only`、`partial_sample` 未扩权、用户 `rejected` 否决、未解决的用户异议与锁定阶段门禁，非用户证据或同伴反馈绝不可覆盖用户否决）；在用户已明确授权全面执行（`full_execute`）时，AI 内部 `pending_review`、同轮提议或纯 Bot 异议以**软提醒（`proposal_notices`）**告知主对话，由 AI 自行权衡是先收齐反馈/做小样还是直接推进。只读调研（`access:"read"`）与局部小样（`sample_scope:true`）可随时并行；交付与用户采纳分开记账，版本被否决时自动重开受影响选择。[提议与边界检查](../capabilities/platform/cognition-decisions.mjs) · [任务更新与重开](../capabilities/platform/task-update.mjs)
 
 ### 群工作区和项目工作区
 
-每个群有自己的 `ws-room-<roomId>`，位于 `<SUMMON_DATA_ROOT>/workspace/rooms/<roomId>/`。`docs/` 保存协作文档，`refs/` 存放参考资料，`artifacts/` 存放产物。文档按标题和路径建立索引。普通群可以通过 `attached_workspaces` 挂接多个工程，`save_file` 支持工作区之间的复制。
+每个群有自己的 `ws-room-<roomId>`，位于 `<SUMMON_DATA_ROOT>/workspace/rooms/<roomId>/`。`docs/` 保存协作文档（含 `CURRENT.md`），写入经统一按路径互斥的原子写入口（并发冲突中止旧写并重读，零语言硬编码与格式锁，`RoomDreamer` 整理前先读原文并具备完整重写权）；`refs/` 存放参考资料，`artifacts/` 存放产物。文档按标题和路径建立索引。普通群可以通过 `attached_workspaces` 挂接多个工程，`save_file` 支持工作区之间的复制。
 
 执行会话通过 `SUMMON_ROOM_WORKSPACE`、`SUMMON_CODE_WORKSPACE`、`SUMMON_ATTACHED_WORKSPACES` 和 `SUMMON_MOUNTED_WORKSPACES` 获取工作区信息。审阅用的[画布](ROOM_CANVAS.zh-CN.md)留在群工作区，工程目录只需承载项目本身。
 
@@ -58,7 +59,7 @@ Summon Bot 把长期协作放在群里。一个成员可以在群里接下“把
 
 `record_memory` 按主题维护记录，写入时检查并发修改和明文凭据。个人画像、群近期摘要帮助接续对话。项目资料、经验、知识库和私有笔记提供目录、摘要与原文入口，便于按需回查。
 
-- **全局层（Host Global，仅 Summon / 群主 / `RoomDreamer` / 用户可写）**：`host-profile.md`（跨项目用户画像与红线）保留在上下文并附完整档案入口，通知静音偏好独立存为结构化 `config/surface-mute-rules.json`；`host-experience.md`（跨项目工具/资源取向与宿主机避坑）与 `knowledge/` 长青手册一律以**目录 + 简要摘要 + 完整文件路径**交付，按需直读全文；`capabilities-memory.json` 存客观工作引擎与可执行本机 CLI；直连搜索优先级与禁用清单由 `model-connections.json` 的结构化 `searchRouting` 控制。
+- **全局层（Host Global，仅 Summon / 群主 / `RoomDreamer` / 用户可写）**：`host-profile.md`（仅存跨一切项目成立的个人偏好与无条件通用底线，不混入单仓/特定平台规则）保留在上下文并附完整档案入口，通知静音偏好独立存为结构化 `config/surface-mute-rules.json`；`host-experience.md`（跨项目工具/资源取向与宿主机避坑）与 `knowledge/` 长青手册一律以**目录 + 简要摘要 + 完整文件路径**交付，按需直读全文；`capabilities-memory.json` 存客观工作引擎与可执行本机 CLI；直连搜索优先级与禁用清单由 `model-connections.json` 的结构化 `searchRouting` 控制。后台 `RoomDreamer` 的 `dream:*` 张力与前台 Bot 完全隔离，各群 `consolidate` 并行执行，`promote:global` 按不可变候选 ID 原子批次认领扣减，无截断与 409 冲突。
 - **项目 / 群活体层（Room Scope，同群成员与工作引擎共读）**：每个群绑定一份 `memory/rooms/<shortKey>.md` 项目活规矩板（8 位短键或内置群名），在对话上下文以目录摘要与完整文件路径注入，并在启动工作引擎时自动挂载 `SUMMON_PROJECT_MEMORY_FILE`；短期群摘要（`room-public-history`）保留在上下文并附覆盖序号 `sequence` 与原始群历史回查入口；单项目大型专题文档归档在 `knowledge/projects/<slug>/`，归档失败时整批暂缓原记忆覆写直至重试点落盘成功。
 - **专员个体层与临时关注点（Bot Private + Scoped Focus）**：`bots/<id>/skills/` 保存稳定岗位手册；`.local/memory/` 注入完整目录索引（显式摘要/标题 + 路径）；按群与事项设置的临时关注点（`set_temporary_focus`）和专员自登记关注项（`register_watch`）通过独立版本号随 `state_diff` 下发并随事项结束清除。[统一记忆内核](../capabilities/memory/store.mjs) · [RoomDreamer](../bot/src/runtime/room-dreamer.mjs) · [上下文拼装](../bot/src/context/prompt-context.mjs)
 
@@ -67,7 +68,7 @@ Summon Bot 把长期协作放在群里。一个成员可以在群里接下“把
 | 范围 | 保存什么 | 实现入口 |
 | --- | --- | --- |
 | 群与平台 | `capabilities/chatroom/state.sqlite`（启用 `auto_vacuum=INCREMENTAL`）保存群、成员关系、消息，以及平台调用、任务、会话与待办队列（投递与等待按 ID 引用、结算即出队）；二进制及大文本文件按 SHA-256 内容寻址去重落盘至 `capabilities/chatroom/file-blobs/`；超大工具/回执/研究报告输出无损落盘至独立的 `capabilities/tool-spills/`（按单文件容量/时间滚动裁剪并保 10 分钟活跃保护窗）；`capabilities/exec-logs/` 按操作目录滚动裁剪，`capabilities/session-resources/` 随会话结束清理。 | [网关中的共享存储](../capabilities/gateway/index.mjs) · [任务状态](../capabilities/platform/tasks.mjs) · [内容寻址文件](../capabilities/filesystem/files.mjs) |
-| 单个 Bot | `bots/<id>/.local/state.sqlite`（启用 `auto_vacuum=INCREMENTAL`）保存活跃收件路由、统一核心主对话与可恢复工作对话元数据、在途 Run 的按步追加 `transcript_entries` 及超长裁剪续做状态（按实际报文结构估算 token、整组保留最近完整工具调用与回执、读图事实与重载状态分离、周期强反思检查点与按 `lines` + 终态版本防重复读）。 | [Bot 存储](../bot/src/storage/store.mjs) · [动作保留裁剪](../bot/src/context/transcript-pruning.mjs) · [读图事实保护](../bot/src/agent/model-images.mjs) |
+| 单个 Bot | `bots/<id>/.local/state.sqlite`（启用 `auto_vacuum=INCREMENTAL`）保存活跃收件路由、统一核心主对话与可恢复工作对话元数据、纯文本纯追加 `transcript_entries` 及超长裁剪续做状态（按实际报文结构估算 token、整组保留最近完整工具调用与回执、周期强反思检查点与按 `lines` + 终态版本防重复读；图片视觉审阅统一经外挂图板与瞬时旁路 `inspect_visual` 完成）。 | [Bot 存储](../bot/src/storage/store.mjs) · [动作保留裁剪](../bot/src/context/transcript-pruning.mjs) · [旁路审图](../bot/src/runtime/visual-inspector.mjs) |
 | 长期知识与记忆 | 成员保留长期岗位与个人经验；各群通过 `memory/rooms/<shortKey>.md` 维护项目活规矩板并与工作引擎通过 `SUMMON_PROJECT_MEMORY_FILE` 共读；参考资料目录化按需直读；本地历史导入完整读取会话原件（取消头尾字节截断与关键词抽样）并显式上报导入失败项。 | [统一记忆内核](../capabilities/memory/store.mjs) · [成员资料目录](../capabilities/bot-management/folders.mjs) · [共享知识库](../capabilities/knowledge/service.mjs) · [本地历史扫描](../capabilities/platform/local-history-scanner.mjs) |
 | 用量与推理审计 | `usage.sqlite`（列化 `model_usage` 表 + `auto_vacuum=INCREMENTAL`）记录 Summon 模型调用的用途、模型、归属会话、可得 token 及端到端推理档位审计（`requested_effort`、`policy_effort`、`sent_effort`、`reasoning_status`、`turn_kind`、`prune_stage`），汇总通过原生 SQL `GROUP BY` 聚合。 | [用量账本](../bot/src/agent/usage.mjs) · [模型连接](MODEL_CONNECTIONS.zh-CN.md) |
 

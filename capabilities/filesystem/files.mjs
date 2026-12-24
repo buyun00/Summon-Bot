@@ -7,6 +7,7 @@ import { createAuthorizedDirectory, createPathAccess, samePath } from '../../bot
 import { documentText } from '../chatroom/document-text.mjs';
 import { createThumbnailBuffer } from '../chatroom/attachments.mjs';
 import { mediaKindOf, prepareImageForModel, probeImageDimensions, rasterType } from '../shared/media-image.mjs';
+import { getVisualShelfSummary } from '../platform/visual-shelf.mjs';
 import { assertRevision, keyOf, reject, sameRef } from '../platform/contract.mjs';
 
 export const files = 'platform-files';
@@ -189,27 +190,43 @@ export class Files {
     const detectedImage = rasterType(file.bytes);
     if (detectedImage) {
       const dims = probeImageDimensions(file.bytes, detectedImage);
-      const imageProjection = {
+      const wsId = args.ref?.id || workspace.id || null;
+      const mtimeMs = Number.isFinite(file.revision) ? Math.round(file.revision / 1000) : null;
+      const canonicalRef = { kind: 'workspace_file', workspace_id: wsId, path: file.path };
+      const callerRoomId = context?.conversation?.space?.kind === 'room'
+        ? context.conversation.space.id
+        : (context?.session?.origin_room?.id || context?.project_room?.id || (context?.origin?.space?.kind === 'room' ? context.origin.space.id : null));
+      const canReadVisualRef = ref => {
+        if (!ref || typeof ref !== 'object') return false;
+        if (ref.kind === 'file' && ref.id) return this.canRead(ref.id, context);
+        if (ref.kind === 'workspace_file' && ref.workspace_id) {
+          if (!this.projectFileAccess) return false;
+          try { return Boolean(this.projectFileAccess({ kind: 'workspace', id: ref.workspace_id }, context, false)); }
+          catch { return false; }
+        }
+        return false;
+      };
+      const visualNotes = getVisualShelfSummary(this.store, canonicalRef, {
+        currentMtimeMs: mtimeMs,
+        currentRevision: file.revision,
+        limit: 3,
+        roomId: callerRoomId,
+        canReadRef: canReadVisualRef,
+      });
+      if (args.cursor != null) reject('file_text_unavailable', 'Images do not have a text cursor', 409);
+      return {
         ...projection,
-        workspace_id: args.ref?.id || workspace.id || null,
+        ref: canonicalRef,
+        workspace_id: wsId,
         image_source: 'workspace',
         mimeType: detectedImage,
         ...(dims ? { width: dims.width, height: dims.height } : {}),
+        ...(mtimeMs ? { file_updated_at: new Date(mtimeMs).toISOString() } : {}),
+        content_status: 'image_handle',
+        next_cursor: null,
+        ...(visualNotes.length ? { visual_notes: visualNotes } : {}),
+        inspect_hint: `图像像素已外挂托管，不占用当前上下文窗口。如需亲眼查看画面、核验布局质感或与参考图并排对比，请调用 summon_inspect_visual({ targets: [${JSON.stringify(canonicalRef)}], question: "..." })；或透传至 summon_open_session({ resource_refs: [${JSON.stringify(canonicalRef)}] })。`,
       };
-      if (context?.imageInput) {
-        if (args.cursor != null) reject('file_text_unavailable', 'Images do not have a text cursor', 409);
-        if (!context.imageInput.supported) {
-          return {
-            ...imageProjection,
-            content_status: 'image_input_unsupported',
-            next_cursor: null,
-            message: '当前用途绑定的模型连接未通过视觉能力支持，无法直接查看工作区图片。',
-            delegate_hint: `请更换支持多模态看图的主聊天模型，或调用 summon_open_session({ resource_refs: [{ kind: "workspace_file", workspace_id: "${args.ref?.id || ''}", path: "${file.path}" }], input: "..." }) 交给支持视觉的工作引擎查看。`,
-          };
-        }
-        return { ...imageProjection, content_status: 'image', next_cursor: null };
-      }
-      return { ...imageProjection, content_status: 'unavailable', next_cursor: null };
     }
     let content;
     if (!file.bytes.includes(0)) {
@@ -479,26 +496,43 @@ export class Files {
         : (file.blob_sha256 ? (await this.readBlob(file.blob_sha256)).toString('utf8') : undefined);
       return this.pageText(projection, text, cursor, limit);
     }
-    if (context.imageInput) {
-      const attachment = file?.attachment_id ? this.attachments.get(file.attachment_id) : projection;
-      const mimeType = file?.blob_sha256 ? rasterType(await this.readBlobHeader(file.blob_sha256, 64))
-        : attachment.previewUrl && attachment.mimeType;
-      if (mimeType) {
-        if (cursor != null) reject('file_text_unavailable', 'Images do not have a text cursor', 409);
-        const { supported } = context.imageInput;
-        const status = !supported ? 'image_input_unsupported' : 'image';
-        return {
-          ...projection,
-          image_source: 'file',
-          mimeType,
-          content_status: status,
-          next_cursor: null,
-          ...(status === 'image_input_unsupported' ? {
-            message: '当前用途绑定的模型连接未通过视觉能力支持，无法直接查看图片。',
-            delegate_hint: `请更换支持多模态看图的主聊天模型，或调用 summon_open_session({ resource_refs: [{ kind: "file", id: "${id}" }], input: "..." }) 交给支持视觉的工作引擎查看。`,
-          } : {}),
-        };
-      }
+    const attachment = file?.attachment_id ? this.attachments.get(file.attachment_id) : projection;
+    const mimeType = file?.blob_sha256 ? rasterType(await this.readBlobHeader(file.blob_sha256, 64))
+      : attachment.previewUrl && attachment.mimeType;
+    if (mimeType) {
+      if (cursor != null) reject('file_text_unavailable', 'Images do not have a text cursor', 409);
+      const mtimeMs = Date.parse(projection.updated_at || projection.created_at || 0) || null;
+      const canonicalRef = { kind: 'file', id };
+      const callerRoomId = context?.conversation?.space?.kind === 'room'
+        ? context.conversation.space.id
+        : (context?.session?.origin_room?.id || context?.project_room?.id || (context?.origin?.space?.kind === 'room' ? context.origin.space.id : null));
+      const canReadVisualRef = ref => {
+        if (!ref || typeof ref !== 'object') return false;
+        if (ref.kind === 'file' && ref.id) return this.canRead(ref.id, context);
+        if (ref.kind === 'workspace_file' && ref.workspace_id) {
+          if (!this.projectFileAccess) return false;
+          try { return Boolean(this.projectFileAccess({ kind: 'workspace', id: ref.workspace_id }, context, false)); }
+          catch { return false; }
+        }
+        return false;
+      };
+      const visualNotes = getVisualShelfSummary(this.store, canonicalRef, {
+        currentMtimeMs: mtimeMs,
+        currentRevision: projection.revision || 1,
+        limit: 3,
+        roomId: callerRoomId,
+        canReadRef: canReadVisualRef,
+      });
+      return {
+        ...projection,
+        image_source: 'file',
+        mimeType,
+        ...(mtimeMs ? { file_updated_at: new Date(mtimeMs).toISOString() } : {}),
+        content_status: 'image_handle',
+        next_cursor: null,
+        ...(visualNotes.length ? { visual_notes: visualNotes } : {}),
+        inspect_hint: `图像像素已外挂托管，不占用当前上下文窗口。如需亲眼查看画面、核验布局质感或与参考图并排对比，请调用 summon_inspect_visual({ targets: [{ kind: "file", id: "${id}" }], question: "..." })；或透传至 summon_open_session({ resource_refs: [{ kind: "file", id: "${id}" }] })。`,
+      };
     }
     let content;
     try {

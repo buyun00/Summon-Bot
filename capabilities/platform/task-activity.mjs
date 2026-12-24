@@ -65,10 +65,10 @@ function dialogueActivities(task, roomActivities, activeTasks) {
     ...(task.owner_bot_id ? [task.owner_bot_id] : []),
   ]);
   const activeCount = Array.isArray(activeTasks) ? activeTasks.length : 1;
-  // Exclude session-projected phases (already measured with liveSilenceInfo above) so cooling/silent sessions never spoof green liveness!
+  // Exclude session-projected phases and background read-only deep-research presence so they never spoof main-task liveness!
   const nonDialoguePhases = new Set(['fast_read', 'session', 'waiting_input', 'planned']);
   return (roomActivities || []).filter(act =>
-    !nonDialoguePhases.has(act.phase) && (
+    !act.internal_deep_discuss && !nonDialoguePhases.has(act.phase) && (
       (act.task_id && act.task_id === task.id)
       || (!act.task_id && act.bot_id && (taskActorIds.has(act.bot_id) || activeCount <= 1))
     ));

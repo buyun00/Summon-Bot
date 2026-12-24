@@ -7,14 +7,12 @@ import { readHostProfile } from '../../../capabilities/memory/store.mjs';
 import { supervisorRecords } from '../../../capabilities/platform/tension-supervisor.mjs';
 import { taskRecords } from '../../../capabilities/platform/task-records.mjs';
 import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
-import { detectPlaintextSecret, redactText } from '../../../capabilities/shared/redaction.mjs';
 import { bindModel, boundModel } from '../agent/model.mjs';
 import { textMessage } from '../context/projection.mjs';
 import { runAuxModelWithTools } from './aux-tool-loop.mjs';
 import { extractJsonObject } from './fast-read-decision.mjs';
 
 const LIVE_SESSION_STATUSES = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'needs_input', 'awaiting_input']);
-const MAX_HISTORY_PAIRS = 16;
 const PUBLIC_CORRECTION_COOLDOWN_MS = 3 * 60_000;
 const MAX_INLINE_MSG_CHARS = 12_000;
 
@@ -26,8 +24,8 @@ const SUPERVISOR_SYSTEM_PROMPT = [
   '## 你的四大核心职责',
   '1. **尽早拦住手搓与低上限路线（重大选型前就睁眼）**：看到新目标立项、首次重型派工或路线变更时，立刻审视——决定成品上限的底座（引擎原生系统、成熟插件/模板、成品资产）是否先查了成熟方案？是否用目标视角下的最小可验样本验证过，而不是拿“能编译/能导入”当达标并铺开几十次局部微调？防止已否决路线换皮回流。',
   '2. **督促并行利用率与合理串行边界**：结合全量活跃会话、`idle_members`（当前空闲专员）与 `exclusive_resource`（真实独占写资源如共享工程/录屏窗口），分清“确需串行”与“白白闲置”，及时点醒可立即并行推进的独立线。',
-  '3. **用真实眼睛做节点验真**：你有严格只读的 `read`（原生支持直接查看截图/图片/文档/群消息）、`find`、`web_search` 与只读 `exec` / 只读工作引擎。新成果版本或群附件落地时，亲眼看实际截图/产物/目录，绝不听信纯文字自证；缺少可用证据时如实标明“未核验”及原因。',
-  '4. **盯紧盘中文档沉淀与张力闭环**：检查 `docs/CURRENT.md` 是否同步了当前方案、产物入口与已否决路线；每轮检查后挂出结构化 `watches`（优先绑定具体 `operation_id`、`artifact_version` 或 `task_stage`，不要写虚的自由文本等待）并回填过往 `open_predictions` 的真实结果。',
+  '3. **用真实眼睛做节点验真**：你有严格只读的 `inspect_visual`（同主力多模态模型瞬时旁路审图，支持单图或将实机截图与参考图并排对照）、`read`（文档/群消息/日志/外挂图片历史审图记录）、`find`、`web_search` 与只读 `exec` / 只读工作引擎。新成果截图或群图片附件落地时，**必须调 `inspect_visual` 亲眼看图**，绝不听信纯文字自证，也不凭文件名猜测画面；缺少可用证据时如实标明“未核验”及原因。',
+  '4. **盯紧盘中文档沉淀、外挂账本与张力闭环**：检查 `docs/CURRENT.md` 是否同步了当前方案、产物入口与已否决路线；每轮保持结构化 `dossier` 账本干净准确（记住仍生效的用户原始诉求与红线 `user_redlines`，及时将已闭环的关注移出 `open_concerns`），挂出结构化 `watches`（优先绑定具体 `operation_id`、`artifact_version` 或 `task_stage`）并回填过往 `open_predictions` 的真实结果。',
   '',
   '## 公开纠偏铁律（防群聊雪崩）',
   '- 一切正常或刚纠偏过无新证据时，`public_correction` 必须为 `null`（极度克制，只对确有差距或重大风险发声）。',
@@ -40,7 +38,9 @@ const SUPERVISOR_SYSTEM_PROMPT = [
   '{',
   '  "verdict": "ok" | "correct" | "escalate" | "wait" | "replied_hub",',
   '  "ledger_summary": "一句话高空账本摘要（<=220字，记录当前目标进展、主要风险与下次核查重点）",',
-  '  "open_concerns": ["当前仍需盯防的具体事项（无则 []）"],',
+  '  "user_redlines": ["可选：当前仍生效的用户原始诉求与硬红线（省略则保留既有账本红线）"],',
+  '  "open_concerns": ["当前仍未闭环、需继续盯防的具体事项（已闭环的直接移除，无则 []）"],',
+  '  "resolved_concerns": ["可选：本轮刚确认闭环的关注简述"],',
   '  "public_correction": null | {"target_bot_id":"<单个Bot ID或名字>","text":"[张力监制] 简明直给的纠偏正文","task_id":"<可选8位或完整task_id>","problem_key":"<短锚点key用于防重复刷屏>"},',
   '  "hub_escalation": null | {"title":"<简短标题>","summary":"<向用户说明事实差距与可选方案>","task_id":"<可选>","goal_revision":1,"suggested_action":"<建议动作>","urgent":true},',
   '  "hub_reply": null | {"title":"<回复标题>","summary":"<简明回复用户在Summon主群的交代或汇报当前账本>"},',
@@ -48,6 +48,7 @@ const SUPERVISOR_SYSTEM_PROMPT = [
   '  "watches": [{"key":"<稳定短key>","kind":"operation"|"artifact_version"|"time"|"task_stage","operation_id":"<盯具体操作ID>","session_id":"<可选>","task_id":"<可选>","step_id":"<可选,kind=task_stage时>","target_status":"<可选,如done>","artifact_result_id":"<可选>","min_revision":1,"next_check_at":"<ISO时间,kind=time时>","reason":"<复查目的>","expected_outcome":"<预期看到什么变化>"}],',
   '  "predictions": [{"id":"<回填本群开放旧预测时传原id,新建省略>","hypothesis":"<可证伪预期>","falsifier":"<什么事实会推翻它>","status":"open"|"confirmed"|"falsified","observed_outcome":"<实测结果>","decision_change":"<改变了什么决策>"}],',
   '  "rejected_routes": [{"route":"<被否决的路线/底模/方法>","scope":"<适用范围,如近景角色>","reason":"<否决原因>","reconsider_if":"<什么条件下才重评>","task_id":"<可选8位或完整task_id>"}],',
+  '  "audited_tasks": [{"task_id":"<本轮逐项终审的已完成任务完整或8位ID>","goal_revision":1,"verdict":"ok"|"correct"|"escalate","note":"<简述核查结论>"}],',
   '  "trigger_doc_sync": null | {"reason":"<发现docs/CURRENT.md严重滞后时的具体原因>"},',
   '  "next_check_at": null | "<ISO时间，仅在需要明确定时复查时填写>",',
   '  "next_check_reason": null | "<定时复查原因>"',
@@ -72,108 +73,6 @@ function safeReadCurrentDocSummary(roomWorkspacePath) {
     };
   } catch {
     return { exists: false, path: 'docs/CURRENT.md' };
-  }
-}
-
-// Exact prefix-matched & task-tagged sync inside "## 已否决路线（防变种回流）" (handles add, in-place update, AND task withdrawal without clobbering sibling scopes or manual notes!)
-function buildRejectedRouteMarker(route, scope, taskId = null) {
-  const cleanRoute = redactText(String(route || '').trim());
-  const cleanScope = scope ? redactText(String(scope).trim()) : '';
-  const scopeTag = cleanScope ? `（适用范围：${cleanScope}）` : '';
-  const taskTag = taskId ? ` [#${String(taskId).slice(0, 8)}]` : '';
-  return `**${cleanRoute}**${scopeTag}${taskTag}`;
-}
-
-function syncRejectedRoutesToCurrentDoc(roomWorkspace, { routes = [], withdrawn = [] } = {}, nowIso = new Date().toISOString()) {
-  if (!roomWorkspace?.path || roomWorkspace.write === false) return false;
-  if ((!Array.isArray(routes) || !routes.length) && (!Array.isArray(withdrawn) || !withdrawn.length)) return false;
-  try {
-    const docsDir = join(roomWorkspace.path, 'docs');
-    mkdirSync(docsDir, { recursive: true });
-    const target = join(docsDir, 'CURRENT.md');
-    const fileExists = existsSync(target);
-    if (!fileExists && (!routes || !routes.length)) return false;
-    let existing = fileExists ? readFileSync(target, 'utf8').replace(/\r\n/g, '\n') : '# 当前版本决策与有效索引\n';
-    const heading = '## 已否决路线（防变种回流）';
-    const headingIdx = existing.indexOf(heading);
-    let sectionSlice = '';
-    let sectionStart = -1;
-    let sectionEnd = -1;
-    if (headingIdx >= 0) {
-      sectionStart = headingIdx + heading.length;
-      const afterHead = existing.slice(sectionStart);
-      const nextH2 = afterHead.search(/\n##\s+/);
-      sectionEnd = nextH2 >= 0 ? sectionStart + nextH2 : existing.length;
-      sectionSlice = existing.slice(sectionStart, sectionEnd);
-    }
-
-    let changed = false;
-
-    // 1. Remove exact supervisor-managed bullets for routes withdrawn from their task (#11)
-    if (headingIdx >= 0 && Array.isArray(withdrawn) && withdrawn.length) {
-      const removePrefixes = new Set(
-        withdrawn
-          .filter(w => w?.route && w?.task_id)
-          .map(w => `- ${buildRejectedRouteMarker(w.route, w.scope, w.task_id)}：`),
-      );
-      if (removePrefixes.size) {
-        const lines = sectionSlice.split('\n');
-        const kept = lines.filter(line => {
-          const trimmed = line.trim();
-          for (const prefix of removePrefixes) {
-            if (trimmed.startsWith(prefix)) {
-              changed = true;
-              return false;
-            }
-          }
-          return true;
-        });
-        sectionSlice = kept.join('\n');
-      }
-    }
-
-    // 2. Add or in-place update by exact prefix `- **route**(scope) [#task8]：` (never substring-matching a different scope!)
-    const newBullets = [];
-    for (const r of (routes || [])) {
-      if (!r?.route) continue;
-      const cleanRoute = redactText(String(r.route).trim());
-      const cleanReason = redactText(String(r.reason || '已否决').trim());
-      const cleanReconsider = r.reconsider_if ? redactText(String(r.reconsider_if).trim()) : '';
-      if (detectPlaintextSecret(cleanRoute, { strict: false }) || detectPlaintextSecret(cleanReason, { strict: false })) continue;
-      const marker = buildRejectedRouteMarker(r.route, r.scope, r.resolved_task_id || r.task_id || null);
-      const exactPrefix = `- ${marker}：`;
-      const bulletLine = `${exactPrefix}${cleanReason}${cleanReconsider ? `；重评条件：${cleanReconsider}` : ''}（登记于 ${nowIso.slice(0, 16).replace('T', ' ')}）`;
-      const lines = sectionSlice.split('\n');
-      const idx = lines.findIndex(line => line.trim().startsWith(exactPrefix));
-      if (idx >= 0) {
-        const prevCore = lines[idx].trim().replace(/（登记于 [^）]+）$/, '');
-        const nextCore = bulletLine.replace(/（登记于 [^）]+）$/, '');
-        if (prevCore !== nextCore) {
-          lines[idx] = bulletLine;
-          sectionSlice = lines.join('\n');
-          changed = true;
-        }
-        continue;
-      }
-      newBullets.push(bulletLine);
-      changed = true;
-    }
-
-    if (!changed) return false;
-
-    let next;
-    if (headingIdx >= 0) {
-      const rebuiltSection = newBullets.length
-        ? `\n${newBullets.join('\n')}${sectionSlice}`
-        : sectionSlice;
-      next = `${existing.slice(0, sectionStart)}${rebuiltSection}${existing.slice(sectionEnd)}`;
-    } else {
-      next = `${existing.trimEnd()}\n\n${heading}\n${newBullets.join('\n')}\n`;
-    }
-    writeFileSync(target, next, 'utf8');
-    return true;
-  } catch {
-    return false;
   }
 }
 
@@ -214,13 +113,14 @@ function resolveBotIdInRoom(platform, room, rawTarget) {
   return leadId;
 }
 
-// Strict in-room task resolver supporting both full task ID and 8-char prefix (optionally allowing a completed audit task!)
-function resolveLiveTaskInRoom(platform, roomId, rawTaskId, { allowCompletedId = null } = {}) {
+// Strict in-room task resolver supporting both full task ID and 8-char prefix (optionally allowing completed audit tasks!)
+function resolveLiveTaskInRoom(platform, roomId, rawTaskId, { allowCompletedIds = null } = {}) {
   if (!rawTaskId || !roomId) return null;
   const clean = String(rawTaskId).trim();
   if (!clean) return null;
+  const isAllowedCompleted = id => Boolean(allowCompletedIds && allowCompletedIds.has(id));
   const roomTasks = (platform.tasks?.rawForRoom?.(roomId) || [])
-    .filter(t => t && (['active', 'waiting'].includes(t.status) || (allowCompletedId && t.id === allowCompletedId && t.status === 'completed')));
+    .filter(t => t && (['active', 'waiting'].includes(t.status) || (t.status === 'completed' && isAllowedCompleted(t.id))));
   const exact = roomTasks.find(t => t.id === clean);
   if (exact) return exact;
   const lower = clean.toLowerCase();
@@ -371,7 +271,6 @@ export class TensionSupervisorRuntime {
 
   buildAnchor(room) {
     const roomWs = this.platform.roomWorkspaces?.(room.id) || { roomWorkspace: null, attachedWorkspaces: [] };
-    const hostProfileSnap = readHostProfile(this.platform.dataRoot);
     const members = (room.members || []).filter(id => id !== 'user').map(id => {
       const b = this.platform.store.get('platform-bots', id);
       return {
@@ -381,6 +280,7 @@ export class TensionSupervisorRuntime {
         ...(b?.public_duty ? { duty: b.public_duty } : {}),
       };
     });
+    // D1-2: Keep Anchor #0 strictly immutable per room (NO mutable host_profile content!).
     const anchor = {
       type: 'tension_supervisor_anchor',
       room_id: room.id,
@@ -389,7 +289,7 @@ export class TensionSupervisorRuntime {
       members,
       ...(roomWs.roomWorkspace ? { room_workspace: { id: roomWs.roomWorkspace.id, path: roomWs.roomWorkspace.path } } : {}),
       ...(roomWs.attachedWorkspaces?.length ? { attached_workspaces: roomWs.attachedWorkspaces.map(w => ({ id: w.id, name: w.name, path: w.path })) } : {}),
-      ...(hostProfileSnap?.content?.trim() ? { host_profile: hostProfileSnap.content.trim(), host_profile_file: hostProfileSnap.file_path } : {}),
+      host_profile_handle: { ref: { kind: 'user', id: 'user' }, path: 'host-profile.md' },
     };
     const sig = JSON.stringify({
       name: anchor.room_name,
@@ -397,7 +297,6 @@ export class TensionSupervisorRuntime {
       members,
       rw: anchor.room_workspace?.path || null,
       aw: (anchor.attached_workspaces || []).map(w => w.path),
-      hp: hostProfileSnap?.mtime_ms || 0,
     });
     return { anchor, sig };
   }
@@ -414,12 +313,15 @@ export class TensionSupervisorRuntime {
       }
       return existing;
     }
+    const persistedRec = this.platform.tensionSupervisor?.getRecord?.(roomId) || null;
+    const persistedSeq = Number.isSafeInteger(persistedRec?.ledger?.last_reviewed_seq)
+      ? persistedRec.ledger.last_reviewed_seq
+      : 0;
     const track = {
       roomId,
       anchorSig: sig,
       anchorMessage: textMessage(anchor, Date.now()),
-      history: [],
-      lastReviewedSeq: 0,
+      lastReviewedSeq: persistedSeq,
     };
     this.tracks.set(roomId, track);
     return track;
@@ -456,11 +358,16 @@ export class TensionSupervisorRuntime {
     };
     const tasks = rawTasks.map(mapTaskView);
     const activeTaskIds = new Set(rawTasks.map(t => t.id));
-    // Include completed tasks referenced by normal_completion_audit so the wrap-up audit sees done_criteria & session_ids!
-    const completedAuditTasks = triggers
-      .filter(t => t.kind === 'normal_completion_audit' && t.task_id && !activeTaskIds.has(t.task_id))
-      .map(t => this.platform.tasks?.get?.(t.task_id))
-      .filter(t => t && t.room_id === roomId);
+    // Include ALL completed tasks referenced by normal_completion_audit (deduplicated) so wrap-up audit sees every completed task's done_criteria & session_ids!
+    const seenAuditIds = new Set();
+    const completedAuditTasks = [];
+    for (const trig of triggers) {
+      if (trig.kind !== 'normal_completion_audit' || !trig.task_id) continue;
+      if (activeTaskIds.has(trig.task_id) || seenAuditIds.has(trig.task_id)) continue;
+      seenAuditIds.add(trig.task_id);
+      const t = this.platform.tasks?.get?.(trig.task_id);
+      if (t && t.room_id === roomId) completedAuditTasks.push(t);
+    }
 
     const allLiveSessions = (this.platform.executions?.liveSessions?.() || []).filter(s =>
       !s.authority_revoked && s.control?.state === 'active' && LIVE_SESSION_STATUSES.has(s.status)
@@ -543,13 +450,39 @@ export class TensionSupervisorRuntime {
 
     const openWatches = supSvc?.listWatches?.(roomId, { status: 'open' }) || [];
     const openPredResult = queryRoomOpenPredictions(this.platform.store, roomId, 16);
+    const hostProfileSnap = readHostProfile(this.platform.dataRoot);
+    const lastSeenHpMtime = Number(rec?.ledger?.last_host_profile_mtime_ms) || 0;
+    const hpChanged = Boolean(hostProfileSnap?.mtime_ms && lastSeenHpMtime && hostProfileSnap.mtime_ms > lastSeenHpMtime + 50);
+
+    // Persistent externalized Supervisor Dossier (replaces rolling 16-turn history + slice(-32))
+    const dossier = {
+      summary: rec?.ledger?.summary || '',
+      user_redlines: Array.isArray(rec?.ledger?.user_redlines) ? rec.ledger.user_redlines : [],
+      open_concerns: Array.isArray(rec?.ledger?.open_concerns) ? rec.ledger.open_concerns : [],
+      rejected_routes: Array.isArray(rec?.ledger?.rejected_routes) ? rec.ledger.rejected_routes : [],
+      user_directives: Array.isArray(rec?.ledger?.user_directives) ? rec.ledger.user_directives : [],
+      ...(Array.isArray(rec?.ledger?.recent_resolved_concerns) && rec.ledger.recent_resolved_concerns.length
+        ? { recent_resolved_concerns: rec.ledger.recent_resolved_concerns }
+        : {}),
+      last_verdict: rec?.ledger?.last_verdict || null,
+      last_reviewed_seq: track.lastReviewedSeq,
+      updated_at: rec?.ledger?.updated_at || null,
+    };
 
     return {
       type: 'tension_supervisor_delta',
       now: new Date().toISOString(),
       room_id: roomId,
       triggers,
-      ledger: rec?.ledger || {},
+      dossier,
+      ...(hostProfileSnap?.file_path ? {
+        host_profile_ref: {
+          file_path: hostProfileSnap.file_path,
+          updated_at: hostProfileSnap.updated_at || null,
+          ...(hpChanged ? { changed_since_last_review: true } : {}),
+        },
+        _host_profile_mtime_ms: hostProfileSnap.mtime_ms || 0,
+      } : {}),
       tasks,
       ...(completedAuditTasks.length ? { completed_tasks_for_audit: completedAuditTasks.map(mapTaskView) } : {}),
       live_sessions: liveSessions,
@@ -615,20 +548,32 @@ export class TensionSupervisorRuntime {
     const triggerIds = triggers.map(t => t.id);
 
     // Filter out triggers that are already stale based on their OWN original stop_epoch / task / goal_revision!
+    // Allow completed tasks ONLY for normal_completion_audit triggers (never misclassify completed tasks as cancelled).
     const validTriggers = triggers.filter(t => supSvc.isActionFresh(roomId, {
       stopEpoch: t.stop_epoch,
       taskId: t.task_id || null,
       goalRevision: t.goal_revision ?? null,
       allowWhileStopped: t.from_hub === true,
+      allowCompleted: t.kind === 'normal_completion_audit',
     }).ok);
     const staleIds = triggers.filter(t => !validTriggers.includes(t)).map(t => t.id);
     if (staleIds.length) supSvc.ackTriggers(roomId, staleIds);
     if (!validTriggers.length) {
       const latestRec = supSvc.getRecord(roomId) || rec;
       const hadGoDormant = triggers.some(t => t?.go_dormant_after === true);
-      if (hadGoDormant && latestRec.status === 'active' && latestRec.manual_override !== 'on') {
-        const liveExecuteNow = (this.platform.tasks?.rawForRoom?.(roomId) || [])
-          .some(t => t && t.intent === 'execute' && ['active', 'waiting'].includes(t.status));
+      const liveExecuteNow = (this.platform.tasks?.rawForRoom?.(roomId) || [])
+        .some(t => t && t.intent === 'execute' && ['active', 'waiting'].includes(t.status));
+      if (!liveExecuteNow) {
+        // Prune open watches tied to terminal tasks so they never strand the supervisor in active state.
+        for (const w of supSvc.listWatches(roomId, { status: 'open' })) {
+          if (!w.task_id) continue;
+          const lt = this.platform.tasks?.get?.(w.task_id);
+          if (!lt || ['completed', 'cancelled'].includes(lt.status)) {
+            supSvc.cancelRoomWatches(roomId, 'task_terminal', { taskId: w.task_id });
+          }
+        }
+      }
+      if ((hadGoDormant || !liveExecuteNow) && latestRec.status === 'active' && latestRec.manual_override !== 'on') {
         const hasOpenWatchesNow = supSvc.listWatches(roomId, { status: 'open' }).length > 0;
         const remainingPending = (latestRec.pending_triggers || []).length > 0;
         if (!liveExecuteNow && !hasOpenWatchesNow && !remainingPending) {
@@ -648,7 +593,9 @@ export class TensionSupervisorRuntime {
     const hasHubTrigger = fromHubTriggers.length > 0;
     const primaryTaskTrigger = validTriggers.find(t => t.task_id && t.kind !== 'normal_completion_audit') || null;
     const primaryTaskId = primaryTaskTrigger?.task_id || null;
-    const auditTaskId = validTriggers.find(t => t.kind === 'normal_completion_audit' && t.task_id)?.task_id || null;
+    const auditTriggers = validTriggers.filter(t => t.kind === 'normal_completion_audit' && t.task_id);
+    const auditTaskIds = new Set(auditTriggers.map(t => t.task_id));
+    const singleAuditTaskId = auditTaskIds.size === 1 ? auditTriggers[0].task_id : null;
 
     const selection = this.resolveSupervisorModel();
     if (!selection) {
@@ -704,12 +651,13 @@ export class TensionSupervisorRuntime {
     const startLatestSeq = this.platform.room?.lastSavedMessage?.get?.(roomId)?.sequence ?? track.lastReviewedSeq;
     try {
       deltaObj = this.buildRoomDeltaSnapshot(roomId, track, validTriggers);
-      deltaMsg = textMessage(deltaObj, Date.now());
+      const { _host_profile_mtime_ms: _ignoredHpMtime, ...wireDelta } = deltaObj;
+      deltaMsg = textMessage(wireDelta, Date.now());
       const modelSelection = bindModel(this.runtime.model, selection, 'reflection');
       model = boundModel(this.runtime.model, modelSelection);
+      // D1-2: Persistent externalized Supervisor Dossier + thin delta ONLY (ZERO rolling history stacking, ZERO slice(-32)!)
       const messages = [
         track.anchorMessage,
-        ...track.history.slice(-(MAX_HISTORY_PAIRS * 2)),
         deltaMsg,
       ];
 
@@ -791,7 +739,7 @@ export class TensionSupervisorRuntime {
 
       const verifyLiveTaskFresh = (rawId, { allowCompletedAudit = false } = {}) => {
         const liveTask = resolveLiveTaskInRoom(this.platform, roomId, rawId, {
-          allowCompletedId: allowCompletedAudit ? auditTaskId : null,
+          allowCompletedIds: allowCompletedAudit ? auditTaskIds : null,
         });
         if (!liveTask) return null;
         if (!startTaskRevMap.has(liveTask.id)) return null; // Reject tasks not present in start snapshot!
@@ -802,6 +750,7 @@ export class TensionSupervisorRuntime {
           taskId: liveTask.id,
           goalRevision: expectedRev,
           allowWhileStopped: false,
+          allowCompleted: Boolean(allowCompletedAudit && auditTaskIds.has(liveTask.id)),
         });
         if (!fresh.ok) return null;
         if ((liveTask.goal_revision || 1) !== expectedRev) return null;
@@ -810,7 +759,6 @@ export class TensionSupervisorRuntime {
 
       const curRec = supSvc.getRecord(roomId) || rec;
       const room = this.platform.store.get('rooms', roomId);
-      const roomWs = this.platform.roomWorkspaces?.(roomId) || { roomWorkspace: null };
       let lastCorrectionAt = curRec.last_correction_at || null;
       let lastCorrectionMsgId = curRec.last_correction_msg_id || null;
 
@@ -830,8 +778,8 @@ export class TensionSupervisorRuntime {
       const corr = parsed.public_correction;
       let deferredCorrectionSeq = null;
       if (execRoomFresh.ok && !hasSideEffectSent('public_correction') && corr && typeof corr === 'object' && typeof corr.text === 'string' && corr.text.trim()) {
-        const boundTaskId = corr.task_id || primaryTaskId || auditTaskId || null;
-        const verified = boundTaskId ? verifyLiveTaskFresh(boundTaskId, { allowCompletedAudit: Boolean(auditTaskId) }) : null;
+        const boundTaskId = corr.task_id || primaryTaskId || singleAuditTaskId || null;
+        const verified = boundTaskId ? verifyLiveTaskFresh(boundTaskId, { allowCompletedAudit: auditTaskIds.size > 0 }) : null;
         const corrFresh = boundTaskId ? Boolean(verified) : true;
         const lastCorrMs = lastCorrectionAt ? (Date.parse(lastCorrectionAt) || 0) : 0;
         const sameProblem = corr.problem_key && corr.problem_key === curRec.ledger?.last_problem_key;
@@ -874,8 +822,8 @@ export class TensionSupervisorRuntime {
       // 2. Hub escalation (independent non-folding decision card in Summon Hub; validate against startTaskRevMap!)
       const esc = parsed.hub_escalation;
       if (execRoomFresh.ok && !hasSideEffectSent('hub_escalation') && esc && typeof esc === 'object' && typeof esc.summary === 'string' && esc.summary.trim()) {
-        const escBoundId = esc.task_id || primaryTaskId || auditTaskId || null;
-        const escVerified = escBoundId ? verifyLiveTaskFresh(escBoundId, { allowCompletedAudit: Boolean(auditTaskId) }) : null;
+        const escBoundId = esc.task_id || primaryTaskId || singleAuditTaskId || null;
+        const escVerified = escBoundId ? verifyLiveTaskFresh(escBoundId, { allowCompletedAudit: auditTaskIds.size > 0 }) : null;
         if (!escBoundId || escVerified) {
           supSvc.surfaceDecisionCard({
             roomId,
@@ -961,7 +909,7 @@ export class TensionSupervisorRuntime {
           title: hubReply?.title || `${room?.name || '项目'} · 张力监制回执`,
           summary: `${baseSummary}${outcomeLines}`,
           decisionKind: 'supervisor_brief',
-          taskId: primaryTaskId || auditTaskId || null,
+          taskId: primaryTaskId || singleAuditTaskId || null,
           urgent: false,
           badge: '监制回执',
         });
@@ -1014,8 +962,8 @@ export class TensionSupervisorRuntime {
                 });
               }
             } else if (pred.hypothesis) {
-              const predBoundId = primaryTaskId || auditTaskId || null;
-              const predTask = predBoundId ? verifyLiveTaskFresh(predBoundId, { allowCompletedAudit: Boolean(auditTaskId) }) : null;
+              const predBoundId = pred.task_id || primaryTaskId || singleAuditTaskId || null;
+              const predTask = predBoundId ? verifyLiveTaskFresh(predBoundId, { allowCompletedAudit: auditTaskIds.size > 0 }) : null;
               if (predBoundId && !predTask) continue;
               this.platform.store.save('cognition-decisions', {
                 id: `pred_${randomUUID().slice(0, 10)}`,
@@ -1035,7 +983,7 @@ export class TensionSupervisorRuntime {
 
       // 6. Persist rejected technical routes ONLY for tasks verified fresh at start revision (sync both additions AND withdrawals to CURRENT.md!)
       const rawNewRejected = execRoomFresh.ok && Array.isArray(parsed.rejected_routes)
-        ? parsed.rejected_routes.filter(r => r && typeof r.route === 'string' && r.route.trim()).slice(0, 8)
+        ? parsed.rejected_routes.filter(r => r && typeof r.route === 'string' && r.route.trim())
         : [];
       const acceptedRejected = [];
       if (rawNewRejected.length) {
@@ -1067,7 +1015,7 @@ export class TensionSupervisorRuntime {
           }
           this.platform.store.save(taskRecords, {
             id: liveTask.id,
-            rejected_routes: [...byKey.values()].slice(-24),
+            rejected_routes: [...byKey.values()],
             updated_at: nowIso,
           });
         }
@@ -1085,11 +1033,49 @@ export class TensionSupervisorRuntime {
         } catch {}
       }
 
-      // 8. Only mark reviewed_goal_revisions for tasks actually referenced by THIS batch's route_kickoff triggers
+      // 8. Record per-task reviewed_goal_revisions (both route_kickoff AND per-task normal_completion_audit)
+      // and settle ONLY triggers with a valid explicit verdict matching the exact audited goal_revision!
+      const VALID_AUDIT_VERDICTS = new Set(['ok', 'correct', 'escalate', 'wait']);
+      const topVerdict = typeof parsed.verdict === 'string' ? parsed.verdict.trim().toLowerCase() : '';
       const reviewedGoalRevs = { ...(curRec.ledger?.reviewed_goal_revisions || {}) };
-      if (execRoomFresh.ok) {
-        for (const trig of validTriggers) {
-          if (trig.kind !== 'route_kickoff' || !trig.task_id) continue;
+      const auditedTaskRevs = new Map(); // taskId -> audited goal_revision
+      if (execRoomFresh.ok && Array.isArray(parsed.audited_tasks)) {
+        for (const item of parsed.audited_tasks) {
+          if (!item || typeof item !== 'object' || !item.task_id) continue;
+          const itemVerdict = typeof item.verdict === 'string' ? item.verdict.trim().toLowerCase() : '';
+          if (!VALID_AUDIT_VERDICTS.has(itemVerdict)) continue;
+          const resolved = resolveLiveTaskInRoom(this.platform, roomId, item.task_id, { allowCompletedIds: auditTaskIds });
+          if (!resolved || !auditTaskIds.has(resolved.id)) continue;
+          const rev = Number.isSafeInteger(Number(item.goal_revision))
+            ? Number(item.goal_revision)
+            : (startTaskRevMap.get(resolved.id) || resolved.goal_revision || 1);
+          auditedTaskRevs.set(resolved.id, rev);
+        }
+      }
+      // Single-task completion audit convenience: ONLY accept when AI returned a real valid verdict (never empty `{}`).
+      if (execRoomFresh.ok && auditTaskIds.size === 1 && singleAuditTaskId && !auditedTaskRevs.has(singleAuditTaskId) && VALID_AUDIT_VERDICTS.has(topVerdict)) {
+        auditedTaskRevs.set(singleAuditTaskId, startTaskRevMap.get(singleAuditTaskId) || 1);
+      }
+
+      const idsToAck = [];
+      const missedAuditTriggers = [];
+      for (const trig of validTriggers) {
+        if (trig.kind === 'normal_completion_audit' && trig.task_id && execRoomFresh.ok) {
+          const expectedRev = trig.goal_revision || startTaskRevMap.get(trig.task_id) || 1;
+          const auditedRev = auditedTaskRevs.get(trig.task_id);
+          if (auditedRev != null && auditedRev === expectedRev) {
+            const prevEntry = typeof reviewedGoalRevs[trig.task_id] === 'object' && reviewedGoalRevs[trig.task_id]
+              ? { ...reviewedGoalRevs[trig.task_id] }
+              : {};
+            prevEntry.completion_audited_rev = auditedRev;
+            reviewedGoalRevs[trig.task_id] = prevEntry;
+            idsToAck.push(trig.id);
+          } else {
+            missedAuditTriggers.push(trig);
+          }
+          continue;
+        }
+        if (execRoomFresh.ok && trig.kind === 'route_kickoff' && trig.task_id) {
           const rev = trig.goal_revision || 1;
           const prevEntry = typeof reviewedGoalRevs[trig.task_id] === 'object' && reviewedGoalRevs[trig.task_id]
             ? { ...reviewedGoalRevs[trig.task_id] }
@@ -1098,52 +1084,74 @@ export class TensionSupervisorRuntime {
           else prevEntry.plan_reviewed_rev = rev;
           reviewedGoalRevs[trig.task_id] = prevEntry;
         }
+        idsToAck.push(trig.id);
       }
 
-      // Recalculate dormancy based on ACTUAL remaining live execute tasks, open watches, AND unread message backlog (#07 & #12)!
+      // Recalculate dormancy: when NO live execute task remains and manual_override !== 'on'
+      // (and no missed audit tasks or unread continuation remain), settle unconditionally to dormant!
       const remainingUnread = Number(deltaObj.remaining_unread_delta_messages) || 0;
       const needsUnreadContinuation = execRoomFresh.ok && remainingUnread > 0;
       const prevRecheckCount = validTriggers.reduce((m, t) => Math.max(m, Number(t?.recheck_count) || 0), 0);
-      const needsCorrectionRecheck = Boolean(execRoomFresh.ok && deferredCorrectionSeq && !needsUnreadContinuation && prevRecheckCount < 2);
       const liveTasksNow = (this.platform.tasks?.rawForRoom?.(roomId) || [])
         .filter(t => t && ['active', 'waiting'].includes(t.status));
       const liveExecuteNow = liveTasksNow.some(t => t.intent === 'execute');
-      const hasOpenWatchesNow = registeredNewWatch || (supSvc.listWatches(roomId, { status: 'open' }).length > 0);
-      const goDormant = (!execRoomFresh.ok) || (curRec.manual_override !== 'on' && !liveExecuteNow && !hasOpenWatchesNow && !needsUnreadContinuation && !needsCorrectionRecheck);
+      const needsCorrectionRecheck = Boolean(execRoomFresh.ok && liveExecuteNow && deferredCorrectionSeq && !needsUnreadContinuation && prevRecheckCount < 2);
+      const hasMissedAudits = missedAuditTriggers.length > 0;
+      // When no live execute task remains (and not manually forced on), cancel all leftover open watches and go dormant unconditionally.
+      if (!liveExecuteNow && curRec.manual_override !== 'on' && !hasMissedAudits && !needsUnreadContinuation) {
+        supSvc.cancelRoomWatches(roomId, 'no_active_execute_task');
+      } else if (!liveExecuteNow) {
+        for (const w of supSvc.listWatches(roomId, { status: 'open' })) {
+          if (!w.task_id) continue;
+          const lt = this.platform.tasks?.get?.(w.task_id);
+          if (!lt || ['completed', 'cancelled'].includes(lt.status)) {
+            supSvc.cancelRoomWatches(roomId, 'task_terminal', { taskId: w.task_id });
+          }
+        }
+      }
+      const goDormant = (!execRoomFresh.ok) || (curRec.manual_override !== 'on' && !liveExecuteNow && !hasMissedAudits && !needsUnreadContinuation);
 
       const nextCheckAt = (!goDormant && execRoomFresh.ok && typeof parsed.next_check_at === 'string' && Number.isFinite(Date.parse(parsed.next_check_at)))
         ? new Date(Date.parse(parsed.next_check_at)).toISOString()
         : null;
 
-      // Sync ledger rejected_routes with task withdrawals AND reflect withdrawals into docs/CURRENT.md (#10 & #11)
+      // Sync ledger rejected_routes ONLY against explicit task-level withdrawals (withdrawn_rejected_routes);
+      // NEVER wipe v1 redlines or silently truncate active redlines/concerns!
       const allRoomTasksNow = this.platform.tasks?.rawForRoom?.(roomId) || [];
       const roomTaskById = new Map(allRoomTasksNow.map(t => [t.id, t]));
       const rKey = r => `${String(r.route || '').trim().toLowerCase()}::${String(r.scope || '').trim().toLowerCase()}`;
-      const withdrawnFromLedger = [];
       const prevRejectedLedger = (Array.isArray(curRec.ledger?.rejected_routes) ? curRec.ledger.rejected_routes : [])
         .filter(r => {
           if (!r?.task_id) return true;
           const lt = roomTaskById.get(r.task_id);
           if (!lt) return true;
-          const stillPresent = (lt.rejected_routes || []).some(tr => rKey(tr) === rKey(r));
-          if (!stillPresent) withdrawnFromLedger.push(r);
-          return stillPresent;
+          const explicitWithdrawn = Array.isArray(lt.withdrawn_rejected_routes) ? lt.withdrawn_rejected_routes : [];
+          if (!explicitWithdrawn.length) return true;
+          const exactKey = rKey(r);
+          const bareKey = `${String(r.route || '').trim().toLowerCase()}::`;
+          return !explicitWithdrawn.includes(exactKey) && !explicitWithdrawn.includes(bareKey);
         });
-      if (execRoomFresh.ok && roomWs.roomWorkspace && (acceptedRejected.length || withdrawnFromLedger.length)) {
-        syncRejectedRoutesToCurrentDoc(roomWs.roomWorkspace, {
-          routes: acceptedRejected,
-          withdrawn: withdrawnFromLedger,
-        }, nowIso);
-      }
       const mergedLedgerRejected = [...new Map([
         ...prevRejectedLedger.map(r => [`${r.task_id || ''}:${rKey(r)}`, r]),
         ...acceptedRejected.map(r => [
           `${r.resolved_task_id || ''}:${rKey(r)}`,
           { task_id: r.resolved_task_id || null, route: r.route.trim(), scope: r.scope || null, reason: r.reason || null, reconsider_if: r.reconsider_if || null },
         ]),
-      ]).values()].slice(-20);
+      ]).values()];
 
-      // Save supervisor record FIRST (preserving existing ledger untouched on stopped read-only Hub queries!), then advance track & ack triggers LAST!
+      const nextReviewedSeq = Math.max(track.lastReviewedSeq, maxSeqInDelta);
+      const nextUserRedlines = Array.isArray(parsed.user_redlines)
+        ? parsed.user_redlines.map(v => String(v || '').trim()).filter(Boolean)
+        : (Array.isArray(curRec.ledger?.user_redlines) ? curRec.ledger.user_redlines : []);
+      const newlyResolved = Array.isArray(parsed.resolved_concerns)
+        ? parsed.resolved_concerns.map(v => String(v || '').trim()).filter(Boolean).map(text => ({ text, at: nowIso }))
+        : [];
+      const recentResolvedConcerns = [
+        ...(Array.isArray(curRec.ledger?.recent_resolved_concerns) ? curRec.ledger.recent_resolved_concerns : []),
+        ...newlyResolved,
+      ];
+
+      // Save supervisor record FIRST (preserving existing ledger untouched on stopped read-only Hub queries!), then advance cursor & ack settled triggers LAST!
       this.platform.store.save(supervisorRecords, {
         id: roomId,
         status: goDormant ? 'dormant' : (execRoomFresh.ok ? curRec.status : 'dormant'),
@@ -1155,11 +1163,15 @@ export class TensionSupervisorRuntime {
         ledger: {
           ...(curRec.ledger || {}),
           summary: typeof parsed.ledger_summary === 'string' && parsed.ledger_summary.trim()
-            ? parsed.ledger_summary.trim().slice(0, 400)
+            ? parsed.ledger_summary.trim()
             : (curRec.ledger?.summary || ''),
-          open_concerns: Array.isArray(parsed.open_concerns) ? parsed.open_concerns.map(v => String(v || '').trim()).filter(Boolean).slice(0, 10) : [],
+          user_redlines: nextUserRedlines,
+          open_concerns: Array.isArray(parsed.open_concerns) ? parsed.open_concerns.map(v => String(v || '').trim()).filter(Boolean) : [],
+          recent_resolved_concerns: recentResolvedConcerns,
           rejected_routes: mergedLedgerRejected,
           reviewed_goal_revisions: reviewedGoalRevs,
+          last_reviewed_seq: nextReviewedSeq,
+          ...(deltaObj._host_profile_mtime_ms ? { last_host_profile_mtime_ms: deltaObj._host_profile_mtime_ms } : {}),
           last_verdict: String(parsed.verdict || 'ok'),
           ...(execRoomFresh.ok && corr?.problem_key && !deferredCorrectionSeq ? { last_problem_key: String(corr.problem_key).slice(0, 80) } : {}),
           updated_at: nowIso,
@@ -1167,45 +1179,62 @@ export class TensionSupervisorRuntime {
         updated_at: nowIso,
       });
 
-      track.lastReviewedSeq = Math.max(track.lastReviewedSeq, maxSeqInDelta);
-      track.history.push(deltaMsg);
-      track.history.push({
-        role: 'assistant',
-        api: model.api,
-        provider: model.provider,
-        model: model.id,
-        stopReason: 'stop',
-        timestamp: nowMs,
-        content: [{ type: 'text', text: JSON.stringify(parsed) }],
-      });
-      if (track.history.length > MAX_HISTORY_PAIRS * 2) {
-        track.history = track.history.slice(-(MAX_HISTORY_PAIRS * 2));
+      track.lastReviewedSeq = nextReviewedSeq;
+
+      if (idsToAck.length) supSvc.ackTriggers(roomId, idsToAck);
+      if (hasMissedAudits) {
+        // Release un-audited completion triggers back to pending so the missed tasks are audited on the next pass.
+        supSvc.releaseTriggersOnFailure(roomId, missedAuditTriggers.map(t => t.id), { backoffMs: 5_000 });
       }
 
-      supSvc.ackTriggers(roomId, validIds);
-
-      // #12: If >20 new messages arrived since last review, automatically enqueue a continuation trigger so remaining unread messages are never stranded!
+      // #12: If >20 new messages arrived since last review, automatically enqueue continuation trigger(s) so remaining unread messages and ALL pending audit tasks are never stranded!
       const preserveGoDormant = validTriggers.some(t => t?.go_dormant_after === true) && !liveExecuteNow && curRec.manual_override !== 'on';
       if (needsUnreadContinuation) {
-        supSvc.enqueueTrigger(roomId, {
-          kind: auditTaskId ? 'normal_completion_audit' : 'unread_messages_continuation',
-          anchor: `unread_cont:${roomId}:${track.lastReviewedSeq}`,
-          ...(auditTaskId ? { task_id: auditTaskId, goal_revision: startTaskRevMap.get(auditTaskId) || 1 } : {}),
-          ...(preserveGoDormant ? { go_dormant_after: true } : {}),
-          summary: `本群仍有 ${remainingUnread} 条新增未读消息（位于 #${track.lastReviewedSeq} 之后），请继续顺序核查。`,
-        }, { activate: true, debounceMs: 5_000 });
+        if (auditTaskIds.size > 0) {
+          for (const aid of auditTaskIds) {
+            supSvc.enqueueTrigger(roomId, {
+              kind: 'normal_completion_audit',
+              anchor: `unread_cont:${roomId}:${aid}:${track.lastReviewedSeq}`,
+              task_id: aid,
+              goal_revision: startTaskRevMap.get(aid) || 1,
+              ...(preserveGoDormant ? { go_dormant_after: true } : {}),
+              summary: `本群仍有 ${remainingUnread} 条新增未读消息（位于 #${track.lastReviewedSeq} 之后），请继续顺序核查目标 ${aid.slice(0, 8)} 的收尾。`,
+            }, { activate: true, debounceMs: 5_000 });
+          }
+        } else {
+          supSvc.enqueueTrigger(roomId, {
+            kind: 'unread_messages_continuation',
+            anchor: `unread_cont:${roomId}:${track.lastReviewedSeq}`,
+            ...(preserveGoDormant ? { go_dormant_after: true } : {}),
+            summary: `本群仍有 ${remainingUnread} 条新增未读消息（位于 #${track.lastReviewedSeq} 之后），请继续顺序核查。`,
+          }, { activate: true, debounceMs: 5_000 });
+        }
       } else if (needsCorrectionRecheck) {
         const recheckTaskId = corr?.task_id
-          ? (verifyLiveTaskFresh(corr.task_id, { allowCompletedAudit: Boolean(auditTaskId) })?.task?.id || auditTaskId || null)
-          : (primaryTaskId || auditTaskId || null);
-        supSvc.enqueueTrigger(roomId, {
-          kind: auditTaskId ? 'normal_completion_audit' : 'correction_recheck',
-          anchor: `corr_recheck:${roomId}:${deferredCorrectionSeq}`,
-          recheck_count: prevRecheckCount + 1,
-          ...(recheckTaskId ? { task_id: recheckTaskId, goal_revision: startTaskRevMap.get(recheckTaskId) || 1 } : {}),
-          ...(preserveGoDormant ? { go_dormant_after: true } : {}),
-          summary: `上一轮拟发的公开纠偏因审视期间群内新增公开消息（截至 #${deferredCorrectionSeq}）而自动暂缓，请结合新增消息重新核实问题是否已解决或仍需纠偏。`,
-        }, { activate: true, debounceMs: 5_000 });
+          ? (verifyLiveTaskFresh(corr.task_id, { allowCompletedAudit: auditTaskIds.size > 0 })?.task?.id || singleAuditTaskId || null)
+          : (primaryTaskId || singleAuditTaskId || null);
+        if (auditTaskIds.size > 0) {
+          for (const aid of auditTaskIds) {
+            supSvc.enqueueTrigger(roomId, {
+              kind: 'normal_completion_audit',
+              anchor: `corr_recheck:${roomId}:${aid}:${deferredCorrectionSeq}`,
+              recheck_count: prevRecheckCount + 1,
+              task_id: aid,
+              goal_revision: startTaskRevMap.get(aid) || 1,
+              ...(preserveGoDormant ? { go_dormant_after: true } : {}),
+              summary: `上一轮拟发的公开纠偏因审视期间群内新增公开消息（截至 #${deferredCorrectionSeq}）而自动暂缓，请结合新增消息重新核实目标 ${aid.slice(0, 8)} 的收尾。`,
+            }, { activate: true, debounceMs: 5_000 });
+          }
+        } else {
+          supSvc.enqueueTrigger(roomId, {
+            kind: 'correction_recheck',
+            anchor: `corr_recheck:${roomId}:${deferredCorrectionSeq}`,
+            recheck_count: prevRecheckCount + 1,
+            ...(recheckTaskId ? { task_id: recheckTaskId, goal_revision: startTaskRevMap.get(recheckTaskId) || 1 } : {}),
+            ...(preserveGoDormant ? { go_dormant_after: true } : {}),
+            summary: `上一轮拟发的公开纠偏因审视期间群内新增公开消息（截至 #${deferredCorrectionSeq}）而自动暂缓，请结合新增消息重新核实问题是否已解决或仍需纠偏。`,
+          }, { activate: true, debounceMs: 5_000 });
+        }
       }
     } catch (commitErr) {
       supSvc.releaseTriggersOnFailure(roomId, validIds);

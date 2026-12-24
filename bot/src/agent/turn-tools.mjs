@@ -245,7 +245,7 @@ export function createTurnTools(engine, job, model, { isPiSession, isRoomConvers
   const piWatch = isPiSession ? engine.getPiWatch(conversation.session_id) : null;
   let cycleExecCount = 0;
   const piDisallowedTools = new Set(['send', 'configure_session', 'create_bot', 'create_room', 'detach_to_focus', 'promote_focus', 'configure_room', 'configure_bot', 'set_wakeup', 'record_memory', 'manage_settings', 'manage_update', 'manage_hub', 'manage_webhooks']);
-  const eggbotAllowedTools = new Set(['find', 'read', 'send', 'create_bot', 'configure_bot', 'create_room', 'configure_room', 'save_file', 'record_memory', 'manage_field', 'manage_settings']);
+  const eggbotAllowedTools = new Set(['find', 'read', 'inspect_visual', 'send', 'create_bot', 'configure_bot', 'create_room', 'configure_room', 'save_file', 'record_memory', 'manage_field', 'manage_settings']);
   // #09: Scope internal work conversations by work_kind so research/progress/team_management cannot bypass main conversation authority!
   const workKind = conversation?.work_kind || null;
   const currentRoomRecord = (isRoomConversation && conversation?.space?.kind === 'room' && conversation.space.id)
@@ -264,9 +264,9 @@ export function createTurnTools(engine, job, model, { isPiSession, isRoomConvers
     && (currentRoomRecord.lead_bot_id === conversation.bot_id || job.binding?.built_in_role?.id === groupLeadRole),
   );
   const workKindAllowedTools = {
-    team_management: new Set(['find', 'read', 'send', 'web_search', 'open_session', 'create_bot', 'configure_bot', 'create_room', 'configure_room', 'save_file', 'record_memory', 'manage_field', 'manage_settings']),
-    progress: new Set(['find', 'read', 'send', 'update_task', 'manage_field', 'set_wakeup', 'web_search', 'open_session']),
-    research: new Set(['find', 'read', 'web_search', 'manage_field', 'open_session']),
+    team_management: new Set(['find', 'read', 'inspect_visual', 'send', 'web_search', 'open_session', 'create_bot', 'configure_bot', 'create_room', 'configure_room', 'save_file', 'record_memory', 'manage_field', 'manage_settings']),
+    progress: new Set(['find', 'read', 'inspect_visual', 'send', 'update_task', 'manage_field', 'set_wakeup', 'web_search', 'open_session']),
+    research: new Set(['find', 'read', 'inspect_visual', 'web_search', 'manage_field', 'open_session']),
   };
   const workKindFieldActions = {
     team_management: new Set(['set_temporary_focus', 'clear_temporary_focus', 'register_watch', 'clear_watch', 'signal', 'record_idea']),

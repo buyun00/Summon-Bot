@@ -105,7 +105,7 @@ async function readRoom(ref, messages, { params, userContext }, { platform, read
 
 async function deleteRoom(ref, args, { room, platform, emit }) {
   const result = room.deleteGroup(ref.id, args.revision, user);
-  platform.tasks.remove(ref.id);
+  platform.tasks.remove(ref.id, null, { hardDelete: true });
   platform.webhooks.removeForRoom(ref.id);
   platform.inferenceSpeed?.removeForRoom?.(ref.id);
   platform.cognitionStore?.invalidateRoomData?.(ref.id, { reason: 'room_deleted' });

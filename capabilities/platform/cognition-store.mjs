@@ -195,8 +195,8 @@ export class CognitionStore {
     return workCases.listWorkCases(this, input);
   }
 
-  archiveWorkCase(task, options = {}) {
-    return workCases.archiveWorkCase(this, task, options);
+  syncTaskOutcomeToWorkCase(task, options = {}) {
+    return workCases.syncTaskOutcomeToWorkCase(this, task, options);
   }
 
   recordEngineTurnReceipt(session, callId, facts = {}) {

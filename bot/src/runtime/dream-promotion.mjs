@@ -1,8 +1,9 @@
 import { readHostExperience, readHostProfile } from '../../../capabilities/memory/store.mjs';
+import { claimPromotionCandidateBatch, consumePromotionCandidateBatch } from '../../../capabilities/platform/activation-dreams.mjs';
 import { textMessage } from '../context/projection.mjs';
 import { applyKnowledgeUpdates, applyHostExperienceOps, applyHostProfileAppends } from './dream-archives.mjs';
 import { PLATFORM_ACTOR, DREAM_META_STORE, RETRY_BACKOFF_MS } from './dream-settings.mjs';
-import { deferTension, resolveTension, bindDreamModel, resolveBalancedThinking, parseJsonObject } from './dream-model.mjs';
+import { deferTension, bindDreamModel, resolveBalancedThinking, parseJsonObject } from './dream-model.mjs';
 import { runAuxModelWithTools } from './aux-tool-loop.mjs';
 import { randomUUID } from 'node:crypto';
 
@@ -10,19 +11,20 @@ const PROMOTE_SYSTEM_PROMPT = [
   '你是 Summon Bot 的跨群全局晋升深梦（RoomDreamer · promote）。你在全局空闲时运行，负责对照多个群传回的晋升候选、反例/返修案例与现有全局知识库（`host-experience.md`、`knowledge/_index.md`），精准决定**晋升新知识、原地修订旧条目或淘汰过时全局经验**。',
   '',
   '## 四项核心动作',
-  '1. **`host_experience_ops`（跨项目本机活经验 `host-experience.md`，按 `[topic]` 槽位原地编辑，单条 ≤300 字）**：',
-  '   - 分区：`用户取向与资源原则` | `工具实操与避坑经验`；',
+  '1. **`host_experience_ops`（跨项目本机活经验 `host-experience.md`，按 `[topic]` 槽位原地编辑）**：',
+  '   - `section` 标题自由，按语义组织；',
   '   - 只收**真正跨项目复用**的宿主机环境/CLI/工作引擎实操避坑与资源原则；单项目业务节点、单轮版本号、单群阶段结论严禁晋升；',
   '   - 同主题必须复用既有 `topic` 原地修订或合并，已失效旧经验用 `remove: true` 清理。',
   '2. **`knowledge_updates`（跨项目长青通用手册，根目录 `<topic>.md`，最多 3 篇）**：',
-  '   - 仅当某个跨项目主题内容较丰富（如完整部署/引擎/调试范式）时原地合并进根目录 `<topic>.md`，并在 `host_experience_ops` 留 1 句指针；',
+  '   - 仅当某个跨项目主题内容较丰富（如完整部署/引擎/调试范式）时原地合并或重写根目录 `<topic>.md`，并在 `host_experience_ops` 留 1 句指针；',
   '   - 严禁写 `projects/...` 或轮次流水文件名，严禁明文密钥。',
-  '3. **`host_profile_append`（仅确认无疑的跨群永久用户画像/红线，默认 `[]`，最多 2 条）**。',
+  '3. **`host_profile_append`（严格限定跨一切项目永久成立的个人偏好与无条件通用底线，默认 `[]`，最多 2 条）**：',
+  '   - 单仓库规范、特定平台操作习惯或垂类项目规矩严禁写入 `host-profile.md`，请改放 `host_experience_ops` 或 `knowledge_updates`；可用 `claim_type: "instruction" | "preference"` 标明类型。',
   '4. **`policy_ideas`（默认 `[]`，最多 1 条）**：',
   '   - **极度克制**：仅当确实存在需要用户亲自拍板的长期策略调整（如新建/停用常驻专员、改动额度/红线策略、重构工作流）时才输出；普通避坑和经验直接静默写入 `host_experience_ops` / `knowledge_updates`，绝不为常规沉淀发决策卡！',
   '',
   '## 严格输出格式（只输出单个合法 JSON 对象，不加 Markdown 代码块或任何额外说明）',
-  '{"host_experience_ops":[{"topic":"tool-slug","section":"用户取向与资源原则|工具实操与避坑经验","text":"<=300字","replaces":"可选旧表述","remove":false}],"knowledge_updates":[{"path":"topic-name.md","mode":"merge","section":"可选小节标题","summary":"变更简述","content":"精简 Markdown 要点"}],"host_profile_append":[{"topic":"style-slug","section":"身份与沟通偏好|通用工程与交互红线","text":"<=220字"}],"policy_ideas":[{"title":"<=60字","summary":"<=300字","suggested_action":"<=160字"}]}',
+  '{"host_experience_ops":[{"topic":"tool-slug","section":"自由小节标题","text":"...","replaces":"可选旧表述","remove":false}],"knowledge_updates":[{"path":"topic-name.md","mode":"replace|merge","section":"可选小节标题","summary":"变更简述","content":"精简 Markdown 要点"}],"host_profile_append":[{"topic":"style-slug","section":"自由小节标题","claim_type":"instruction|preference","text":"..."}],"policy_ideas":[{"title":"<=60字","summary":"<=300字","suggested_action":"<=160字"}]}',
 ].join('\n');
 
 function buildPromotionPrompt(dream, tension) {
@@ -33,9 +35,7 @@ function buildPromotionPrompt(dream, tension) {
     .filter(doc => doc?.path && !doc.path.startsWith('projects/') && doc.path !== '_index.md')
     .map(({ path, title, summary }) => ({ path, title, ...(summary ? { summary } : {}) }));
 
-  const promotionCandidates = Array.isArray(tension.meta?.promotion_candidates)
-    ? tension.meta.promotion_candidates
-    : [];
+  const { candidates: promotionCandidates, claimedIds } = claimPromotionCandidateBatch(dream.platform.store, tension);
 
   const recentClaims = (dream.platform.cognitionStore?.listClaims?.({ status: 'active' }) || [])
     .filter(c => (c.allowed_reuse === true || c.visibility === 'shared_signal' || c.scope?.kind === 'global')
@@ -82,10 +82,10 @@ function buildPromotionPrompt(dream, tension) {
     { role: 'system', timestamp: Date.now(), content: PROMOTE_SYSTEM_PROMPT },
     textMessage(payload),
   ];
-  return { hostExpSnap, hostProfileSnap, promotionCandidates, messages };
+  return { hostExpSnap, hostProfileSnap, promotionCandidates, claimedIds, messages };
 }
 
-function commitPromotion({ dream, tension, hostExpSnap, hostProfileSnap, promotionCandidates, parsed }) {
+function commitPromotion({ dream, tension, hostExpSnap, hostProfileSnap, promotionCandidates, claimedIds, parsed }) {
   const knowledgeRes = applyKnowledgeUpdates(dream, parsed.knowledge_updates, { evergreenOnly: true });
   const updatedKnowledgePaths = knowledgeRes.updated;
   const failedArchives = knowledgeRes.failed || [];
@@ -96,8 +96,11 @@ function commitPromotion({ dream, tension, hostExpSnap, hostProfileSnap, promoti
     ? []
     : (Array.isArray(parsed.host_experience_ops) ? parsed.host_experience_ops : []);
 
-  const updatedHostExperience = applyHostExperienceOps(dream, safeHostExpOps, hostExpSnap);
-  const updatedHostProfile = applyHostProfileAppends(dream, parsed.host_profile_append, hostProfileSnap);
+  const hostExpRes = applyHostExperienceOps(dream, safeHostExpOps, hostExpSnap);
+  const hostProfileRes = applyHostProfileAppends(dream, parsed.host_profile_append, hostProfileSnap);
+  const updatedHostExperience = Boolean(hostExpRes?.changed);
+  const updatedHostProfile = Boolean(hostProfileRes?.changed);
+  const writeFailed = failedArchives.length > 0 || Boolean(hostExpRes?.failed) || Boolean(hostProfileRes?.failed);
 
   let recordedIdeas = 0;
   if (Array.isArray(parsed.policy_ideas) && dream.platform.field?.recordIdea) {
@@ -118,7 +121,7 @@ function commitPromotion({ dream, tension, hostExpSnap, hostProfileSnap, promoti
     }
   }
 
-  if (failedArchives.length === 0) {
+  if (!writeFailed) {
     try {
       dream.platform.store.save(DREAM_META_STORE, {
         id: 'global:promote',
@@ -131,13 +134,18 @@ function commitPromotion({ dream, tension, hostExpSnap, hostProfileSnap, promoti
   }
 
   dream.backoffUntil.delete('promote:global');
-  if (failedArchives.length > 0) {
+  if (writeFailed) {
+    // Keep claimed candidates in queue on any archive or memory write conflict/failure so nothing is dropped!
     deferTension(dream, tension.id, RETRY_BACKOFF_MS);
   } else {
-    resolveTension(dream,
+    // Atomically subtract ONLY the claimed batch IDs so concurrent sibling consolidate appends are preserved without 409!
+    consumePromotionCandidateBatch(
+      dream.platform.store,
+      dream.platform.field,
       tension.id,
-      `promoted(exp=${updatedHostExperience}, knowledge=${updatedKnowledgePaths.length}, ideas=${recordedIdeas})`,
-      tension.revision,
+      claimedIds,
+      `promoted(exp=${updatedHostExperience}, knowledge=${updatedKnowledgePaths.length}, ideas=${recordedIdeas}, batch=${claimedIds.length})`,
+      PLATFORM_ACTOR,
     );
   }
 
@@ -161,7 +169,7 @@ export async function runPromote(dream, tension, controller) {
   }
   const { model } = bound;
 
-  const { hostExpSnap, hostProfileSnap, promotionCandidates, messages } = buildPromotionPrompt(dream, tension);
+  const { hostExpSnap, hostProfileSnap, promotionCandidates, claimedIds, messages } = buildPromotionPrompt(dream, tension);
 
   const reasoning = resolveBalancedThinking(model);
   const auxRes = await runAuxModelWithTools({
@@ -201,5 +209,5 @@ export async function runPromote(dream, tension, controller) {
     return;
   }
 
-  return commitPromotion({ dream, tension, hostExpSnap, hostProfileSnap, promotionCandidates, parsed });
+  return commitPromotion({ dream, tension, hostExpSnap, hostProfileSnap, promotionCandidates, claimedIds, parsed });
 }

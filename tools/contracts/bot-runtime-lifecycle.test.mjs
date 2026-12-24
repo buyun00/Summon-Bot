@@ -12,7 +12,7 @@ const replacements = new Map([
   ['node:fs/promises', 'export const stat = async () => {}, mkdir = async () => {}, rm = async () => {};'],
   ['installation-state.mjs', 'export const assertInstallationWritable = async () => {}, readInstallationState = async () => null;'],
   ['service-lock.mjs', 'export const inspectServiceLock = async () => ({ pid: process.pid });'],
-  ['folders.mjs', 'export const botStateDbPath = (_, id) => id, readBotInstructions = () => "instructions";'],
+  ['folders.mjs', 'export const botStateDbPath = (_, id) => id, readBotInstructions = () => "instructions", protectedRuntimeDirs = () => [];'],
   ['../storage/store.mjs', `export class BotStore {
     constructor(file) { this.file = file; this.log = []; }
     transaction(fn) { this.log.push('start'); const result = fn(); this.log.push('end'); return result; }
@@ -46,6 +46,7 @@ const replacements = new Map([
   ['task-observer.mjs', 'TaskObserver'],
   ['room-dreamer.mjs', 'RoomDreamer'],
   ['tension-supervisor.mjs', 'TensionSupervisorRuntime'],
+  ['quota-advisor.mjs', 'QuotaAdvisor'],
 ]);
 
 function substitute(name) {
@@ -135,7 +136,7 @@ test('startup restores pending calls, self-hosted callbacks and worker shutdown 
   assert.deepEqual(led.store.log, ['start', 'end']);
   await runtime.close();
   assert.deepEqual(led.store.log, ['start', 'end', 256, 'close']);
-  assert.deepEqual(platform.closed, ['FastReadRuntime', 'PulseGlanceRuntime', 'ReflectionRuntime', 'TaskObserver', 'RoomDreamer', 'TensionSupervisorRuntime']);
+  assert.deepEqual(platform.closed, ['FastReadRuntime', 'PulseGlanceRuntime', 'ReflectionRuntime', 'TaskObserver', 'RoomDreamer', 'TensionSupervisorRuntime', 'QuotaAdvisor']);
   assert.deepEqual(runtime.usage.log.slice(-2), [256, 'close']);
 });
 

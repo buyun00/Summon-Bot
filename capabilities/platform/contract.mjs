@@ -12,7 +12,7 @@ export const tools = Object.freeze(definitions.map(([name, description, inputSch
 export const toolNames = Object.freeze(tools.map(tool => tool.name));
 const byName = new Map(tools.map(tool => [tool.name, tool]));
 const runtimeInputs = new Map(definitions.map(([name, _description, _inputSchema, validationSchema]) => [name, validationSchema]));
-export const readTools = new Set(['find', 'read']);
+export const readTools = new Set(['find', 'read', 'inspect_visual']);
 export const user = Object.freeze({ kind: 'user', id: 'user' });
 
 export function reject(code, message, status = 400, details) {

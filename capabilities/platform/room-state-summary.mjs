@@ -180,9 +180,17 @@ export function buildRoomStateSummary(platform, roomId, { actor = null, maxMatte
           eligibility: it.eligibility,
           ...(it.last_result?.status ? { last_status: it.last_result.status } : {}),
         })),
-        ...(rawSpeed.advice?.length ? {
-          open_advice: rawSpeed.advice.map(a => ({ id: a.id, headline: a.headline, recommended_action: a.recommended_action })),
-        } : {}),
+        // Cross-room privacy: NEVER inject global Tank-level advice headlines (which may mention other rooms)
+        // into a business room's Bot context! Surface only room-scoped advice or a privacy-safe boolean hint.
+        ...(() => {
+          const allAdv = Array.isArray(rawSpeed.advice) ? rawSpeed.advice : [];
+          const roomAdv = allAdv.filter(a => a.scope !== 'tank');
+          const hasTankAdv = allAdv.some(a => a.scope === 'tank');
+          return {
+            ...(roomAdv.length ? { open_advice: roomAdv.map(a => ({ id: a.id, headline: a.headline, recommended_action: a.recommended_action })) } : {}),
+            ...(hasTankAdv ? { has_platform_quota_advice: true } : {}),
+          };
+        })(),
       }
     : null;
   const stateVersion = JSON.stringify([

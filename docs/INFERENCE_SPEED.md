@@ -18,9 +18,13 @@ Room settings persist until you turn them off. Turning off acceleration affects 
 
 Without a scope, “turn on Fast” refers to main chat in this room. Task settings clear on completion or cancellation.
 
-## Why quota advice leaves the choice to you
+## Why quota monitoring runs at the platform Tank layer and leaves the choice to you
 
-Near a quota limit, finishing an urgent report may matter more than saving the next unit of usage. The [attention system](PROACTIVE_ASSISTANCE.md) considers quota changes and work progress when deciding whether to interrupt. You can turn acceleration off, keep it on or dismiss the advice. Advice refers to a particular settings revision so an old card cannot switch off a new activation.
+Near a quota limit, finishing an urgent report may matter more than saving the next unit of usage. Speed toggles remain per room and per task, while shared quota-pool (Tank) monitoring, evaluation and advice live at the platform layer:
+
+- **Single-hop platform evaluator (`QuotaAdvisor`)**: Each shared quota Tank keeps one global state covering every accelerated room, active task and any machine-wide inherited `codex/config.toml` preference, without electing a drifting business room or synthesizing transient virtual per-room settings. Business-room main conversations are never woken for routine quota checks.
+- **SQLite-persisted per-window watchpoints with edge triggering**: After each evaluation, `QuotaAdvisor` can set per-window watchpoints (`below_percent` and/or `next_check_at`) verbatim without programmatic step overrides. Wake-ups are strictly edge-triggered (firing once when a sample first crosses below a watchpoint) alongside four objective hard events (natural window reset, reset-credit change, exhaustion or platform downgrade, and user speed activation), with baselines persisted in SQLite across restarts.
+- **Idempotent advice and private Summon Hub cards**: Lightweight hints surface in the lightning panel for rooms using that Tank; when a user decision is needed, a global `private_to_user` card (`excludeFromContext: true`) is posted in the Summon Hub so sibling Bots never see other rooms' context. Duplicate open advice for the same `context_signature` is skipped idempotently. Card buttons turn off, keep on or dismiss with zero model calls, and target setting revisions protect newly re-activated settings from stale cards.
 
 The panel shows quota windows, balance and reset credits when available. Missing data stays unknown and stale data is flagged for refresh. Advice neither redeems a credit nor starts a timer to switch off acceleration.
 
@@ -30,4 +34,4 @@ The [speed and advice illustration](assets/inference-speed-en.svg) uses example 
 
 The bolt shows a preference. At dispatch, the runtime chooses parameters based on the model's capabilities. The provider may confirm acceleration, report Standard or omit the tier. Check the scope, outgoing parameter and receipt in that order. Queue time and output length also affect elapsed time.
 
-[Settings and cost consent](../capabilities/platform/speed-settings.mjs) · [Tier selection](../capabilities/platform/speed-resolution.mjs) · [Receipts](../capabilities/platform/speed-receipts.mjs) · [Advice](../capabilities/platform/speed-advice.mjs) · [Panel](../web/frontend/app/inference-speed.js) · [Model connections](MODEL_CONNECTIONS.md)
+[Settings and cost consent](../capabilities/platform/speed-settings.mjs) · [Tier selection](../capabilities/platform/speed-resolution.mjs) · [Receipts](../capabilities/platform/speed-receipts.mjs) · [Advice](../capabilities/platform/speed-advice.mjs) · [Platform quota advisor](../bot/src/runtime/quota-advisor.mjs) · [Panel](../web/frontend/app/inference-speed.js) · [Model connections](MODEL_CONNECTIONS.md)

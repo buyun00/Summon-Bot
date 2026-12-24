@@ -239,7 +239,7 @@ test('same-candidate deep targets refresh the effective effort without losing th
   assert.equal(refreshed.engine_session_id, 's1');
 });
 
-test('concurrent edits defer existing CURRENT sections and allow same-batch writes', t => {
+test('concurrent edits defer stale CURRENT writes and allow same-batch atomic writes', async t => {
   const root = mkdtempSync(join(tmpdir(), 'summon-doc-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'docs'));
@@ -248,13 +248,15 @@ test('concurrent edits defer existing CURRENT sections and allow same-batch writ
   writeFileSync(current, initial);
   const dream = { platform: { roomWorkspaces: () => ({ roomWorkspace: { path: root } }) }, hasSecret: () => false };
   const update = (section, content) => ({ path: 'docs/CURRENT.md', section, content });
-  const apply = (items, stamp) => applyRoomDocUpdates(dream, 'r', items, { currentDocStartMtimeMs: stamp });
+  const apply = (items, stamp) => applyRoomDocUpdates(dream, 'r', items, {
+    docStartMtimes: new Map([['docs/current.md', stamp]]),
+  });
   const stamp = statSync(current).mtimeMs;
   for (const heading of ['A', '## A']) {
-    assert.deepEqual(apply([update(heading, 'stale')], stamp - 1000), { updated: [], failed: ['docs/CURRENT.md'] });
+    assert.deepEqual(await apply([update(heading, 'stale')], stamp - 1000), { updated: [], failed: ['docs/CURRENT.md'] });
     assert.equal(readFileSync(current, 'utf8'), initial);
   }
-  assert.deepEqual(apply([update('A', 'first'), update('B', 'second')], stamp).failed, []);
+  assert.deepEqual((await apply([update('A', 'first'), update('B', 'second')], stamp)).failed, []);
   const saved = readFileSync(current, 'utf8');
   for (const text of ['foreground', 'first', 'second']) assert.ok(saved.includes(text));
 });

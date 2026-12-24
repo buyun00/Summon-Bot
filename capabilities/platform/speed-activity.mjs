@@ -1,8 +1,9 @@
 import { isAcceleratedSpeed, readLocalCodexInheritedSpeed, speedDisplayLabel } from '../models/inference-speed.mjs';
 import { activeItemsForRoom } from './speed-panel.mjs';
 import { recordTankActivity, projectTankQuota, classifyResetChange, anchoredWindowReset } from './speed-quota.mjs';
-import { speedSettingRecords, LIVE_SESSION_STATUSES, speedSettingId } from './speed-records.mjs';
+import { speedSettingRecords, LIVE_SESSION_STATUSES, speedSettingId, windowKeyOf } from './speed-records.mjs';
 import { settleAdvice } from './speed-advice.mjs';
+import { summonHubRoomId } from '../bot-management/roles.mjs';
 
 export function noteRoomUserMessage(service, roomId) {
   if (!roomId) return [];
@@ -26,97 +27,128 @@ export function getActiveTankContextsForRoom(service, roomId) {
   let catalog;
   try { catalog = service.models.catalog(); } catch { return []; }
   const tanks = service.models.buildQuotaTanks(catalog, service.engines?.available?.() || []);
+  const allContexts = collectActiveTankContexts(service, { catalog, tanks });
   const byTank = new Map();
   for (const item of active) {
     const tank = service.resolveTankForTarget({ connectionId: item.connection_id, engineId: item.engine_id, catalog, tanks });
     if (!tank || byTank.has(tank.id)) continue;
-    const quota = projectTankQuota(service.windowSamples, tank);
-    const activity = service.activitySinceEvalByTank.get(tank.id) || { acceleratedCalls: 0, userMessages: 0, lastAtMs: 0 };
-    const allContexts = collectGroupedActiveTankContexts(service, catalog, tanks);
     const sharedInfo = allContexts.find(c => c.tank_id === tank.id);
     byTank.set(tank.id, {
       tank_id: tank.id,
-      quota,
-      primary_room_id: roomId,
-      primary_setting: {
-        id: item.id,
-        revision: item.revision,
-        speed: item.speed,
-        label: item.label,
-        scope_kind: item.scope_kind,
-        model_id: item.model_id,
-        source: item.source || 'user',
-        keep_on_ack: service.store.get(speedSettingRecords, item.id)?.keep_on_ack || null,
-      },
+      quota: sharedInfo?.quota || projectTankQuota(service.windowSamples, tank),
+      room_id: roomId,
       shared_accelerated_room_count: sharedInfo?.shared_accelerated_room_count || 1,
       shared_accelerated_scope_count: sharedInfo?.shared_accelerated_scope_count || active.length,
-      activity: { ...activity },
+      activity: sharedInfo?.activity || { acceleratedCalls: 0, userMessages: 0, lastAtMs: 0 },
     });
   }
   return [...byTank.values()];
 }
 
-function collectGroupedActiveTankContexts(service, catalog, tanks, resetWindowsByTank = new Map()) {
-  const grouped = new Map(); // tankId -> { tank, scopes: [] }
+function collectLiveCodexRoomsWithoutOverride(service) {
+  const activeSessions = service.activeSessionRecords() || [];
+  const seen = new Set();
+  const rooms = [];
+  for (const sess of activeSessions) {
+    if (!sess || sess.authority_revoked) continue;
+    const eng = sess.work_engine?.id || sess.engine;
+    if (eng !== 'codex' || !LIVE_SESSION_STATUSES.has(sess.status)) continue;
+    const rid = sess.origin_room?.id || (sess.space?.kind === 'room' ? sess.space.id : null);
+    if (!rid || seen.has(rid)) continue;
+    seen.add(rid);
+    const room = service.store.get('rooms', rid);
+    if (!room || room.archivedAt) continue;
+    const engSettingId = speedSettingId({ roomId: rid, scopeKind: 'room_engine', engineId: 'codex' });
+    const existingOverride = service.store.get(speedSettingRecords, engSettingId);
+    if (existingOverride?.override_inherited || existingOverride?.active) continue;
+    rooms.push({ room_id: rid, room_name: room.name || rid.slice(0, 8) });
+  }
+  return rooms;
+}
+
+/**
+ * Collect platform Tank-level global acceleration contexts.
+ * - Explicit active room/task settings are grouped by Tank without electing any drifting primary room.
+ * - Machine-wide codex/config.toml acceleration is surfaced as a persistent Tank-level fact
+ *   (`inherited_codex_speed`) rather than a transient virtual per-room setting, eliminating
+ *   `no_active_speed` ping-pong when individual Codex sessions end.
+ */
+export function collectActiveTankContexts(service, { catalog: catalogInput = null, tanks: tanksInput = null, resetWindowsByTank = new Map() } = {}) {
+  let catalog = catalogInput;
+  if (!catalog) {
+    try { catalog = service.models.catalog(); } catch { return []; }
+  }
+  const tanks = Array.isArray(tanksInput)
+    ? tanksInput
+    : service.models.buildQuotaTanks(catalog, service.engines?.available?.() || []);
+
+  const grouped = new Map(); // tankId -> { tank, scopes: [], inheritedCodex: null }
   const seenScopeIds = new Set();
-  const addScope = (tank, setting, room) => {
-    if (!tank || !setting || seenScopeIds.has(setting.id)) return;
-    seenScopeIds.add(setting.id);
+  const ensureBucket = tank => {
+    if (!tank) return null;
     let bucket = grouped.get(tank.id);
-    if (!bucket) { bucket = { tank, scopes: [] }; grouped.set(tank.id, bucket); }
-    bucket.scopes.push({ setting, room });
+    if (!bucket) { bucket = { tank, scopes: [], inheritedCodex: null }; grouped.set(tank.id, bucket); }
+    return bucket;
   };
 
-  // 1. Explicit active saved settings
+  // 1. Explicit active saved settings across all non-archived rooms
+  const tasks = service.getTasks?.();
   for (const s of service.listSettings({ activeOnly: true })) {
     const room = service.store.get('rooms', s.room_id);
     if (!room || room.archivedAt) continue;
+    if (s.scope_kind === 'task_engine' && s.task_id && tasks) {
+      const taskRec = tasks.get?.(s.task_id);
+      if (taskRec && ['completed', 'cancelled'].includes(taskRec.status)) continue;
+    }
+    if (seenScopeIds.has(s.id)) continue;
     const tank = service.resolveTankForTarget({ connectionId: s.connection_id, engineId: s.engine_id, catalog, tanks });
-    addScope(tank, s, room);
+    const bucket = ensureBucket(tank);
+    if (!bucket) continue;
+    seenScopeIds.add(s.id);
+    bucket.scopes.push({ setting: s, room });
   }
 
-  // 2. Rooms actively running Codex under machine-wide inherited config.toml Fast/Ultra (not overridden)
+  // 2. Machine-wide inherited Codex config.toml acceleration as a Tank-level fact (NOT a transient room setting)
   const inherited = readLocalCodexInheritedSpeed();
   if (inherited && isAcceleratedSpeed(inherited.speed)) {
     const codexTank = service.resolveTankForTarget({ engineId: 'codex', catalog, tanks });
-    if (codexTank) {
-      const activeSessions = service.activeSessionRecords() || [];
-      const activeCodexRoomIds = new Set();
-      for (const sess of activeSessions) {
-        if (!sess || sess.authority_revoked) continue;
-        const eng = sess.work_engine?.id || sess.engine;
-        if (eng !== 'codex' || !LIVE_SESSION_STATUSES.has(sess.status)) continue;
-        const rid = sess.origin_room?.id || (sess.space?.kind === 'room' ? sess.space.id : null);
-        if (rid) activeCodexRoomIds.add(rid);
-      }
-      for (const rid of activeCodexRoomIds) {
-        const room = service.store.get('rooms', rid);
-        if (!room || room.archivedAt) continue;
-        const engSettingId = speedSettingId({ roomId: rid, scopeKind: 'room_engine', engineId: 'codex' });
-        const existingOverride = service.store.get(speedSettingRecords, engSettingId);
-        if (existingOverride?.override_inherited || existingOverride?.active) continue;
-        addScope(codexTank, {
-          id: engSettingId,
-          room_id: rid,
-          scope_kind: 'room_engine',
-          engine_id: 'codex',
-          connection_id: null,
-          model_id: service.models?.engineTiers?.('codex')?.standard?.model || null,
-          speed: inherited.speed,
-          label: speedDisplayLabel(inherited.speed),
-          source: 'engine_config',
-          revision: 0,
-          updated_at: new Date().toISOString(),
-          keep_on_ack: null,
-        }, room);
-      }
+    const bucket = ensureBucket(codexTank);
+    if (bucket) {
+      bucket.inheritedCodex = {
+        speed: inherited.speed,
+        label: speedDisplayLabel(inherited.speed),
+        source: 'engine_config',
+        model_id: service.models?.engineTiers?.('codex')?.standard?.model || null,
+        active_codex_rooms: collectLiveCodexRoomsWithoutOverride(service),
+      };
     }
   }
 
   return describeActiveTanks(service, grouped, resetWindowsByTank);
 }
 
+export function resolveLegacySpeedQuotaTensions(service) {
+  const field = service.getField?.();
+  if (!field) return 0;
+  let closed = 0;
+  try {
+    const openSpeedTensions = field.listTensions({
+      actor: { kind: 'user', id: 'user' },
+      domain: 'room.work',
+      tension_type: 'interaction',
+    }).filter(t => String(t.subject || '').startsWith('speed:quota:'));
+    for (const t of openSpeedTensions) {
+      try {
+        field.resolveTension(t.id, t.revision, { kind: 'platform', id: 'platform' }, '额度监控已升级为平台 Tank 层直连评估');
+        closed++;
+      } catch {}
+    }
+  } catch {}
+  return closed;
+}
+
 export function onQuotaUpdated(service, tanksInput = null) {
+  resolveLegacySpeedQuotaTensions(service);
   let catalog;
   try { catalog = service.models.catalog(); } catch { return []; }
   const tanks = Array.isArray(tanksInput)
@@ -134,7 +166,7 @@ export function onQuotaUpdated(service, tanksInput = null) {
     for (const w of windows) {
       const rem = Number(w.remainingPercent);
       if (!Number.isFinite(rem)) continue;
-      const key = `${w.limitId || 'default'}:${w.durationMinutes || 0}`;
+      const key = windowKeyOf(w);
       const resetsAt = w.resetsAt || null;
       const prev = byWin.get(key);
       if (!prev) {
@@ -162,76 +194,116 @@ export function onQuotaUpdated(service, tanksInput = null) {
   }
 
   // Withdraw open advice automatically ONLY when every tracked window on the tank naturally reset
-  // (if only the short 5h window reset while weekly did not, keep weekly advice and let tension re-evaluate!)
+  // (if only the short 5h window reset while weekly did not, keep weekly advice and let QuotaAdvisor re-evaluate!)
   for (const [tankId, resetKeys] of resetWindowsByTank.entries()) {
     const totalWins = totalWindowsByTank.get(tankId) || 0;
     const allWindowsReset = totalWins > 0 && resetKeys.size >= totalWins;
     if (!allWindowsReset) continue;
-    for (const adv of service.listAdvice({ status: 'open' })) {
-      if (adv.tank_id === tankId) {
-        settleAdvice(service, adv, 'withdrawn', '额度窗口已自然重置，旧建议已撤回');
-        service.emit('inference_speed', { roomId: adv.room_id, adviceId: adv.id });
-        service.emit('room', { id: adv.room_id });
+    for (const adv of service.listAdvice({ tankId, status: 'open' })) {
+      settleAdvice(service, adv, 'withdrawn', '额度窗口已自然重置，旧建议已撤回');
+      const roomsToEmit = new Set([adv.room_id, summonHubRoomId, ...(adv.affected_room_ids || [])].filter(Boolean));
+      for (const rid of roomsToEmit) {
+        service.emit('inference_speed', { roomId: rid, adviceId: adv.id });
+        service.emit('room', { id: rid });
       }
     }
   }
 
-  return collectGroupedActiveTankContexts(service, catalog, tanks, resetWindowsByTank);
+  return collectActiveTankContexts(service, { catalog, tanks, resetWindowsByTank });
 }
 
 function describeActiveTanks(service, grouped, resetWindowsByTank) {
   const contexts = [];
-  for (const [tankId, { tank, scopes }] of grouped.entries()) {
+  for (const [tankId, { tank, scopes, inheritedCodex }] of grouped.entries()) {
     const quota = projectTankQuota(service.windowSamples, tank);
     const activity = service.activitySinceEvalByTank.get(tankId) || { acceleratedCalls: 0, userMessages: 0, lastAtMs: 0 };
+    const persisted = service.getTankState(tankId);
     const resetCardSig = quota.reset_credits.status === 'known'
       ? `${quota.reset_credits.availableCount}:${quota.reset_credits.credits.map(c => `${c.resetType}:${c.expiresAt || ''}:${c.status}`).sort().join(',')}`
       : 'unknown';
-    const prevResetCardSig = service.lastResetCreditsSigByTank.get(tankId);
-    const resetCreditsChanged = prevResetCardSig !== undefined && prevResetCardSig !== resetCardSig;
-    service.lastResetCreditsSigByTank.set(tankId, resetCardSig);
+    const prevResetCardSig = persisted?.last_reset_credits_sig;
+    const resetCreditsChanged = prevResetCardSig !== undefined && prevResetCardSig !== null && prevResetCardSig !== resetCardSig;
 
     const winSig = quota.windows.map(w => {
       const anchoredReset = anchoredWindowReset(service.windowSamples, tankId, w);
-      return `${w.limit_id}:${w.duration_minutes}:${w.remaining_percent}:${anchoredReset}`;
+      return `${w.window_key || windowKeyOf(w)}:${w.remaining_percent}:${anchoredReset}`;
     }).join('|');
-    // Privacy-safe fingerprint: do NOT embed other rooms' setting/task/credit IDs
-    const scopeSig = scopes.map(({ setting }) => `${setting.scope_kind}:${setting.speed}:r${setting.revision}:${setting.keep_on_ack?.acked_at || ''}`).sort().join('|');
-    const snapshotSig = `${winSig}||${resetCardSig}||${quota.balance_label || ''}||${scopes.length}||${scopeSig}`;
-    const prevSig = service.lastEvaluatedSigByTank.get(tankId);
+    const scopeSig = scopes
+      .map(({ setting }) => `${setting.scope_kind}:${setting.speed}:r${setting.revision}:${setting.keep_on_ack?.acked_at || ''}`)
+      .sort()
+      .join('|');
+    const inheritedSig = inheritedCodex ? `inherited:${inheritedCodex.speed}` : '';
+    const snapshotSig = `${winSig}||${resetCardSig}||${quota.balance_label || ''}||${scopes.length}||${scopeSig}||${inheritedSig}`;
+    const prevSig = persisted?.last_evaluated_sig || null;
     const resetWins = resetWindowsByTank.get(tankId);
+    const resetWindowKeys = resetWins?.size ? [...resetWins] : [];
     const resetWindowNames = resetWins?.size
-      ? quota.windows.filter(w => resetWins.has(`${w.limit_id || 'default'}:${w.duration_minutes || 0}`)).map(w => w.name || w.label)
+      ? quota.windows.filter(w => resetWins.has(w.window_key || windowKeyOf(w))).map(w => w.name || w.label)
       : [];
-    const hasActivity = activity.acceleratedCalls > 0 || activity.userMessages > 0 || Boolean(resetWins?.size) || resetCreditsChanged;
-    const changed = snapshotSig !== prevSig;
 
-    const sortedScopes = [...scopes].sort((a, b) => String(b.setting.updated_at || '').localeCompare(String(a.setting.updated_at || '')));
-    const primary = sortedScopes[0];
-    const distinctRoomIds = [...new Set(scopes.map(s => s.setting.room_id))];
+    const activeScopes = scopes.map(({ setting, room }) => ({
+      id: setting.id,
+      room_id: setting.room_id,
+      room_name: room?.name || setting.room_id.slice(0, 8),
+      scope_kind: setting.scope_kind,
+      engine_id: setting.engine_id || null,
+      connection_id: setting.connection_id || null,
+      model_id: setting.model_id || null,
+      task_id: setting.task_id || null,
+      task_title: setting.task_title || null,
+      speed: setting.speed,
+      label: setting.label || speedDisplayLabel(setting.speed),
+      source: setting.source || 'user',
+      revision: setting.revision || 1,
+      eligibility: setting.eligibility || 'eligible',
+      last_result_status: setting.last_result?.status || null,
+      updated_at: setting.updated_at || null,
+      keep_on_ack: setting.keep_on_ack || null,
+    }));
+
+    const roomBuckets = new Map();
+    for (const sc of activeScopes) {
+      let rb = roomBuckets.get(sc.room_id);
+      if (!rb) { rb = { room_id: sc.room_id, room_name: sc.room_name, scopes: [] }; roomBuckets.set(sc.room_id, rb); }
+      rb.scopes.push(sc);
+    }
+    const activeRooms = [...roomBuckets.values()].map(rb => ({
+      room_id: rb.room_id,
+      room_name: rb.room_name,
+      scope_count: rb.scopes.length,
+      scopes: rb.scopes.map(sc => ({ id: sc.id, scope_kind: sc.scope_kind, speed: sc.speed, label: sc.label, task_title: sc.task_title })),
+    }));
+    const downgraded = activeScopes.some(sc => sc.last_result_status === 'downgraded_standard');
+    const openAdvice = service.listAdvice({ tankId, status: 'open' }).map(a => ({
+      id: a.id,
+      scope: a.scope || 'room',
+      surface: a.surface,
+      headline: a.headline,
+      message: a.message,
+      recommended_action: a.recommended_action,
+      context_signature: a.context_signature,
+      created_at: a.created_at,
+    }));
 
     contexts.push({
       tank_id: tankId,
       quota,
       snapshot_signature: snapshotSig,
-      changed,
-      has_activity: hasActivity,
+      reset_credits_sig: resetCardSig,
+      changed: snapshotSig !== prevSig,
       reset_detected: Boolean(resetWins?.size),
+      reset_window_keys: resetWindowKeys,
       reset_window_names: resetWindowNames,
       reset_credits_changed: resetCreditsChanged,
-      primary_room_id: primary.setting.room_id,
-      primary_setting: {
-        id: primary.setting.id,
-        revision: primary.setting.revision,
-        speed: primary.setting.speed,
-        label: primary.setting.label,
-        scope_kind: primary.setting.scope_kind,
-        model_id: primary.setting.model_id,
-        source: primary.setting.source || 'user',
-        keep_on_ack: primary.setting.keep_on_ack || null,
-      },
-      shared_accelerated_room_count: distinctRoomIds.length,
-      shared_accelerated_scope_count: scopes.length,
+      downgraded,
+      active_scopes: activeScopes,
+      active_rooms: activeRooms,
+      inherited_codex_speed: inheritedCodex,
+      shared_accelerated_room_count: activeRooms.length + (inheritedCodex ? inheritedCodex.active_codex_rooms.filter(r => !roomBuckets.has(r.room_id)).length : 0),
+      shared_accelerated_scope_count: activeScopes.length + (inheritedCodex ? 1 : 0),
+      tank_keep_on_ack: persisted?.keep_on_ack || null,
+      previous_watchpoint: persisted?.watchpoint || null,
+      open_advice: openAdvice,
       activity: { ...activity },
     });
   }

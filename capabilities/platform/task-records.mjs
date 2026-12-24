@@ -1,4 +1,5 @@
 import { sessionRecords } from './executions.mjs';
+import { supervisorRecords } from './tension-supervisor.mjs';
 import { normalizeGate } from './task-plan.mjs';
 
 export const taskRecords = 'room-tasks';
@@ -21,21 +22,37 @@ export function createTaskQueries(db) {
     WHERE kind='platform-sessions' AND json_extract(data,'$.task_id')=?
     UNION ALL SELECT ${times} FROM json_each(?) AS linked JOIN records ON records.kind='platform-sessions' AND records.id=linked.value`);
   const watchdogTasks = db.prepare(`SELECT data FROM records WHERE kind='room-tasks'
-    AND json_extract(data,'$.status') IN ('active','waiting','completed','cancelled')
+    AND (
+      json_extract(data,'$.status') IN ('active','waiting')
+      OR (json_extract(data,'$.status') IN ('completed','cancelled') AND json_extract(data,'$.panel_hidden_at') IS NULL)
+    )
     ORDER BY created_at,rowid`);
   return { pendingDelivery, roomPendingDeliveries, taskSessionTimes, watchdogTasks };
 }
 
-// Collapse nested tasks first so normalization only sees surviving goals.
+// Collapse nested legacy tasks, preserve terminal goals (no physical deletion), and restore
+// formal tasks previously deleted into work-cases as panel-hidden terminal records.
 export function migrateTaskRecords(store, hasLiveSessions) {
   const nowIso = new Date().toISOString();
   const all = store.list(taskRecords);
   const byId = new Map(all.map(t => [t.id, t]));
 
   for (const task of all) {
-    if (task.status === 'stopped' || task.status === 'cancelled' || task.auto_created === true) {
+    if (task.auto_created === true) {
       store.remove(taskRecords, task.id);
       byId.delete(task.id);
+      continue;
+    }
+    if (task.status === 'stopped') {
+      const terminalAt = task.terminal_at || task.updated_at || nowIso;
+      const updated = store.save(taskRecords, {
+        id: task.id,
+        status: 'cancelled',
+        terminal_at: terminalAt,
+        panel_hidden_at: task.panel_hidden_at || terminalAt,
+        updated_at: nowIso,
+      });
+      byId.set(task.id, updated);
       continue;
     }
     if (task.parent_id) {
@@ -73,6 +90,102 @@ export function migrateTaskRecords(store, hasLiveSessions) {
     }
   }
   for (const task of byId.values()) normalizeStoredTask(store, task, nowIso);
+
+  // One-time idempotent backfill: restore formal tasks that were previously deleted from room-tasks
+  // on completion/cancellation, while leaving standalone session_* execution facts untouched.
+  // Recover any surviving task-bound rejected_routes from TensionSupervisor ledgers as well as work-cases!
+  const supervisorRejectedByTask = new Map();
+  for (const supRec of (store.list(supervisorRecords) || [])) {
+    const routes = Array.isArray(supRec?.ledger?.rejected_routes) ? supRec.ledger.rejected_routes : [];
+    for (const r of routes) {
+      if (!r || typeof r.route !== 'string' || !r.route.trim() || !r.task_id) continue;
+      const tid = String(r.task_id).trim();
+      let list = supervisorRejectedByTask.get(tid);
+      if (!list) { list = []; supervisorRejectedByTask.set(tid, list); }
+      list.push({
+        route: r.route.trim(),
+        scope: r.scope || null,
+        reason: r.reason || null,
+        reconsider_if: r.reconsider_if || null,
+        recorded_by: 'tension_supervisor',
+        updated_at: supRec.updated_at || nowIso,
+      });
+    }
+  }
+
+  const workCases = store.list('work-cases') || [];
+  for (const wc of workCases) {
+    if (!wc || wc.deleted) continue;
+    const goalId = typeof wc.goal_id === 'string' ? wc.goal_id.trim() : '';
+    if (!goalId || goalId.startsWith('session_') || byId.has(goalId)) continue;
+    const roomId = wc.room_id || null;
+    if (!roomId || !store.get('rooms', roomId)) continue;
+    const terminalStatus = (wc.terminal_status === 'cancelled' || wc.terminal_status === 'stopped')
+      ? 'cancelled'
+      : 'completed';
+    const terminalAt = wc.archived_at || wc.updated_at || wc.created_at || nowIso;
+    const stepsSource = Array.isArray(wc.steps_snapshot) && wc.steps_snapshot.length
+      ? wc.steps_snapshot
+      : (Array.isArray(wc.steps) ? wc.steps : []);
+    // Merge any recoverable rejected routes from the work-case itself and from TensionSupervisor ledger
+    const recoveredRouteMap = new Map();
+    const addRecoveredRoute = r => {
+      if (!r || typeof r.route !== 'string' || !r.route.trim()) return;
+      const key = `${r.route.trim().toLowerCase()}::${String(r.scope || '').trim().toLowerCase()}`;
+      if (!recoveredRouteMap.has(key)) recoveredRouteMap.set(key, r);
+    };
+    for (const r of (Array.isArray(wc.rejected_routes) ? wc.rejected_routes : [])) addRecoveredRoute(r);
+    for (const r of (supervisorRejectedByTask.get(goalId) || [])) addRecoveredRoute(r);
+    for (const [tid, list] of supervisorRejectedByTask.entries()) {
+      if (tid !== goalId && (goalId.startsWith(tid) || tid.startsWith(goalId)) && Math.min(tid.length, goalId.length) >= 8) {
+        for (const r of list) addRecoveredRoute(r);
+      }
+    }
+    const restored = store.save(taskRecords, {
+      id: goalId,
+      room_id: roomId,
+      title: wc.title || 'Historical Goal',
+      intent: wc.intent || 'execute',
+      done_criteria: wc.done_criteria || '',
+      goal_revision: wc.goal_revision || 1,
+      source_kind: wc.source_kind || 'user',
+      ...(wc.mandate_id ? { mandate_id: wc.mandate_id } : {}),
+      ...(wc.mandate_version != null ? { mandate_version: wc.mandate_version } : {}),
+      active_constraints: Array.isArray(wc.active_constraints) ? wc.active_constraints : [],
+      execution_preferences: wc.execution_preferences && typeof wc.execution_preferences === 'object' ? wc.execution_preferences : null,
+      rejected_routes: [...recoveredRouteMap.values()],
+      ...(Array.isArray(wc.constraint_changes) && wc.constraint_changes.length ? { constraint_changes: wc.constraint_changes } : {}),
+      status: terminalStatus,
+      status_label: null,
+      terminal_at: terminalAt,
+      panel_hidden_at: terminalAt,
+      gate: null,
+      auto_created: false,
+      owner_bot_id: wc.owner_bot_id || null,
+      origin_message_id: wc.origin_message_id || wc.goal_origin_message_id || null,
+      ...(wc.goal_origin_message_id ? { goal_origin_message_id: wc.goal_origin_message_id } : {}),
+      ...(wc.trigger_message_id ? { trigger_message_id: wc.trigger_message_id } : {}),
+      ...(wc.original_request_snapshot ? { original_request_snapshot: wc.original_request_snapshot } : {}),
+      session_ids: Array.isArray(wc.session_ids) ? wc.session_ids : [],
+      steps: stepsSource.map((s, idx) => ({
+        id: s?.id || `s${idx + 1}`,
+        title: s?.title || `Stage ${idx + 1}`,
+        owner: s?.owner ?? null,
+        status: terminalStatus === 'completed'
+          ? (s?.status === 'skipped' ? 'skipped' : 'done')
+          : (s?.status || 'pending'),
+        updated_at: terminalAt,
+      })),
+      live_summary: '',
+      milestones: [],
+      alert: null,
+      waiting_reason: null,
+      revision: wc.revision || 1,
+      created_at: wc.created_at || terminalAt,
+      updated_at: wc.updated_at || terminalAt,
+    });
+    byId.set(goalId, restored);
+  }
 }
 
 function normalizeStoredTask(store, task, nowIso) {
@@ -118,6 +231,16 @@ function normalizeStoredTask(store, task, nowIso) {
       dirty = true;
     }
   }
+  if (nextStatus === 'completed' || nextStatus === 'cancelled') {
+    if (!task.terminal_at) {
+      patch.terminal_at = task.updated_at || nowIso;
+      dirty = true;
+    }
+    if (nextStatus === 'cancelled' && !task.panel_hidden_at) {
+      patch.panel_hidden_at = task.terminal_at || task.updated_at || nowIso;
+      dirty = true;
+    }
+  }
   if (!Number.isSafeInteger(task.goal_revision) || task.goal_revision < 1) {
     patch.goal_revision = 1;
     dirty = true;
@@ -133,6 +256,7 @@ export function queryLiveSessions(store, task, activeSessions) {
     const out = [];
     for (const s of activeSessions) {
       if (!s || seen.has(s.id)) continue;
+      if (s.internal_deep_discuss === true) continue;
       if (!LIVE_SESSION_STATUSES.has(s.status) || s.authority_revoked || s.control?.state !== 'active') continue;
       if (s.task_id !== task.id && !(linkedSet && linkedSet.has(s.id))) continue;
       seen.add(s.id);
@@ -142,7 +266,9 @@ export function queryLiveSessions(store, task, activeSessions) {
   }
   const rows = store.db.prepare(`SELECT data FROM records INDEXED BY session_status WHERE kind='platform-sessions'
     AND json_extract(data,'$.status') IN (${[...LIVE_SESSION_STATUSES].map(() => '?').join(',')})
-    AND NOT COALESCE(json_extract(data,'$.authority_revoked'),0) AND json_extract(data,'$.control.state')='active'
+    AND NOT COALESCE(json_extract(data,'$.authority_revoked'),0)
+    AND NOT COALESCE(json_extract(data,'$.internal_deep_discuss'),0)
+    AND json_extract(data,'$.control.state')='active'
     AND (json_extract(data,'$.task_id')=? OR id IN (SELECT value FROM json_each(?)))`)
     .all(...LIVE_SESSION_STATUSES, task.id, JSON.stringify(linked));
   const seen = new Set();

@@ -205,7 +205,11 @@ function wakeForPresence({ nerves, type, activeRoomId, nowMs, eventRoomId }) {
     if (t.meta?.attention_surface === true || String(t.subject || '').startsWith('room:lifecycle:')) return false;
     const hasFreshEvidence = (t.evidence_version || 1) > (t.processed_evidence_version || 0);
     const hasReactivation = Array.isArray(t.pending_reactivation_signals) && t.pending_reactivation_signals.length > 0;
-    const nextMs = t.next_check_at ? Date.parse(t.next_check_at) : 0;
+    const rawNext = t.next_check_at || t.check_state?.next_check_at || null;
+    const nextMs = rawNext ? Date.parse(rawNext) : 0;
+    const deferredUntilFuture = Number.isFinite(nextMs) && nextMs > nowMs;
+    // Unified attention admission gate: never shatter an active next_check_at unless genuinely newer evidence or a reactivation signal arrived.
+    if (deferredUntilFuture && !hasFreshEvidence && !hasReactivation) return false;
     const dueCheck = Number.isFinite(nextMs) && nextMs > 0 && nextMs <= nowMs;
     // Only let low-energy quiet items sleep when they have NO new evidence, NO reactivation signal, and are NOT due
     if (t.effective_energy < 0.25 && !hasFreshEvidence && !hasReactivation && !dueCheck) return false;

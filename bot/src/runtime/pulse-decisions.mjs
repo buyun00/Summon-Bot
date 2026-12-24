@@ -45,14 +45,23 @@ function defer({ glance, bot, event, finishRoute, parsed, latestTension, sourceK
   const delayMin = Number.isFinite(requestedMin) && requestedMin >= 5
     ? Math.min(24 * 60 * 7, Math.round(requestedMin))
     : backoffMinutesFor(nextCount);
+  const nextCheckAt = new Date(Date.now() + delayMin * 60_000).toISOString();
   glance.platform.field.updateCheckState(latestTension.id, {
     last_checked_at: new Date().toISOString(),
-    next_check_at: new Date(Date.now() + delayMin * 60_000).toISOString(),
+    next_check_at: nextCheckAt,
     no_progress_count: nextCount,
     check_outcome: isActiveWait ? 'active_wait' : 'no_change',
     ...(waitReason !== undefined ? { wait_reason: waitReason } : {}),
     ...(reactConds && reactConds.length ? { reactivation_conditions: reactConds } : {}),
     decay_energy: !isActiveWait,
+  });
+  // Advance processed_evidence_version atomically with defer so presence transitions (focus_return / room_entered)
+  // respect next_check_at unless genuinely newer evidence arrives.
+  glance.platform.field.markConsidered?.(latestTension.id, {
+    processedEvidenceVersion: latestTension.evidence_version || 1,
+    nextCheckAt,
+    clearPendingSignals: true,
+    releaseCognitiveOwner: false,
   });
   glance.platform.deliveries.recordAutonomousWake(bot.id, sourceKey, event.fingerprint || '', {
     mode: 'glance',
@@ -157,9 +166,16 @@ function wakeMain({ glance, inbox, bot, route, finishRoute, isHandoff, isOnboard
   if (effectiveMode === 'room') {
     const roomCheck = glance.platform.nerves?.canSendProactiveRoomMessage?.(latestTension.room_id, latestTension);
     if (roomCheck && !roomCheck.allowed) {
+      const nextCheckAt = new Date(Date.now() + 60 * 60_000).toISOString();
       glance.platform.field.updateCheckState(latestTension.id, {
         last_checked_at: new Date().toISOString(),
-        next_check_at: new Date(Date.now() + 60 * 60_000).toISOString(),
+        next_check_at: nextCheckAt,
+      });
+      glance.platform.field.markConsidered?.(latestTension.id, {
+        processedEvidenceVersion: latestTension.evidence_version || 1,
+        nextCheckAt,
+        clearPendingSignals: true,
+        releaseCognitiveOwner: false,
       });
       finishRoute('processed', { pulse_glance_decision: 'defer' });
       return;

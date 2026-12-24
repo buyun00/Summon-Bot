@@ -73,7 +73,12 @@ export function recordChatResult(service, {
 
   if (isAcceleratedSpeed(requestedSpeed)) {
     const tank = service.resolveTankForTarget({ connectionId });
-    if (tank) recordTankActivity(service.activitySinceEvalByTank, tank.id, { acceleratedCalls: 1 });
+    if (tank) {
+      recordTankActivity(service.activitySinceEvalByTank, tank.id, { acceleratedCalls: 1 });
+      if (status === 'downgraded_standard') {
+        try { service.onDowngradeObserved?.(tank.id); } catch {}
+      }
+    }
   }
   service.emit('inference_speed', { roomId, settingId });
   service.emit('room', { id: roomId });
@@ -127,7 +132,13 @@ export function recordEngineResult(service, {
   const effSpeed = requestedSpeed || normalizeSpeed(inheritedWireValue);
   if (isAcceleratedSpeed(effSpeed)) {
     const tank = service.resolveTankForTarget({ engineId });
-    if (tank) recordTankActivity(service.activitySinceEvalByTank, tank.id, { acceleratedCalls: 1 });
+    if (tank) {
+      recordTankActivity(service.activitySinceEvalByTank, tank.id, { acceleratedCalls: 1 });
+      const latestStatus = setting && service.store.get(speedSettingRecords, targetId)?.last_result?.status;
+      if (latestStatus === 'downgraded_standard') {
+        try { service.onDowngradeObserved?.(tank.id); } catch {}
+      }
+    }
   }
 }
 
@@ -146,6 +157,10 @@ export function onTaskEnded(service, roomId, taskId, status = 'completed') {
       closed_reason: `task_${status}`,
     });
     withdrawAdviceForSetting(service, item.id, 'task_ended');
+    try {
+      const tank = service.resolveTankForTarget({ connectionId: item.connection_id, engineId: item.engine_id });
+      if (tank?.id) service.reconcileTankAdviceAfterClear?.(tank.id);
+    } catch {}
   }
   service.emit('inference_speed', { roomId });
   service.emit('room', { id: roomId });
@@ -169,6 +184,10 @@ export function onSessionEnded(service, session) {
       closed_reason: 'session_ended',
     });
     withdrawAdviceForSetting(service, item.id, 'session_ended');
+    try {
+      const tank = service.resolveTankForTarget({ connectionId: item.connection_id, engineId: item.engine_id });
+      if (tank?.id) service.reconcileTankAdviceAfterClear?.(tank.id);
+    } catch {}
   }
   service.emit('inference_speed', { roomId });
   service.emit('room', { id: roomId });

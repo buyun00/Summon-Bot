@@ -74,16 +74,16 @@ test('scope checks precede lookup, skill paths retain the explicit capability fa
     { ref: { kind: 'capability', id: 'demo' }, id: 'demo', path: 'SKILL.md' });
 });
 
-test('archived task needs feedback to reopen, and current objections block a bot completion', t => {
-  const { platform, update, tasks, log } = fixture(t);
-  const archived = {
-    goal_id: 'task-01', title: 'Reopen', room_id: 'r', terminal_status: 'completed', revision: 5,
-    steps_snapshot: [{ id: 'phase', title: 'First', owner: lead.id, status: 'in_progress' }],
-  };
-  platform.cognitionStore.getWorkCase = () => archived;
-  assert.throws(() => update({ task_id: 'task-01' }), { code: 'task_already_completed' });
+test('completed task needs feedback to reopen in place, and current objections block a bot completion', t => {
+  const { platform, store, update, tasks, log } = fixture(t);
+  store.save('room-tasks', {
+    id: 'task-01', title: 'Reopen', room_id: 'r', status: 'completed', revision: 5, goal_revision: 1,
+    steps: [{ id: 'phase', title: 'First', owner: lead.id, status: 'in_progress' }],
+    panel_hidden_at: '2026-01-03T12:00:00.000Z',
+  });
+  assert.throws(() => update({ task_id: 'task-01', live_summary: 'ping' }), { code: 'task_already_completed' });
   const reopened = update({ task_id: 'task-01', reopen_reason: 'revise' });
-  assert.deepEqual([reopened.id, reopened.revision, reopened.steps[0].id], ['task-01', 6, 'phase']);
+  assert.deepEqual([reopened.id, reopened.revision, reopened.goal_revision, reopened.steps[0].id], ['task-01', 6, 2, 'phase']);
   platform.cognitionStore.listDecisions = () => [
     { id: 'conflict', decision_type: 'proposal', stop_epoch: 4, proposal_status: 'contested' },
   ];

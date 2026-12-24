@@ -94,85 +94,8 @@ export function onConnectionChanged(nerves, connectionId, { reason = 'updated' }
   return { connection_id: connectionId, reason };
 }
 
-function postSpeedQuotaTension(nerves, ctx, { triggerType = 'speed_quota_update', evidenceId = null, fingerprint = '', userMessageNote = '' } = {}) {
-  if (!ctx?.tank_id || !ctx.primary_room_id || !nerves.platform.field) return null;
-  const room = nerves.platform.store.get('rooms', ctx.primary_room_id);
-  if (!room || room.archivedAt) return null;
-
-  const nowMs = Date.now();
-  const quiet = nerves.isQuietHours(nowMs);
-  const subject = `speed:quota:${ctx.tank_id}`;
-
-  // Deduplicate across rooms sharing the same quota tank: resolve older room's tension when primary room shifts
-  try {
-    const existingSameTank = nerves.platform.field.listTensions({
-      actor: { kind: 'user', id: 'user' },
-      domain: 'room.work',
-      tension_type: 'interaction',
-    }).filter(t => t.subject === subject && (t.room_id || null) !== ctx.primary_room_id);
-    for (const old of existingSameTank) {
-      try {
-        nerves.platform.field.resolveTension(old.id, old.revision, { kind: 'platform', id: 'platform' }, '同一额度池主协调群已切换');
-      } catch {}
-    }
-  } catch {}
-
-  const summary = describeQuotaSignal(ctx, userMessageNote);
-
-  // Privacy-safe quota meta: strip raw credit IDs and never include other rooms' IDs or snapshot signatures
-  const safeQuota = ctx.quota ? {
-    ...ctx.quota,
-    reset_credits: ctx.quota.reset_credits ? {
-      ...ctx.quota.reset_credits,
-      credits: (ctx.quota.reset_credits.credits || []).map(({ id: _dropId, ...rest }) => rest),
-    } : ctx.quota.reset_credits,
-  } : null;
-
-  const tension = nerves.platform.field.postTension({
-    domain: 'room.work',
-    tension_type: 'interaction',
-    subject,
-    summary,
-    visibility: 'domain_private',
-    room_id: ctx.primary_room_id,
-    owner_hint: room.lead_bot_id || null,
-    needs_external_check: true,
-    check_hint: '核实实时额度、各窗口重置时间、重置卡状态与用户近期节奏，评估是否发布 panel 或 private_card 加速建议。',
-    evidence_refs: [{ kind: triggerType === 'speed_user_message' ? 'user_message' : 'external_event', id: evidenceId || `speed_quota:${ctx.tank_id}:${nowMs}` }],
-    energy: 0.72,
-    expires_in_hours: 12,
-    meta: {
-      speed_quota_context: {
-        tank_id: ctx.tank_id,
-        quota: safeQuota,
-        primary_setting: ctx.primary_setting,
-        shared_accelerated_room_count: ctx.shared_accelerated_room_count,
-        shared_accelerated_scope_count: ctx.shared_accelerated_scope_count,
-        reset_detected: Boolean(ctx.reset_detected),
-        reset_window_names: ctx.reset_window_names || [],
-        reset_credits_changed: Boolean(ctx.reset_credits_changed),
-        activity: ctx.activity,
-      },
-    },
-  }, { kind: 'platform', id: 'platform' });
-
-  if (!quiet) {
-    const targetBotId = nerves.resolveTargetBotForTension(tension);
-    if (targetBotId) {
-      nerves.triggerFieldActivate(targetBotId, tension, {
-        sourceKey: subject,
-        fingerprint: fingerprint || `t:${nowMs}`,
-        triggerType,
-      });
-    }
-  }
-  return tension;
-}
-
-const QUOTA_TENSION_MIN_GAP_MS = 10 * 60_000;
-
 export function onQuotaUsageUpdated(nerves) {
-  if (nerves.closed || nerves.platform.draining || !nerves.platform.field || !nerves.platform.inferenceSpeed) return [];
+  if (nerves.closed || nerves.platform.draining || !nerves.platform.inferenceSpeed) return [];
   let contexts = [];
   try {
     contexts = nerves.platform.inferenceSpeed.onQuotaUpdated() || [];
@@ -180,35 +103,22 @@ export function onQuotaUsageUpdated(nerves) {
     return [];
   }
   if (!contexts.length) return [];
-  if (!nerves.quotaTensionLastPostedAt) nerves.quotaTensionLastPostedAt = new Map();
+  const advisor = nerves.platform.runtime?.quotaAdvisor;
   const nowMs = Date.now();
-  const posted = [];
+  const dispatched = [];
   for (const ctx of contexts) {
-    if (!ctx?.tank_id || !ctx.primary_room_id) continue;
-    if (!ctx.changed || !ctx.has_activity) continue;
-    const lastMs = nerves.quotaTensionLastPostedAt.get(ctx.tank_id) || 0;
-    const bypassCooldown = Boolean(ctx.reset_detected || ctx.reset_credits_changed);
-    if (!bypassCooldown && (nowMs - lastMs) < QUOTA_TENSION_MIN_GAP_MS) {
-      // Do NOT call markTankEvaluated during cooldown so any quota drop is preserved and evaluated once cooldown expires.
-      continue;
+    if (!ctx?.tank_id) continue;
+    const evalRes = nerves.platform.inferenceSpeed.evaluateTankTrigger(ctx, nowMs);
+    if (!evalRes.trigger) continue;
+    if (advisor?.enqueueTank?.(ctx, evalRes.reasons)) {
+      dispatched.push({ tank_id: ctx.tank_id, reasons: evalRes.reasons });
     }
-    const tension = postSpeedQuotaTension(nerves, ctx, {
-      triggerType: 'speed_quota_update',
-      fingerprint: ctx.snapshot_signature,
-    });
-    if (tension) {
-      nerves.quotaTensionLastPostedAt.set(ctx.tank_id, nowMs);
-      posted.push(tension);
-    }
-    nerves.platform.inferenceSpeed.markTankEvaluated(ctx.tank_id, ctx.snapshot_signature);
   }
-  return posted;
+  return dispatched;
 }
 
 export function onAcceleratedRoomUserMessage(_nerves, _roomId, _message = null) {
-  // Do not spam speed:quota tensions & pulse_glance runs on every user chat message in an accelerated room.
-  // The user's message already wakes the lead Bot (which can inspect get_inference_speed on demand),
-  // while quota-level transitions are handled single-source by onQuotaUsageUpdated.
+  // Quota monitoring & advice run strictly at the platform Tank layer via QuotaAdvisor.
   return [];
 }
 
@@ -291,21 +201,4 @@ export function onWebhookSignal(nerves, webhook, payload, event = null) {
     nerves.platform.attentionScheduler?.propagateSignalToDormantItems?.(sig);
   } catch {}
   return tension;
-}
-
-function describeQuotaSignal(ctx, userMessageNote) {
-  const winSummary = (ctx.quota?.windows || [])
-    .map(w => `${w.label || w.name || '额度'}剩余 ${w.remaining_percent != null ? `${Math.round(w.remaining_percent)}%` : '未知'}${w.resets_at ? `(${w.resets_at}重置)` : ''}`)
-    .join('；');
-  const cardInfo = ctx.quota?.reset_credits?.status === 'known'
-    ? `；重置卡 ${ctx.quota.reset_credits.availableCount ?? 0} 张`
-    : '';
-  const sharedInfo = ctx.shared_accelerated_room_count > 1
-    ? `（另有 ${ctx.shared_accelerated_room_count - 1} 个群共用同一额度池开启了加速）`
-    : '';
-  const resetInfo = Array.isArray(ctx.reset_window_names) && ctx.reset_window_names.length
-    ? `（${ctx.reset_window_names.join('、')} 刚自然重置，请核实其余窗口是否仍需提醒）`
-    : '';
-  const summary = `${userMessageNote ? `${userMessageNote} ` : ''}本群开启了 ${ctx.primary_setting?.label || ctx.primary_setting?.speed || 'Fast'} 加速，当前额度：${winSummary || ctx.quota?.balance_label || '详见结构化上下文'}${cardInfo}${sharedInfo}${resetInfo}。请结合本群近期计划与各窗口节奏评估是否需要给用户轻提醒（绝不自动关闭加速或动用重置卡）。`;
-  return summary;
 }

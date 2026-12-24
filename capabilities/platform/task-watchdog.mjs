@@ -120,12 +120,19 @@ export function latestSessionFinish(query, task) {
   return latest;
 }
 
-export function pendingTaskDelivery(query, roomId, task) {
+export function pendingTaskDelivery(query, roomId, task, platform = null) {
   const sessionSet = new Set(task.session_ids || []);
   const pendingRows = query.all(roomId);
   for (const row of pendingRows) {
     const item = JSON.parse(row.data);
     if (item.room_id !== roomId) continue;
+    // Decouple main-task watchdog from background read-only deep research routes!
+    if (item.event_id && platform?.runtime?.deepEngineRunner?.ownsEvent?.(roomId, item.event_id)) continue;
+    const targetSessionId = item.target?.kind === 'session' ? item.target.id : (item.session_id || null);
+    if (targetSessionId) {
+      const sess = platform?.store?.get?.('platform-sessions', targetSessionId);
+      if (sess?.internal_deep_discuss === true) continue;
+    }
     if (item.task_id === task.id || item.parent_task_id === task.id) return true;
     if (item.target?.kind === 'session' && sessionSet.has(item.target.id)) return true;
     if (item.session_id && sessionSet.has(item.session_id)) return true;
@@ -134,12 +141,13 @@ export function pendingTaskDelivery(query, roomId, task) {
 }
 
 function cleanupCompleted(manager, room, task, nowMs) {
+  if (task.panel_hidden_at) return;
   const lastMs = Math.max(
-    Date.parse(task.updated_at || 0) || 0,
+    Date.parse(task.terminal_at || task.updated_at || 0) || 0,
     manager.latestTaskSessionFinishMs(task),
   );
   if (nowMs - lastMs >= COMPLETED_CLEAR_MS && !manager.taskHasLiveSessions(task)) {
-    manager.remove(room.id, task.id);
+    manager.hideFromPanel(room.id, task.id);
   }
 }
 
@@ -247,7 +255,7 @@ export function checkTaskWatchdog(manager, rows, nowMs, nowIso) {
     if (!room || room.mode !== 'group' || room.archivedAt) continue;
 
     if (task.status === 'cancelled') {
-      manager.remove(room.id, task.id);
+      if (!task.panel_hidden_at) manager.hideFromPanel(room.id, task.id);
       continue;
     }
     if (task.status === 'completed') {

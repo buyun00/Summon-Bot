@@ -131,6 +131,8 @@ export function resumeTask(platform, task, actor, goal_revision, revision) {
     id: task.id,
     status: 'active',
     status_label: null,
+    terminal_at: null,
+    panel_hidden_at: null,
     steps,
     alert: null,
     waiting_reason: null,

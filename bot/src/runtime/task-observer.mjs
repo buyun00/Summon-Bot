@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readHostProfile, summarizeMemoryCatalog } from '../../../capabilities/memory/store.mjs';
+import { hostProfilePath, readHostProfile, summarizeMemoryCatalog } from '../../../capabilities/memory/store.mjs';
 import { knowledgeIndexPath } from '../../../capabilities/knowledge/service.mjs';
 import { bindModel, boundModel, lowestThinkingLevel } from '../agent/model.mjs';
 import { textMessage } from '../context/projection.mjs';
@@ -150,7 +150,6 @@ export class TaskObserver {
     const leadId = this.platform.tasks?.stewardBotId?.(room) || room.lead_bot_id || null;
     const leadName = leadId ? (this.platform.actorLabel?.(leadId) || leadId) : null;
     const hostProfileSnap = readHostProfile(this.platform.dataRoot);
-    const hostProfile = hostProfileSnap.content.trim();
     const roomWs = this.platform.roomWorkspaces?.(roomId) || { roomWorkspace: null, attachedWorkspaces: [] };
     const attachedWsList = roomWs.attachedWorkspaces || [];
     const projectMemoryCatalog = summarizeMemoryCatalog(this.platform.dataRoot, 'room', { roomId });
@@ -187,16 +186,15 @@ export class TaskObserver {
       ...(hostExperienceCatalog.exists ? { host_experience_index: hostExperienceCatalog } : {}),
       ...(matchedProjectKnowledge.length ? { project_knowledge_index: matchedProjectKnowledge } : {}),
       knowledge_index_file: knowledgeIndexPath(this.platform.dataRoot),
-      ...(hostProfile ? {
-        host_red_lines: hostProfile,
-        host_profile_file: hostProfileSnap.file_path,
-      } : {}),
+      // D1-2: Keep Anchor #0 immutable across host-profile edits (read on demand via read tool).
+      host_profile_file: hostProfileSnap?.file_path || hostProfilePath(this.platform.dataRoot),
     };
 
     const track = {
       roomId: room.id,
       createdAtMs: Date.now(),
       anchorMessage: textMessage(anchor, Date.now()),
+      lastHostProfileMtimeMs: hostProfileSnap?.mtime_ms || 0,
       history: [], // append-only [userDelta, assistantJson, ...]
       pendingDelta: [],
       announcedSessions: new Set(),
@@ -231,10 +229,14 @@ export class TaskObserver {
     return tasks.some(t => ['active', 'waiting'].includes(t.status));
   }
 
+  hasActiveDeepResearch(roomId) {
+    return Boolean(this.platform.runtime?.deepEngineRunner?.isActiveRoom?.(roomId));
+  }
+
   onSignal(sessionId, signal) {
     if (this.closed || !sessionId || !signal) return;
     const session = this.platform.store.get('platform-sessions', sessionId);
-    if (session?.internal_deep_discuss === true) return;
+    const isDeepResearch = session?.internal_deep_discuss === true;
     const roomId = this.resolveRoomForSession(sessionId, session);
     if (!roomId) return;
     const room = this.platform.store.get('rooms', roomId);
@@ -245,9 +247,8 @@ export class TaskObserver {
     const isReadOnlySession = session?.access === 'read' || isReadOnlyExec;
     const hasTasks = this.hasObservableRoomTasks(roomId);
     const hasTrack = this.tracks.has(roomId);
-    // Do not spin up an observer track for read-only sessions in a room with no active tasks
-    // (otherwise hasTrack flips to true and causes onRoomMessage to wake TaskObserver on casual chat).
-    if (!hasTasks && !hasTrack && isReadOnlySession) return;
+    // Deep-research heavy sessions are observable even when read-only; plain read-only sessions still skip spinning up a track in idle rooms.
+    if (!hasTasks && !hasTrack && isReadOnlySession && !isDeepResearch) return;
     // Skip noisy read-only execs if room has no formal goals and no error
     if (!hasTasks && isReadOnlyExec && signal.status !== 'failed' && !signal.error) return;
 
@@ -261,7 +262,7 @@ export class TaskObserver {
     if (isFirstForSession) {
       track.announcedSessions.add(sessionId);
       const wsLabel = compactWorkspaceLabel(session);
-      const accessTag = session?.access === 'read' ? '[只读]' : '';
+      const accessTag = isDeepResearch ? '[深研/只读]' : (session?.access === 'read' ? '[只读]' : '');
       const wsTag = wsLabel ? `@${wsLabel}` : '';
       const wsText = session?.work_summary ? `(${String(session.work_summary).trim()})` : '';
       sessionTag = `${sessionTag}${accessTag}${wsTag}${wsText}`;
@@ -440,8 +441,8 @@ export class TaskObserver {
     const hasTrack = this.tracks.has(roomId);
     const body = String(message.content || message.details || '').replace(/\s+/g, ' ').trim();
     if (!body) return;
-    // Do not spin up an observer track on casual chat in rooms with no tasks & no active track
-    if (!hasTasks && !hasTrack) return;
+    // Do not spin up or keep waking an observer track on casual chat when room has neither formal tasks nor live deep research.
+    if (!hasTasks && !this.hasActiveDeepResearch(roomId)) return;
 
     const track = this.getOrCreateTrack(roomId);
     if (!track) return;
@@ -505,9 +506,10 @@ export class TaskObserver {
 
     const sessLines = activeSessions.map(s => {
       const actor = s.bot_id ? this.platform.actorLabel?.(s.bot_id) : '';
+      const deepTag = s.internal_deep_discuss === true ? '[深研]' : '';
       const ws = s.work_summary ? `:${String(s.work_summary)}` : '';
       const tid = s.task_id ? `@${String(s.task_id).slice(0, 8)}` : '';
-      return `${actor ? `${actor}/` : ''}${s.engine}/${String(s.id).slice(0, 8)}${tid}(${s.status}${ws})`;
+      return `${actor ? `${actor}/` : ''}${s.engine}/${String(s.id).slice(0, 8)}${deepTag}${tid}(${s.status}${ws})`;
     });
 
     return `[当前正式目标]\n${goalLines.length ? goalLines.join('\n') : '无'}\n[当前重型活会话] ${sessLines.length ? sessLines.join('；') : '无'}`;
@@ -573,10 +575,20 @@ export class TaskObserver {
       const deltaPrefix = nextHeader !== track.lastHeaderSnapshot ? `${nextHeader}\n` : '';
       track.lastHeaderSnapshot = nextHeader;
 
+      // Tail delta notice ONLY when host-profile.md actually changed on disk (keeps Anchor #0 cache 100% intact).
+      let hpNotice = '';
+      try {
+        const curHp = readHostProfile(this.platform.dataRoot);
+        if (curHp?.mtime_ms && track.lastHostProfileMtimeMs && curHp.mtime_ms > track.lastHostProfileMtimeMs + 50) {
+          track.lastHostProfileMtimeMs = curHp.mtime_ms;
+          hpNotice = '[host-profile.md 已更新，如需核对通用红线请按需 read]\n';
+        }
+      } catch {}
+
       const deltaMsg = {
         role: 'user',
         timestamp: Date.now(),
-        content: [{ type: 'text', text: `${deltaPrefix}${lines.join('\n')}` }],
+        content: [{ type: 'text', text: `${deltaPrefix}${hpNotice}${lines.join('\n')}` }],
       };
 
       const systemMsg = {
@@ -696,8 +708,16 @@ export class TaskObserver {
           const rawAlertSess = typeof alert.session_id === 'string' ? alert.session_id.trim().toLowerCase() : '';
           let taskSessionId = null;
           if (rawAlertSess) {
-            // Restrict session_id matching strictly to sessions belonging to THIS targetTask so sibling tasks cannot cross-contaminate.
-            const taskOwnedIds = [...new Set(Array.isArray(targetTask?.session_ids) ? targetTask.session_ids : [])];
+            // Restrict session_id matching strictly to sessions belonging to THIS targetTask OR active deep-research sessions in this room!
+            const activeRoomDeepIds = (this.platform.activeSessionRecords?.() || [])
+              .filter(s => s?.internal_deep_discuss === true && !s.authority_revoked && LIVE_SESSION_STATUSES.has(s.status)
+                && (s.origin_room?.id === track.roomId || (s.space?.kind === 'room' && s.space.id === track.roomId))
+                && (!s.task_id || s.task_id === targetId))
+              .map(s => s.id);
+            const taskOwnedIds = [...new Set([
+              ...(Array.isArray(targetTask?.session_ids) ? targetTask.session_ids : []),
+              ...activeRoomDeepIds,
+            ])];
             const matches = taskOwnedIds.filter(sid => String(sid).toLowerCase() === rawAlertSess || String(sid).toLowerCase().startsWith(rawAlertSess));
             if (matches.length === 1) taskSessionId = matches[0];
           }

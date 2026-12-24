@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { setToolSpillRoot, toolObservation, toolObservationLimitFor } from '../context/projection.mjs';
 import { now, runtimeRecords as R } from '../storage/runtime-records.mjs';
 
-const readTools = new Set(['find', 'read']);
+const readTools = new Set(['find', 'read', 'inspect_visual']);
 export const asError = error => ({ code: error.code || 'operation_failed', message: error.message, status: error.status, details: error.details });
 
 function slimLocalCallArgs(tool, args) {
@@ -410,18 +410,13 @@ export async function invokeTool(engine, job, name, modelCallId, args, signal, m
     if (local) return local;
     const dedupRead = checkDuplicateRead(engine, job, args, model, persisted);
     if (dedupRead) return dedupRead;
-    const imageInput = name === 'read' && ['file', 'workspace', 'workspace_file'].includes(args.ref?.kind) && {
-      supported: model.input.includes('image'),
-      maxBytes: model.inputLimits?.images?.resize?.maxBytes,
-      resize: model.inputLimits?.images?.resize,
-    };
     const result = engine.clean(await engine.platform.invoke(name, args, {
       ...context,
       call_id: id,
       signal: job.signal,
-      imageInput,
+      ...(name === 'inspect_visual' ? { liveModel: model } : {}),
       ...(name === 'send' ? { replyCitations: job.replyCitations } : {}),
-      ...((name === 'web_search' || name === 'find') && job.binding?.model ? { boundModel: job.binding.model } : {}),
+      ...((name === 'web_search' || name === 'find' || name === 'inspect_visual') && job.binding?.model ? { boundModel: job.binding.model } : {}),
     }));
     if (name === 'web_search' && Array.isArray(result?.structured_citations) && result.structured_citations.length) {
       job.replyCitations = [...(job.replyCitations || []), ...result.structured_citations];

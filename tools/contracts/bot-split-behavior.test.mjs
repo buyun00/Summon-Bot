@@ -43,7 +43,7 @@ function fixture(result) {
   const log = [];
   const record = key => (...args) => { log.push([key, ...args]); };
   const platform = {
-    store: { get: kind => kind === 'rooms' ? room : null, save: record('save'), list: () => [] },
+    store: { get: kind => kind === 'rooms' ? room : null, save: record('save'), list: () => [], transaction: fn => fn() },
     models: { resolveRoomDreamer: () => selection, catalog: () => ({ roleRouting: { reflection: selection } }) },
     room: {
       lastSavedMessage: new Map([['r', msg]]), messageEventFor: m => m,

@@ -1,4 +1,5 @@
 import { isAcceleratedSpeed, readLocalCodexInheritedSpeed, speedDisplayLabel } from '../models/inference-speed.mjs';
+import { summonHubRoomId } from '../bot-management/roles.mjs';
 import { LIVE_SESSION_STATUSES, speedSettingId } from './speed-records.mjs';
 import { projectTankQuota } from './speed-quota.mjs';
 
@@ -65,19 +66,29 @@ export function activeItemsForRoom(service, roomId, { activeSessions = null } = 
 
 export function roomSpeedSummary(service, roomId, { includePanel = false, catalog = null, tanks = null, activeSessions = null } = {}) {
   const items = activeItemsForRoom(service, roomId, { activeSessions });
-  const openAdvice = service.listAdvice({ roomId, status: 'open' }).filter(adv => {
-    // Only show advice bound to a currently active setting at matching revision!
-    const match = items.find(it => it.id === adv.setting_id && it.revision === adv.settings_revision);
-    return Boolean(match);
-  });
-  const base = speedBadge(items, openAdvice);
-
-  if (!includePanel) return base;
-
   const cat = catalog || (() => { try { return service.models.catalog(); } catch { return null; } })();
   const liveTanks = Array.isArray(tanks)
     ? tanks
     : (cat ? service.models.buildQuotaTanks(cat, service.engines?.available?.() || []) : []);
+  const itemTankIds = new Set();
+  for (const it of items) {
+    const t = service.resolveTankForTarget({ connectionId: it.connection_id, engineId: it.engine_id, catalog: cat, tanks: liveTanks });
+    if (t?.id) itemTankIds.add(t.id);
+  }
+  const roomScopedAdvice = service.listAdvice({ roomId, status: 'open' }).filter(adv => {
+    if (adv.scope === 'tank') return false;
+    const match = items.find(it => it.id === adv.setting_id && it.revision === adv.settings_revision);
+    return Boolean(match);
+  });
+  const tankScopedAdvice = service.listAdvice({ scope: 'tank', status: 'open' }).filter(adv =>
+    (adv.tank_id && itemTankIds.has(adv.tank_id))
+    || (roomId === summonHubRoomId && Boolean(adv.tank_id)),
+  );
+  const openAdvice = [...tankScopedAdvice, ...roomScopedAdvice];
+  const base = speedBadge(items, openAdvice);
+
+  if (!includePanel) return base;
+
   const quotaTanks = [];
   const seenTankIds = new Set();
   const addTank = tank => {
@@ -242,6 +253,7 @@ function speedBadge(items, openAdvice) {
     })),
     advice: openAdvice.map(a => ({
       id: a.id,
+      scope: a.scope || 'room',
       setting_id: a.setting_id,
       settings_revision: a.settings_revision,
       headline: a.headline,

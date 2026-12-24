@@ -70,12 +70,7 @@ export function estimateTokens(message) {
       const toolMetaChars = (typeof message.toolName === 'string' ? message.toolName.length : 0)
         + (typeof message.toolCallId === 'string' ? message.toolCallId.length : 0)
         + 32;
-      const pendingReadImage = stats.imageCount === 0
-        && message.toolName === 'read'
-        && message.details?.content_status === 'image'
-        ? 1
-        : 0;
-      return Math.ceil((stats.textChars + toolMetaChars) / 3.5) + (stats.imageCount + pendingReadImage) * ESTIMATED_IMAGE_TOKENS;
+      return Math.ceil((stats.textChars + toolMetaChars) / 3.5) + stats.imageCount * ESTIMATED_IMAGE_TOKENS;
     }
     case 'assistant': {
       let structChars = 16;

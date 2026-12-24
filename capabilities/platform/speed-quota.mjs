@@ -1,4 +1,4 @@
-import { summarizeResetCredits } from './speed-records.mjs';
+import { summarizeResetCredits, windowKeyOf } from './speed-records.mjs';
 
 const RESET_JITTER_TOLERANCE_MS = 5 * 60_000;
 
@@ -27,7 +27,7 @@ export function anchoredWindowReset(windowSamples, tankId, w) {
   const raw = w?.resets_at ?? w?.resetsAt ?? null;
   const byWin = tankId ? windowSamples?.get?.(tankId) : null;
   if (!byWin) return raw;
-  const winKey = `${w?.limit_id ?? w?.limitId ?? 'default'}:${w?.duration_minutes ?? w?.durationMinutes ?? 0}`;
+  const winKey = windowKeyOf(w);
   const bucket = byWin.get(winKey);
   if (bucket?.resetsAt && classifyResetChange(bucket.resetsAt, raw, w?.duration_minutes ?? w?.durationMinutes).sameWindow) {
     return bucket.resetsAt;
@@ -38,6 +38,7 @@ export function anchoredWindowReset(windowSamples, tankId, w) {
 export function projectTankQuota(windowSamples, tank) {
   if (!tank) return null;
   const windows = Array.isArray(tank.usage?.windows) ? tank.usage.windows.map(w => ({
+    window_key: windowKeyOf(w),
     name: w.name,
     label: w.name,
     limit_id: w.limitId || null,
@@ -69,7 +70,7 @@ function tankBurnSummary(windowSamples, tankId, windows) {
   if (!byWin || !Array.isArray(windows)) return [];
   const out = [];
   for (const w of windows) {
-    const key = `${w.limit_id || 'default'}:${w.duration_minutes || 0}`;
+    const key = windowKeyOf(w);
     const bucket = byWin.get(key);
     if (!bucket || !classifyResetChange(bucket.resetsAt, w.resets_at || null, w.duration_minutes).sameWindow || bucket.samples.length < 2) continue;
     const first = bucket.samples[0];

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { workCaseRecords, redactText, cleanShort } from './cognition-evidence.mjs';
+import { workCaseRecords, cleanShort } from './cognition-evidence.mjs';
 import { buildOriginalRequestSnapshot, isDegradedOriginalSnapshot, resolveGoalOrigins } from './cognition-origin.mjs';
 
 export function getWorkCase(cognition, goalOrCaseId) {
@@ -72,155 +72,81 @@ function sortTurnsChronologically(turns) {
   return [...turns].sort((a, b) => String(a?.recorded_at || '').localeCompare(String(b?.recorded_at || '')));
 }
 
-function mergeTurns(existing, sessions, nowIso) {
-  const existingTurns = Array.isArray(existing?.turns) ? [...existing.turns] : [];
-  if (Array.isArray(sessions)) {
-    for (const sess of sessions) {
-      if (!sess?.id) continue;
-      const turnKey = `${sess.id}:${sess.latest_call_id || 'initial'}`;
-      if (!existingTurns.some(t => t.turn_key === turnKey)) {
-        existingTurns.push({
-          turn_key: turnKey,
-          session_id: sess.id,
-          call_id: sess.latest_call_id || null,
-          engine: sess.work_engine?.id || sess.engine || 'unknown',
-          requested_tier: sess.requested_tier || null,
-          resolved_model: sess.effective_model || sess.model?.id || null,
-          resolved_effort: sess.effective_effort || sess.model?.thinking_level || null,
-          reported_model: sess.reported_model || 'unknown',
-          reported_effort: sess.reported_effort || 'unknown',
-          status: sess.status || 'unknown',
-          first_pass: existingTurns.length === 0,
-          artifacts: Array.isArray(sess.artifacts) ? sess.artifacts.slice(0, 20) : [],
-          tokens_measured: Number.isSafeInteger(sess.tokens_measured) ? sess.tokens_measured : null,
-          tokens_estimated: Number.isSafeInteger(sess.tokens_estimated) ? sess.tokens_estimated : null,
-          recorded_at: sess.updated_at || nowIso,
-        });
-      }
-    }
-  }
-  return sortTurnsChronologically(existingTurns);
-}
-
-function saveWorkCase(cognition, task, id, {
-  reason, terminalStatus, originMessage, sessions, usabilityStatus, verifiedScope, capabilityTags, nowIso,
-}) {
-  const existing = cognition.store.get(workCaseRecords, id);
-  const origResolved = originalRequest(cognition, task, existing, originMessage, nowIso);
-  const origSnap = origResolved.snapshot;
-  const mergedSessionIds = [...new Set([
-    ...(existing?.session_ids || []),
-    ...(Array.isArray(task.session_ids) ? task.session_ids : []),
-  ])];
-
-  // An explicit empty list retracts the previous scope. Only omitted fields inherit it.
-  const activeConstraints = Array.isArray(task.active_constraints)
-    ? task.active_constraints
-    : (existing?.active_constraints || []);
-  const constraintChanges = Array.isArray(task.constraint_changes) && task.constraint_changes.length
-    ? task.constraint_changes
-    : (existing?.constraint_changes || []);
-  const existingTurns = mergeTurns(existing, sessions, nowIso);
-  // #11: When a reopened task returns to active/waiting, clear stale terminal_status & archived_at instead of keeping 'completed'!
-  const isReopenedActive = !terminalStatus && ['active', 'waiting'].includes(task.status);
-  const resolvedTerminal = isReopenedActive
-    ? null
-    : (terminalStatus || (['completed', 'cancelled', 'failed', 'stopped'].includes(task.status) ? task.status : existing?.terminal_status || null));
-  const failedTurnCount = existingTurns.filter(t => t.status === 'failed').length;
-  const repairTurnCount = existingTurns.filter(t => t.is_repair === true).length;
-  const reworkCount = existingTurns.filter(t => t.status === 'failed' || t.is_repair === true).length;
-  const existingRejectedVersions = Array.isArray(existing?.rejected_versions) ? existing.rejected_versions : [];
-  const firstPassTurn = existingTurns.find(t => t.first_pass) || existingTurns[0] || null;
-  const tags = [...new Set([
-    ...(existing?.capability_tags || []),
-    ...(Array.isArray(capabilityTags) ? capabilityTags : []),
-    ...(Array.isArray(task.capability_tags) ? task.capability_tags : []),
-  ])].slice(0, 20);
-
-  const rec = cognition.store.save(workCaseRecords, {
-    id,
-    goal_id: task.id,
-    goal_revision: task.goal_revision ?? existing?.goal_revision ?? 1,
-    room_id: task.room_id || existing?.room_id || null,
-    visibility: task.visibility || existing?.visibility || 'domain_private',
-    source_kind: task.source_kind || existing?.source_kind || 'user',
-    mandate_id: task.mandate_id || existing?.mandate_id || null,
-    mandate_version: task.mandate_version ?? existing?.mandate_version ?? null,
-    origin_message_id: origResolved.goalOriginMessageId || task.origin_message_id || existing?.origin_message_id || null,
-    goal_origin_message_id: origResolved.goalOriginMessageId || existing?.goal_origin_message_id || null,
-    trigger_message_id: origResolved.triggerMessageId || existing?.trigger_message_id || null,
-    original_request_gap: origResolved.gap,
-    title: cleanShort(task.title || existing?.title || 'Untitled Goal', 140),
-    intent: task.intent || existing?.intent || 'execute',
-    done_criteria: redactText(task.done_criteria || existing?.done_criteria || '', 600),
-    owner_bot_id: task.owner_bot_id || existing?.owner_bot_id || null,
-    original_request_snapshot: origSnap,
-    active_constraints: activeConstraints,
-    constraint_changes: constraintChanges,
-    steps_snapshot: Array.isArray(task.steps) ? task.steps.map(s => ({ id: s.id, title: s.title, owner: s.owner, status: s.status })) : (existing?.steps_snapshot || []),
-    session_ids: mergedSessionIds,
-    turns: existingTurns,
-    first_pass_status: existing?.first_pass_status || firstPassTurn?.status || null,
-    failed_turn_count: failedTurnCount,
-    repair_turn_count: repairTurnCount,
-    repair_count: Math.max(existing?.repair_count || 0, reworkCount, existingRejectedVersions.length),
-    ...(existingRejectedVersions.length ? { rejected_versions: existingRejectedVersions } : {}),
-    terminal_status: resolvedTerminal,
-    usability_status: usabilityStatus || existing?.usability_status || 'unknown',
-    verified_scope: verifiedScope ? cleanShort(verifiedScope, 400) : (existing?.verified_scope || null),
-    user_feedback: existing?.user_feedback || [],
-    capability_tags: tags,
-    archive_reason: reason,
-    archive_pending: false,
-    archived_at: isReopenedActive ? null : (resolvedTerminal ? (existing?.archived_at || nowIso) : (existing?.archived_at || null)),
-    revision: (existing?.revision || 0) + 1,
-    created_at: existing?.created_at || task.created_at || nowIso,
-    updated_at: nowIso,
-  });
-  cognition._indexWorkCase(rec);
-  return rec;
-}
-
 /**
- * Synchronous idempotent archival called BEFORE task cleanup, completion, cancellation, or removal.
- * Never throws into caller stop/cancel paths; saves a retryable skeleton if enrichment fails.
+ * Sync lightweight outcome metadata onto an EXISTING execution-facts work_case without copying
+ * task definitions (constraints/steps/preferences remain single-sourced in room-tasks).
  */
-export function archiveWorkCase(cognition, task, {
-  reason = 'snapshot',
+export function syncTaskOutcomeToWorkCase(cognition, task, {
   terminalStatus = null,
-  originMessage = null,
-  sessions = null,
-  usabilityStatus = null,
-  verifiedScope = null,
-  capabilityTags = null,
   nowIso = new Date().toISOString(),
 } = {}) {
   if (!task?.id) return null;
   const id = cognition.workCaseIdForGoal(task.id);
-  try {
-    const saved = cognition.store.transaction(() => saveWorkCase(cognition, task, id, {
-      reason, terminalStatus, originMessage, sessions, usabilityStatus, verifiedScope, capabilityTags, nowIso,
-    }));
-    cognition.emit('cognition', { action: 'work_case_archived', id: saved.id, goal_id: task.id });
-    return saved;
-  } catch (error) {
-    // Never block stop/cancel; persist retryable skeleton instead.
-    try {
-      return cognition.store.save(workCaseRecords, {
-        id,
-        goal_id: task.id,
-        goal_revision: task.goal_revision ?? 1,
-        room_id: task.room_id || null,
-        title: cleanShort(task.title || task.id, 140),
-        terminal_status: terminalStatus || task.status || 'unknown',
-        archive_pending: true,
-        archive_error: cleanShort(error?.message || 'archive_failed', 180),
-        updated_at: nowIso,
-      });
-    } catch {
-      return null;
-    }
-  }
+  const existing = cognition.store.get(workCaseRecords, id);
+  if (!existing || existing.deleted) return null;
+  const isReopenedActive = !terminalStatus && ['active', 'waiting'].includes(task.status);
+  const resolvedTerminal = isReopenedActive
+    ? null
+    : (terminalStatus || (['completed', 'cancelled', 'failed', 'stopped'].includes(task.status) ? task.status : existing.terminal_status || null));
+  const mergedSessionIds = [...new Set([
+    ...(existing.session_ids || []),
+    ...(Array.isArray(task.session_ids) ? task.session_ids : []),
+  ])];
+  const saved = cognition.store.save(workCaseRecords, {
+    id,
+    task_id: task.id,
+    goal_id: task.id,
+    goal_revision: task.goal_revision ?? existing.goal_revision ?? 1,
+    room_id: task.room_id || existing.room_id || null,
+    title: cleanShort(task.title || existing.title || 'Untitled Goal', 140),
+    intent: task.intent || existing.intent || 'execute',
+    owner_bot_id: task.owner_bot_id || existing.owner_bot_id || null,
+    session_ids: mergedSessionIds,
+    terminal_status: resolvedTerminal,
+    archived_at: isReopenedActive ? null : (resolvedTerminal ? (existing.archived_at || nowIso) : (existing.archived_at || null)),
+    revision: (existing.revision || 0) + 1,
+    updated_at: nowIso,
+  });
+  cognition._indexWorkCase(saved);
+  return saved;
+}
+
+function ensureLinkedWorkCaseForFeedback(cognition, goalOrCaseId, nowIso) {
+  const existing = cognition.getWorkCase(goalOrCaseId);
+  if (existing && !existing.deleted) return existing;
+  const rawTaskId = String(goalOrCaseId || '').startsWith('wc_')
+    ? String(goalOrCaseId).slice(3)
+    : String(goalOrCaseId || '');
+  const task = rawTaskId ? cognition.store.get('room-tasks', rawTaskId) : null;
+  if (!task) return null;
+  const id = cognition.workCaseIdForGoal(task.id);
+  const terminalStatus = ['completed', 'cancelled'].includes(task.status) ? task.status : null;
+  return cognition.store.save(workCaseRecords, {
+    id,
+    task_id: task.id,
+    goal_id: task.id,
+    goal_revision: task.goal_revision ?? 1,
+    room_id: task.room_id || null,
+    visibility: task.visibility || 'domain_private',
+    source_kind: task.source_kind || 'user',
+    owner_bot_id: task.owner_bot_id || null,
+    intent: task.intent || 'execute',
+    title: cleanShort(task.title || 'Untitled Goal', 140),
+    origin_message_id: task.origin_message_id || task.goal_origin_message_id || null,
+    goal_origin_message_id: task.goal_origin_message_id || task.origin_message_id || null,
+    trigger_message_id: task.trigger_message_id || null,
+    ...(task.original_request_snapshot ? { original_request_snapshot: task.original_request_snapshot } : {}),
+    session_ids: Array.isArray(task.session_ids) ? task.session_ids : [],
+    turns: [],
+    user_feedback: [],
+    terminal_status: terminalStatus,
+    usability_status: 'unknown',
+    capability_tags: [],
+    archived_at: terminalStatus ? (task.terminal_at || nowIso) : null,
+    revision: 1,
+    created_at: task.created_at || nowIso,
+    updated_at: nowIso,
+  });
 }
 
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'stopped', 'cancelled']);
@@ -316,6 +242,7 @@ export function recordEngineTurnReceipt(cognition, session, callId, facts = {}) 
     ])].slice(0, 20);
     const saved = cognition.store.save(workCaseRecords, {
       id: caseId,
+      ...(session.task_id ? { task_id: session.task_id } : {}),
       goal_id: goalId,
       goal_revision: existing?.goal_revision ?? session.goal_revision ?? 1,
       room_id: existing?.room_id || session.origin_room?.id || (session.space?.kind === 'room' ? session.space.id : null),
@@ -365,11 +292,9 @@ export function recordWorkCaseFeedback(cognition, goalOrCaseId, {
   user_message_id = null,
   observed_at = new Date().toISOString(),
 } = {}) {
-  const wc = cognition.getWorkCase(goalOrCaseId);
-  if (!wc) return null;
   const nowIso = new Date().toISOString();
   return cognition.store.transaction(() => {
-    const current = cognition.store.get(workCaseRecords, wc.id);
+    const current = ensureLinkedWorkCaseForFeedback(cognition, goalOrCaseId, nowIso);
     if (!current) return null;
     const list = Array.isArray(current.user_feedback) ? [...current.user_feedback] : [];
     const cleanAspect = ['topic', 'scope', 'quality', 'style', 'timing', 'direction'].includes(aspect) ? aspect : 'quality';

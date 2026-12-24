@@ -24,20 +24,19 @@ test('evidence strips duplicates, caps weights and discounts stale or unverified
   assert.match(buildFtsTokens('施工计划 Test'), /施工 工计 计划/);
 });
 
-test('work cases preserve original requests, merge turns and deduplicate late feedback by aspect', t => {
-  const { cognition: c, events } = fixture(t);
-  const goal = { id: 'g', title: '交付', room_id: 'r', active_constraints: ['first'], session_ids: ['s'] };
-  const session = { id: 's', task_id: 'g', latest_call_id: 'c', status: 'failed' };
-  const first = c.archiveWorkCase(goal, { originMessage: { id: 'o', content: 'first', attachments: [{ id: 'f', name: 'a', path: 'hidden' }] }, sessions: [session] });
+test('work cases record execution turns, sync task outcomes without mirroring task fields, and deduplicate feedback by aspect', t => {
+  const { cognition: c, store } = fixture(t);
+  store.save('messages', { id: 'o', roomId: 'r', senderId: 'user', content: 'first', attachments: [{ id: 'f', name: 'a', path: 'hidden' }], createdAt: at });
+  const goal = { id: 'g', title: '交付', room_id: 'r', status: 'active', active_constraints: ['first'], session_ids: ['s'] };
+  const session = { id: 's', task_id: 'g', origin_room: { id: 'r' }, origin_message_id: 'o', latest_call_id: 'c', status: 'failed' };
+  const first = c.recordEngineTurnReceipt(session, 'c', { reported_model: 'A', status: 'failed' });
   assert.equal(first.first_pass_status, 'failed');
   assert.equal(first.original_request_snapshot.attachments[0].path, undefined);
-  const second = c.archiveWorkCase({ ...goal, active_constraints: [], status: 'completed' },
-    { sessions: [session], originMessage: { id: 'other', content: 'later' } });
+  assert.equal(first.repair_count, 1);
+  const second = c.syncTaskOutcomeToWorkCase({ ...goal, status: 'completed' }, { terminalStatus: 'completed', nowIso: at });
   assert.equal(second.original_request_snapshot.text, 'first');
-  assert.deepEqual(second.active_constraints, []);
-  assert.equal(second.repair_count, 1);
+  assert.equal(second.terminal_status, 'completed');
   assert.equal(second.archived_at, at);
-  c.recordEngineTurnReceipt(session, 'c', { reported_model: 'A', status: 'completed' });
   const late = c.recordEngineTurnReceipt(session, 'c', { reported_model: 'B', status: 'completed' });
   assert.deepEqual(late.turns.map(turn => turn.reported_model), ['B']);
   assert.equal(late.terminal_status, 'completed');
@@ -46,17 +45,6 @@ test('work cases preserve original requests, merge turns and deduplicate late fe
   assert.equal(c.recordWorkCaseFeedback(one.id, feedback).revision, one.revision);
   c.recordWorkCaseFeedback('g', { ...feedback, aspect: 'scope' });
   assert.deepEqual(c.getWorkCase('g').user_feedback.map(f => f.aspect), ['quality', 'scope']);
-  assert.deepEqual(events.map(([, e]) => e.action), ['work_case_archived', 'work_case_archived']);
-});
-
-test('failed case indexing rolls back enriched record, saves a retryable skeleton and emits nothing', t => {
-  const { cognition: c, store, events } = fixture(t);
-  c._indexWorkCase = () => { throw new Error('index failed'); };
-  const saved = c.archiveWorkCase({ id: 'g', title: 'one', status: 'stopped', session_ids: ['s'] });
-  assert.ok(saved.archive_pending);
-  assert.equal(saved.archive_error, 'index failed');
-  assert.equal(store.get(workCaseRecords, saved.id).session_ids, undefined);
-  assert.deepEqual(events, []);
 });
 
 test('claims merge unchanged evidence and reset changed propositions, including FTS invalidation', t => {

@@ -7,6 +7,40 @@ import { collectIdleCandidates, dispatchIdleBatch } from './attention-candidates
 
 const DISCOVERY_MIN_GAP_MS = 15 * 60_000;
 
+function isRoutineCleanWorkCase(c) {
+  if (!c) return true;
+  const repairCount = Number(c.repair_count) || 0;
+  const failedTurns = Number(c.failed_turn_count) || 0;
+  const rejectedCount = Array.isArray(c.rejected_versions) ? c.rejected_versions.length : 0;
+  const hasNegativeOrCorrection = Array.isArray(c.user_feedback) && c.user_feedback.some(f =>
+    f && (f.polarity === 'negative' || f.polarity === 'correction' || Boolean(f.rejection_reason)),
+  );
+  const isAbnormalTerminal = Boolean(c.terminal_status && c.terminal_status !== 'completed');
+  const isAbnormalUsability = ['failed', 'rejected', 'needs_rework'].includes(c.usability_status);
+  return repairCount === 0
+    && failedTurns === 0
+    && rejectedCount === 0
+    && !hasNegativeOrCorrection
+    && !isAbnormalTerminal
+    && !isAbnormalUsability;
+}
+
+function isRoutineCleanTaskSignal(sig, casesByTaskId) {
+  if (!sig || sig.signal_type !== 'task_delivered') return false;
+  if (sig.meta && typeof sig.meta === 'object') {
+    const repairCount = Number(sig.meta.repair_count) || 0;
+    const hasCorrection = Boolean(sig.meta.has_explicit_correction);
+    const termStatus = sig.meta.terminal_status || 'completed';
+    if (repairCount > 0 || hasCorrection || termStatus !== 'completed') return false;
+    return true;
+  }
+  const sourceId = String(sig.source_id || '');
+  const taskId = sourceId.startsWith('task:') ? sourceId.slice(5) : '';
+  const linkedCase = taskId ? casesByTaskId.get(taskId) : null;
+  if (linkedCase) return isRoutineCleanWorkCase(linkedCase);
+  return false;
+}
+
 export class AttentionScheduler {
   constructor({ platform, cognitionStore, cognitionResolver }) {
     this.platform = platform;
@@ -175,6 +209,11 @@ export class AttentionScheduler {
       }
     }
     const recentCases = this.cognitionStore.listWorkCases?.({ limit: 500 }) || [];
+    const casesByTaskId = new Map();
+    for (const c of recentCases) {
+      if (c?.task_id) casesByTaskId.set(c.task_id, c);
+      if (c?.goal_id) casesByTaskId.set(c.goal_id, c);
+    }
     const newCases = (caseCursorAt
       ? recentCases.filter(c => {
           const ts = String(c.updated_at || c.created_at || '');
@@ -194,8 +233,12 @@ export class AttentionScheduler {
       return { triggered: false, reason: 'nothing_new_or_due' };
     }
 
-    // Back off after consecutive silent discovery runs (15m -> 30m -> 60m) unless genuinely new signals/cases arrived.
-    if (consecutiveSilent > 0 && !newSignals.length && !newCases.length) {
+    // Routine zero-rework, zero-correction clean deliveries must NOT break discovery's silent_backoff.
+    // Only genuinely noteworthy signals (anomalies, capability/webhook changes, user corrections, rework)
+    // or due open questions break silent_backoff early.
+    const noteworthySignals = newSignals.filter(s => !isRoutineCleanTaskSignal(s, casesByTaskId));
+    const noteworthyCases = newCases.filter(c => !isRoutineCleanWorkCase(c));
+    if (consecutiveSilent > 0 && !noteworthySignals.length && !noteworthyCases.length && !dueQuestions.length) {
       const backoffMs = Math.min(60, 15 * (2 ** Math.min(2, consecutiveSilent - 1))) * 60_000;
       if (nowMs - lastDiscoveryMs < backoffMs) {
         return { triggered: false, reason: 'silent_backoff' };
@@ -209,7 +252,11 @@ export class AttentionScheduler {
       caseCursorAt,
       caseCursorId,
       roomId: null,
-      triggerReason: newSignals.length ? 'new_signals' : (newCases.length ? 'new_work_cases' : 'due_questions'),
+      triggerReason: noteworthySignals.length
+        ? 'new_signals'
+        : (noteworthyCases.length
+          ? 'noteworthy_work_cases'
+          : (dueQuestions.length ? 'due_questions' : (newSignals.length ? 'new_signals' : 'new_work_cases'))),
     });
     if (res?.queued) {
       this.lastDiscoveryDispatchMs = nowMs;
@@ -261,10 +308,17 @@ export class AttentionScheduler {
   tick(nowMs = Date.now()) {
     if (this.platform.draining) return { polled: 0, screened: 0, dispatched: 0, dreams: 0 };
 
-    // 1. Always enforce active L5 experiment duration limits, poll due zero-token subscriptions, and tick Tension Supervisor watches/alarms
+    // 1. Always enforce active L5 experiment duration limits, poll due zero-token subscriptions,
+    // tick Tension Supervisor watches/alarms, and dispatch due platform Tank quota watchpoints
     this.enforceExperimentTimeouts(nowMs);
     const subRes = this.pollDueSubscriptions(nowMs);
     try { this.platform.tensionSupervisor?.tick?.(nowMs); } catch {}
+    try {
+      const dueQuotaTanks = this.platform.inferenceSpeed?.listDueQuotaWatchpoints?.(nowMs) || [];
+      for (const item of dueQuotaTanks) {
+        this.platform.runtime?.quotaAdvisor?.enqueueTank?.(item.ctx, item.reasons);
+      }
+    } catch {}
 
     if (nowMs - this.lastIdleScanMs < 30_000) {
       return { polled: subRes.checked, screened: 0, dispatched: 0, dreams: 0 };

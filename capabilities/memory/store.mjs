@@ -221,10 +221,10 @@ export function normalizeTopicSlug(raw) {
 export function normalizeSectionName(scope, rawSection) {
   const cfg = MEMORY_LIMITS[scope];
   if (!cfg) reject('invalid_memory_scope', `不支持的记忆作用域：${scope}`);
-  const raw = String(rawSection || '').trim();
+  const raw = String(rawSection || '').replace(/^#+\s*/, '').replace(/\s+/g, ' ').trim();
   if (!raw) return cfg.defaultSection;
-  if (cfg.sections.includes(raw)) return raw;
-  return cfg.defaultSection;
+  // Preserve any custom language-free Markdown ## section heading instead of snapping to fixed Chinese headings.
+  return raw.slice(0, 80);
 }
 
 export function assertNoSecrets(text) {
@@ -238,9 +238,9 @@ export function assertGlobalScopeHygiene() {
   // No natural-language or project-specific regex restrictions on memory scope writes.
 }
 
-export function assertMemoryEntryPolicy(scope, section, _text, { entryKind = null } = {}) {
-  const isRuleSection = section === '生效口径与红线' || section === '通用工程与交互红线' || scope === 'host_profile';
-  if (entryKind === 'transient_failure' && isRuleSection) {
+export function assertMemoryEntryPolicy(scope, _section, _text, { entryKind = null, claimType = null } = {}) {
+  // Language-independent structured check: transient failures cannot directly become durable rules or host_profile entries.
+  if (entryKind === 'transient_failure' && (claimType === 'instruction' || scope === 'host_profile')) {
     reject('transient_failure_not_rule', '一次临时失败或偶发拒答不能直接升级为长期用户规则或红线；请核实真实权限/环境后再记录到实操避坑或保留在案例中。');
   }
 }
@@ -267,8 +267,15 @@ export function parseMemoryDocument(rawContent, scope) {
   const cfg = MEMORY_LIMITS[scope];
   if (!cfg) reject('invalid_memory_scope', `不支持的记忆作用域：${scope}`);
 
-  const sectionOrder = [...cfg.sections];
-  const sections = new Map(cfg.sections.map(name => [name, []]));
+  const sectionOrder = [];
+  const sections = new Map();
+  const ensureSection = name => {
+    if (!sections.has(name)) {
+      sections.set(name, []);
+      sectionOrder.push(name);
+    }
+    return sections.get(name);
+  };
   const preamble = [];
   let activeSection = null;
 
@@ -277,16 +284,8 @@ export function parseMemoryDocument(rawContent, scope) {
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
     if (/^##\s+/.test(trimmed)) {
-      const headingText = trimmed.replace(/^##\s+/, '').trim();
-      if (cfg.sections.includes(headingText)) {
-        activeSection = headingText;
-      } else {
-        activeSection = headingText;
-        if (!sections.has(activeSection)) {
-          sections.set(activeSection, []);
-          sectionOrder.push(activeSection);
-        }
-      }
+      activeSection = trimmed.replace(/^##\s+/, '').trim();
+      ensureSection(activeSection);
       continue;
     }
 
@@ -297,14 +296,14 @@ export function parseMemoryDocument(rawContent, scope) {
         activeSection = cfg.defaultSection;
         const topic = slotMatch[1].toLowerCase();
         const text = slotMatch[2].trim();
-        if (text) sections.get(activeSection).push({ kind: 'slot', topic, text });
+        if (text) ensureSection(activeSection).push({ kind: 'slot', topic, text });
       } else {
         preamble.push(rawLine.trimEnd());
       }
       continue;
     }
 
-    const list = sections.get(activeSection);
+    const list = ensureSection(activeSection);
     const slotMatch = trimmed.match(SLOT_LINE_RE);
     if (slotMatch) {
       const topic = slotMatch[1].toLowerCase();
@@ -597,9 +596,10 @@ export function mutateMemory(dataRoot, scope, opsInput, {
 
     const sectionForPolicy = normalizeSectionName(scope, rawOp.section);
     const entryKind = MEMORY_ENTRY_KINDS.includes(rawOp.entry_kind) ? rawOp.entry_kind : null;
+    const claimType = ['instruction', 'preference'].includes(rawOp.claim_type) ? rawOp.claim_type : null;
     try {
       assertNoSecrets(text);
-      assertMemoryEntryPolicy(scope, sectionForPolicy, text, { entryKind });
+      assertMemoryEntryPolicy(scope, sectionForPolicy, text, { entryKind, claimType });
     } catch (err) {
       handleFailure(err.code || 'invalid_memory_content', err.message, rawOp);
       continue;

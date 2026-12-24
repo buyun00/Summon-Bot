@@ -39,7 +39,6 @@ export function roomLiveViews(executions, scope, context, precomputed = null) {
   const items = [];
   const sessions = Array.isArray(precomputed?.activeSessions) ? precomputed.activeSessions : executions.liveSessions();
   for (const record of sessions) {
-    if (record.internal_deep_discuss === true) continue;
     const target = { kind: 'session', id: record.id };
     if (matchesExecutionScope(record, scope) && executions.canRead(target, record, context)) items.push(executions.baseView(target, record, context));
   }
@@ -319,6 +318,7 @@ export function baseView(executions, target, record, context, observation) {
     ...(record.origin_message_id ? { origin_message_id: record.origin_message_id } : {}),
     ...(record.task_id ? { task_id: record.task_id } : {}),
     ...(record.access ? { access: record.access } : {}),
+    ...(record.internal_deep_discuss === true ? { internal_deep_discuss: true } : {}),
     ...(record.owner_conversation_id ? { owner_conversation_id: record.owner_conversation_id } : {}),
     ...(record.work_summary ? { work_summary: record.work_summary } : {}),
     ...(record.waiting_reason ? { waiting_reason: record.waiting_reason } : {}),

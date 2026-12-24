@@ -74,7 +74,7 @@ export class RoomPresence {
     return { inFlight, suspended };
   }
 
-  setLiveActivity(botId, roomId, { phase = 'thinking', text, execution_ref = null, conversation_id = null } = {}) {
+  setLiveActivity(botId, roomId, { phase = 'thinking', text, execution_ref = null, conversation_id = null, internal_deep_discuss = false } = {}) {
     const cleaned = ensureDoingText(text, 44);
     if (!cleaned) return;
     const timestamp = now();
@@ -89,13 +89,14 @@ export class RoomPresence {
     if (roomId && botId) {
       const key = recordKey(roomId, botId);
       const prev = this.liveActivities.get(key);
-      if (!prev || prev.text !== cleaned || prev.phase !== phase || prev.execution_ref?.id !== execution_ref?.id) {
+      if (!prev || prev.text !== cleaned || prev.phase !== phase || prev.execution_ref?.id !== execution_ref?.id || Boolean(prev.internal_deep_discuss) !== Boolean(internal_deep_discuss)) {
         this.liveActivities.set(key, {
           bot_id: botId,
           room_id: roomId,
           phase,
           text: cleaned,
           execution_ref: execution_ref || prev?.execution_ref || null,
+          ...(internal_deep_discuss ? { internal_deep_discuss: true } : {}),
           started_at: prev?.started_at || timestamp,
           updated_at: timestamp,
         });
@@ -267,6 +268,7 @@ export class RoomPresence {
         text: entry.text,
         work_summary: null,
         execution_ref: entry.execution_ref || null,
+        ...(entry.internal_deep_discuss ? { internal_deep_discuss: true } : {}),
         started_at: entry.started_at || entry.updated_at,
         updated_at: entry.updated_at,
       });

@@ -380,6 +380,7 @@ export function noteDiscoverySignal(cognition, {
   object_ref = null,
   version = null,
   verification_stage = null,
+  meta = null,
   observed_at = null,
   nowMs = Date.now(),
 } = {}) {
@@ -411,6 +412,7 @@ export function noteDiscoverySignal(cognition, {
     object_ref: object_ref || null,
     version: version ?? 1,
     ...(verification_stage ? { verification_stage: cleanShort(String(verification_stage), 64) } : {}),
+    ...(meta && typeof meta === 'object' && !Array.isArray(meta) ? { meta } : {}),
     observed_at: observed_at || nowIso,
     created_at: existing?.created_at || nowIso,
     updated_at: nowIso,

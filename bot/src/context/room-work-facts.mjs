@@ -1,5 +1,6 @@
 import { posix } from 'node:path';
 import { botMaintenanceRoomId, eggbotRole, groupLeadRole } from '../../../capabilities/bot-management/roles.mjs';
+import { getVisualShelfSummary } from '../../../capabilities/platform/visual-shelf.mjs';
 import { mediaKindOf } from '../../../capabilities/shared/media-image.mjs';
 import { resolveSearchSurface } from '../../../capabilities/services/web-search.mjs';
 import { refKey } from '../storage/runtime-records.mjs';
@@ -151,6 +152,16 @@ function appendRoomPins({ platform, conversation, actor, room, canReadReference,
             const name = projection?.name || ref.id;
             const mimeType = projection?.mimeType || '';
             const media_kind = mediaKindOf(mimeType, name);
+            const mtimeMs = Date.parse(projection?.updated_at || projection?.created_at || 0) || null;
+            const visualNotes = media_kind === 'image'
+              ? getVisualShelfSummary(platform.store, { kind: 'file', id: ref.id }, {
+                  currentMtimeMs: mtimeMs,
+                  currentRevision: projection?.revision || 1,
+                  limit: 1,
+                  roomId: room?.id || conversation?.space?.id || null,
+                  canReadRef: canReadReference,
+                })
+              : [];
             return {
               ref: { kind: 'file', id: ref.id },
               name,
@@ -158,15 +169,25 @@ function appendRoomPins({ platform, conversation, actor, room, canReadReference,
               media_kind,
               ...(projection?.size != null ? { size: projection.size } : {}),
               ...(projection?.revision != null ? { revision: projection.revision } : {}),
+              ...(visualNotes.length ? { latest_visual_note: visualNotes[0] } : {}),
             };
           } catch {}
         }
         if (ref.kind === 'workspace_file' && ref.workspace_id && ref.path) {
           const name = posix.basename(ref.path);
+          const media_kind = mediaKindOf('', name);
+          const visualNotes = media_kind === 'image'
+            ? getVisualShelfSummary(platform.store, { kind: 'workspace_file', workspace_id: ref.workspace_id, path: ref.path }, {
+                limit: 1,
+                roomId: room?.id || conversation?.space?.id || null,
+                canReadRef: canReadReference,
+              })
+            : [];
           return {
             ref: { kind: 'workspace_file', workspace_id: ref.workspace_id, path: ref.path },
             name,
-            media_kind: mediaKindOf('', name),
+            media_kind,
+            ...(visualNotes.length ? { latest_visual_note: visualNotes[0] } : {}),
           };
         }
         return { ref };
@@ -176,7 +197,7 @@ function appendRoomPins({ platform, conversation, actor, room, canReadReference,
         type: 'room_pins',
         room: conversation.space,
         pins: readablePins,
-        note: '本群持久钉选的核心参考资产与视觉锚点（可直接将每项的 ref 字段原样传入 read / open_session.resource_refs / send_input.resource_refs）。',
+        note: '本群持久钉选的核心参考资产与视觉锚点（图片资产以轻句柄外挂，需要看图/对照时直接将 ref 传入 summon_inspect_visual / open_session.resource_refs / send_input.resource_refs）。',
       }));
     }
   }

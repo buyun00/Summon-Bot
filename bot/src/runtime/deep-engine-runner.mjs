@@ -14,7 +14,10 @@ import { botRef, now, recordKey, runtimeFailure, runtimeRecords as R } from '../
 import { compactActivityText } from './tool-activity.mjs';
 
 const DETAILS_DELIMITER_RE = /\n?\s*<!--\s*SUMMON_DETAILS\s*-->\s*\n?/i;
-const ENGINE_TURN_TIMEOUT_MS = 10 * 60_000;
+// D6: Zero total wall-clock cap! Only abort on prolonged zero real work-activity stall (exec.liveSilenceInfo).
+const ENGINE_IDLE_STALL_MS = 10 * 60_000;
+const ENGINE_STARTUP_TIMEOUT_MS = 3 * 60_000;
+const ENGINE_STALL_POLL_MS = 15_000;
 
 export function formatDeepReplyForRoom(rawOutput) {
   const cleaned = String(rawOutput || '').replace(/\r\n/g, '\n').trim();
@@ -182,7 +185,7 @@ function readEngineBatch({ runner, bot, roomId, batch, target }) {
 
 function startEngineHeartbeat({ runner, entry, bot, roomId, hasWorkspace }) {
   const baseStatus = hasWorkspace ? '正在只读研判源码与方案' : '正在深度研究方案';
-  runner.presence.setLiveActivity(bot.id, roomId, { phase: 'thinking', text: baseStatus });
+  runner.presence.setLiveActivity(bot.id, roomId, { phase: 'thinking', text: baseStatus, internal_deep_discuss: true });
 
   const heartbeat = setInterval(() => {
     if (!entry.settled && !entry.controller.signal.aborted) {
@@ -237,17 +240,76 @@ function selectReusableSession({ runner, bot, roomId, batch, sticky, target, msg
   return { linkedTask, linkedTaskId, linkedGoalRev, existingSession, canReuse };
 }
 
-function armOutcomeWaiter(entry) {
+function armOutcomeWaiter(runner, entry) {
   let cleanup = () => {};
+  const waitStartedMs = Date.now();
+  let missingExecSinceMs = 0;
   const promise = new Promise((resolveOutcome, rejectOutcome) => {
-    const timer = setTimeout(() => {
-      cleanup();
-      if (!entry.settled) {
-        entry.settled = true;
-        rejectOutcome(runtimeFailure('deep_engine_timeout', 'Deep discussion engine timed out', 504));
+    const poll = setInterval(() => {
+      if (entry.settled || entry.controller.signal.aborted) {
+        cleanup();
+        return;
       }
-    }, ENGINE_TURN_TIMEOUT_MS);
-    timer.unref?.();
+      const nowMs = Date.now();
+      const exec = runner.platform.exec;
+      const sid = entry.sessionId;
+      if (!sid) {
+        if (nowMs - waitStartedMs >= ENGINE_STARTUP_TIMEOUT_MS) {
+          cleanup();
+          entry.settled = true;
+          rejectOutcome(runtimeFailure('deep_engine_startup_timeout', 'Deep discussion engine failed to launch in time', 504));
+        }
+        return;
+      }
+      // Reuses exec-runner's real work-activity clock (live.lastSignalAtMs):
+      // immune to 20s UI heartbeat and silent_heartbeat pings; pauses automatically when waiting for user input (live.pending).
+      const silence = exec?.liveSilenceInfo?.(sid) || null;
+      if (silence) {
+        missingExecSinceMs = 0;
+        if (silence.silentMs >= ENGINE_IDLE_STALL_MS) {
+          cleanup();
+          entry.settled = true;
+          rejectOutcome(runtimeFailure(
+            'deep_engine_idle_stall',
+            `Deep discussion engine produced no real work activity for ${Math.round(silence.silentMs / 60_000)}m`,
+            504,
+          ));
+        }
+        return;
+      }
+      // If running with pending input, wait patiently (do not count user-wait time as stall).
+      const liveProc = exec?.running?.get?.(sid);
+      if (liveProc && !liveProc.settled) {
+        missingExecSinceMs = 0;
+        return;
+      }
+      if (exec?.starting?.has?.(sid)) {
+        if (nowMs - waitStartedMs >= ENGINE_STARTUP_TIMEOUT_MS) {
+          cleanup();
+          entry.settled = true;
+          rejectOutcome(runtimeFailure('deep_engine_startup_timeout', 'Deep discussion engine stalled during startup', 504));
+        }
+        return;
+      }
+      // Not in running/starting: check ONLY the operation belonging to THIS turn's callId (never read a prior turn's op on reused sessions!).
+      const ops = typeof exec?.operations === 'function' ? (exec.operations(sid) || []) : [];
+      const matchingOp = entry.callId
+        ? ops.find(o => o?.call_id === entry.callId)
+        : ops.at(-1);
+      if (matchingOp && terminal.has(matchingOp.status)) {
+        cleanup();
+        entry.settled = true;
+        resolveOutcome(exec.factsFor(matchingOp));
+        return;
+      }
+      if (!missingExecSinceMs) missingExecSinceMs = nowMs;
+      if (nowMs - missingExecSinceMs >= ENGINE_STARTUP_TIMEOUT_MS) {
+        cleanup();
+        entry.settled = true;
+        rejectOutcome(runtimeFailure('deep_engine_idle_stall', 'Deep discussion engine process disappeared without settling', 504));
+      }
+    }, ENGINE_STALL_POLL_MS);
+    poll.unref?.();
     const onAbort = () => {
       cleanup();
       if (!entry.settled) {
@@ -256,7 +318,7 @@ function armOutcomeWaiter(entry) {
       }
     };
     cleanup = () => {
-      clearTimeout(timer);
+      clearInterval(poll);
       entry.controller.signal.removeEventListener('abort', onAbort);
     };
     if (entry.controller.signal.aborted) onAbort();
@@ -339,29 +401,52 @@ function trackOpenedSession({ runner, entry, bot, roomId, activeSessionId, openR
 }
 
 function handleFailedTurn({ runner, inbox, bot, roomId, batch, target, facts }) {
-  const failCode = facts?.code || (facts?.status === 'stopped' ? 'execution_interrupted' : 'deep_engine_failed');
-  if (failCode === 'execution_interrupted' || facts?.status === 'stopped') return;
+  const explicitCode = typeof facts?.code === 'string' && facts.code.trim() ? facts.code.trim() : null;
+  const failCode = explicitCode || (facts?.status === 'stopped' ? 'execution_interrupted' : 'deep_engine_failed');
+  if (failCode === 'execution_interrupted' || facts?.status === 'stopped') {
+    // Explicitly settle/discard stopped routes so a user-stopped deep-research batch NEVER stays pending and re-dispatches!
+    runner.deepTrack.resetEngineSession(roomId, bot.id);
+    try { runner.ledger?.discard?.(inbox, batch, 'stopped'); } catch {}
+    return;
+  }
   runner.deepTrack.resetEngineSession(roomId, bot.id);
-  if (['quota_exhausted', 'auth_expired', 'exec_timeout', 'deep_engine_failed'].includes(failCode)) {
-    runner.platform.models?.markDeepCooldown?.(target.candidate_key, failCode);
+  // Only cooldown engine on EXPLICIT engine-level faults — never blacklist the whole engine on empty output or generic single-turn failure!
+  if (explicitCode && ['quota_exhausted', 'auth_expired', 'engine_unavailable', 'spawn_failed'].includes(explicitCode)) {
+    runner.platform.models?.markDeepCooldown?.(target.candidate_key, explicitCode);
   }
   runner.fallbackRoutes(inbox, bot, roomId, batch, target.fallback || null, failCode);
   return;
 }
 
+const ENGINE_COOLDOWN_ERROR_CODES = new Set([
+  'quota_exhausted',
+  'auth_expired',
+  'engine_unavailable',
+  'engine_uninstalled',
+  'spawn_failed',
+  'bridge_crashed',
+  'deep_engine_failed',
+  'deep_engine_startup_timeout',
+]);
+
 async function handleLaunchError({ runner, entry, inbox, bot, roomId, batch, target, error }) {
   const abortCode = error?.code || entry.controller.signal.reason?.code || null;
   if (entry.controller.signal.aborted || ['execution_interrupted', 'bot_paused', 'updating', 'runtime_closed', 'cancelled'].includes(abortCode)) {
+    if (['execution_interrupted', 'bot_paused', 'cancelled'].includes(abortCode)) {
+      try { runner.ledger?.discard?.(inbox, batch, 'stopped'); } catch {}
+    }
     return;
   }
+  // Always kill the entire subprocess tree BEFORE releasing routes or falling back.
   if (entry.sessionId) {
     const liveSess = runner.platform.executions?.record?.({ kind: 'session', id: entry.sessionId });
-    if (liveSess && !terminal.has(liveSess.status)) {
+    const execRunning = Boolean(runner.platform.exec?.running?.has?.(entry.sessionId) || runner.platform.exec?.starting?.has?.(entry.sessionId));
+    if (execRunning || (liveSess && !terminal.has(liveSess.status))) {
       try {
         const actor = botRef(entry.botId);
         const { record: stopCall } = runner.platform.calls.begin('stop_session', { actor });
         await runner.platform.executions.stop(
-          { target: { kind: 'session', id: entry.sessionId }, scope: 'target' },
+          { target: { kind: 'session', id: entry.sessionId }, scope: 'target_and_owned_calls' },
           { actor },
           stopCall,
           { suppressReceipt: true, suppressWake: true },
@@ -371,8 +456,10 @@ async function handleLaunchError({ runner, entry, inbox, bot, roomId, batch, tar
   }
   if (entry.controller.signal.aborted) return;
   runner.deepTrack.resetEngineSession(roomId, bot.id);
-  if (target?.candidate_key) {
-    runner.platform.models?.markDeepCooldown?.(target.candidate_key, abortCode || 'launch_failed', 15 * 60_000);
+  // Only cooldown the entire engine on genuine engine-level failures (auth/quota/unavailable/crash),
+  // NEVER on local argument, permission, workspace, or single-turn idle-stall errors!
+  if (target?.candidate_key && abortCode && ENGINE_COOLDOWN_ERROR_CODES.has(abortCode)) {
+    runner.platform.models?.markDeepCooldown?.(target.candidate_key, abortCode, 15 * 60_000);
   }
   runner.fallbackRoutes(inbox, bot, roomId, batch, target?.fallback || null, abortCode || 'deep_engine_error');
 }
@@ -517,6 +604,14 @@ export class DeepEngineRunner {
     return false;
   }
 
+  ownsEvent(roomId, eventId) {
+    if (!roomId || !eventId) return false;
+    for (const entry of this.active.values()) {
+      if (entry.roomId === roomId && entry.eventIds?.has(eventId)) return true;
+    }
+    return false;
+  }
+
   enqueue(inbox, bot, roomId, routes) {
     if (!routes?.length || this.runtime.closed || this.runtime.draining || this.platform.draining) return;
     const key = recordKey(bot.id, roomId);
@@ -527,6 +622,7 @@ export class DeepEngineRunner {
       key,
       botId: bot.id,
       roomId,
+      eventIds: new Set(routes.map(r => r?.event_id).filter(Boolean)),
       controller,
       sessionId: null,
       callId: null,
@@ -566,7 +662,7 @@ export class DeepEngineRunner {
     const prefix = entry.hasWorkspace ? '正在只读研判源码与方案：' : '正在深度研究方案：';
     const compact = compactActivityText(raw, 28);
     const text = compact ? `${prefix}${compact}` : (entry.hasWorkspace ? '正在只读研判源码与方案' : '正在深度研究方案');
-    this.presence.setLiveActivity(entry.botId, entry.roomId, { phase: 'thinking', text });
+    this.presence.setLiveActivity(entry.botId, entry.roomId, { phase: 'thinking', text, internal_deep_discuss: true });
   }
 
   onSessionEvent(sessionId, callId, facts) {
@@ -605,27 +701,36 @@ export class DeepEngineRunner {
       entry.sessionId = activeSessionId;
       entry.callId = call.id;
       this.bySessionId.set(activeSessionId, entry);
-      const outcomePromise = armOutcomeWaiter(entry);
-      let immediateFacts = null;
-      if (canReuse) {
-        const submitRes = await this.platform.executions.submit({
-          target: { kind: 'session', id: activeSessionId },
-          kind: 'next',
-          input: {
-            text: prompt,
-            ...(target.model_id ? { model: target.model_id } : {}),
-            ...(target.effort ? { effort: target.effort } : {}),
-          },
-          ...(resourceRefs.length ? { resource_refs: resourceRefs } : {}),
-        }, execContext, call);
-        if (terminal.has(submitRes?.status)) immediateFacts = submitRes;
-      } else {
+      const outcomePromise = armOutcomeWaiter(this, entry);
+      // Race open/submit against outcomePromise so a hung startup call CANNOT bypass ENGINE_STARTUP_TIMEOUT_MS!
+      const launchPromise = (async () => {
+        if (canReuse) {
+          const submitRes = await this.platform.executions.submit({
+            target: { kind: 'session', id: activeSessionId },
+            kind: 'next',
+            input: {
+              text: prompt,
+              ...(target.model_id ? { model: target.model_id } : {}),
+              ...(target.effort ? { effort: target.effort } : {}),
+            },
+            ...(resourceRefs.length ? { resource_refs: resourceRefs } : {}),
+          }, execContext, call);
+          return terminal.has(submitRes?.status) ? submitRes : null;
+        }
         const openRes = await openResearchSession({ runner: this, hasWorkspace, target, execContext, linkedTask, linkedGoalRev, prompt, resourceRefs, call });
         activeSessionId = trackOpenedSession({ runner: this, entry, bot, roomId, activeSessionId, openRes });
-        if (terminal.has(openRes?.status)) immediateFacts = openRes;
-      }
+        return terminal.has(openRes?.status) ? openRes : null;
+      })();
 
-      const facts = immediateFacts || await outcomePromise;
+      const firstDone = await Promise.race([
+        launchPromise.then(immediate => ({ kind: 'launch', immediate })),
+        outcomePromise.then(outcome => ({ kind: 'outcome', outcome })),
+      ]);
+      const facts = firstDone.kind === 'outcome'
+        ? firstDone.outcome
+        : (firstDone.immediate || await outcomePromise);
+      // Ensure any late launch rejection after outcomePromise wins is observed cleanly.
+      launchPromise.catch(() => {});
       if (entry.controller.signal.aborted) return;
 
       const { outputObj, spilledOutputFile, formatted, hasValidOutput } = parseEngineOutcome(facts);

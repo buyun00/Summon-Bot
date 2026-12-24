@@ -210,12 +210,20 @@ export class PulseGlanceRuntime {
       : 0;
     const nextCount = baseCount + 1;
     const delayMin = backoffMinutesFor(nextCount);
+    const nextCheckAt = new Date(Date.now() + delayMin * 60_000).toISOString();
     this.platform.field.updateCheckState(tension.id, {
       last_checked_at: new Date().toISOString(),
-      next_check_at: new Date(Date.now() + delayMin * 60_000).toISOString(),
+      next_check_at: nextCheckAt,
       no_progress_count: nextCount,
       check_outcome: 'no_change',
       decay_energy: true,
+    });
+    // Advance processed_evidence_version on silent sleep so focus_return / room_entered respects next_check_at.
+    this.platform.field.markConsidered?.(tension.id, {
+      processedEvidenceVersion: tension.evidence_version || 1,
+      nextCheckAt,
+      clearPendingSignals: true,
+      releaseCognitiveOwner: false,
     });
     this.platform.deliveries.recordAutonomousWake(botId, sourceKey, fingerprint, {
       mode: 'glance',

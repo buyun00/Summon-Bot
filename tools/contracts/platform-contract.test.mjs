@@ -23,10 +23,10 @@ test('the platform exposes the versioned tool registry in a stable order', () =>
     'readTools', 'reject', 'sameIdentity', 'sameRef', 'toolNames', 'tools', 'user', 'validateTool',
   ]);
   assert.equal(platform.protocolVersion, 3);
-  assert.deepEqual([...platform.readTools], ['find', 'read']);
+  assert.deepEqual([...platform.readTools], ['find', 'read', 'inspect_visual']);
   assert.deepEqual(toolNames, [
     'find', 'read', 'send', 'save_file', 'create_bot', 'configure_bot', 'create_room', 'configure_room',
-    'detach_to_focus', 'promote_focus', 'open_session', 'configure_session', 'update_task', 'send_input', 'stop_session', 'set_wakeup',
+    'detach_to_focus', 'promote_focus', 'open_session', 'configure_session', 'update_task', 'send_input', 'stop_session', 'inspect_visual', 'set_wakeup',
     'configure_workspace', 'record_memory', 'manage_settings', 'manage_hub', 'manage_update',
     'manage_webhooks', 'manage_field', 'web_search',
   ]);
@@ -83,6 +83,7 @@ const valid = {
   update_task: { room, steps: [{ title: 'one' }], step_updates: [{ id: 'a', status: 'skipped' }], gate: null },
   send_input: { target: { kind: 'conversation', id: 'c' }, kind: 'next', input: null, control_version: 1 },
   stop_session: { target: 's', scope: 'target_and_owned_calls' },
+  inspect_visual: { targets: [file], question: 'check layout', detail: 'high' },
   set_wakeup: { event_or_time: { kind: 'event', type: 'post', author: { kind: 'platform', id: 'platform' } } },
   configure_workspace: { id: 'w', path: 'p', write: false },
   record_memory: { room, topic: 'status', scope: 'room', replaces: 'old' },

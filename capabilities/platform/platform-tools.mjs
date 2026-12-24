@@ -21,6 +21,7 @@ export function createResourceQueries(host) {
   return {
     find: (args, context) => find(sources, args, context),
     read: (args, context) => read(sources, args, context),
+    inspect_visual: (args, context) => host.runtime.inspectVisual(args, context),
   };
 }
 

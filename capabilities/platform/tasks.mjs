@@ -23,7 +23,7 @@ import {
   checkTaskWatchdog, latestSessionFinish, pendingTaskDelivery, pendingTimeWakeup,
 } from './task-watchdog.mjs';
 import {
-  archiveTaskCase, findArchivedTaskCase, reopenArchivedTask, checkTaskCompletion,
+  syncTaskOutcomeToWorkCase, checkTaskCompletion,
 } from './task-archive.mjs';
 import { taskView, roomWorkItems } from './task-views.mjs';
 
@@ -42,8 +42,13 @@ export class TaskManager {
 
   ensureMigrated() {
     if (this.migrated || !this.platform?.store) return;
-    this.migrated = true;
-    try { migrateTaskRecords(this.platform.store, task => this.taskHasLiveSessions(task)); } catch {}
+    try {
+      migrateTaskRecords(this.platform.store, task => this.taskHasLiveSessions(task));
+      this.migrated = true;
+    } catch (err) {
+      // Do NOT mark migrated=true on failure so subsequent calls can retry recovery.
+      try { console.error('[tasks] migrateTaskRecords failed:', err?.message || err); } catch {}
+    }
   }
 
   stewardBotId(room, task = null) {
@@ -125,12 +130,27 @@ export class TaskManager {
     return taskLiveness(this.platform, task, roomActivities, activeTasks, liveSessions, nowMs);
   }
 
-  listForRoom(roomId) {
+  listForRoom(roomId, { includeHiddenTerminal = false, maxRecentTerminal = 4 } = {}) {
     const raw = this.rawForRoom(roomId);
     if (!raw.length) return [];
+    const selected = includeHiddenTerminal ? raw : (() => {
+      const liveOrVisible = [];
+      const hiddenTerminal = [];
+      for (const task of raw) {
+        if (!['completed', 'cancelled'].includes(task.status) || !task.panel_hidden_at) {
+          liveOrVisible.push(task);
+        } else {
+          hiddenTerminal.push(task);
+        }
+      }
+      if (!hiddenTerminal.length || maxRecentTerminal <= 0) return liveOrVisible;
+      hiddenTerminal.sort((a, b) => String(b.terminal_at || b.updated_at || b.created_at || '')
+        .localeCompare(String(a.terminal_at || a.updated_at || a.created_at || '')));
+      return [...liveOrVisible, ...hiddenTerminal.slice(0, maxRecentTerminal)];
+    })();
     const activities = this.platform.runtime?.roomActivities?.(roomId) || [];
     const activeTasks = raw.filter(t => t.status === 'active');
-    return raw
+    return selected
       .map(task => this.view(task, activities, activeTasks))
       .filter(Boolean)
       .sort(compareTaskPriority);
@@ -166,7 +186,7 @@ export class TaskManager {
     const precomputedPrompts = shared?.openPromptsByRoom?.has(roomId)
       ? shared.openPromptsByRoom.get(roomId)
       : null;
-    const raw = this.rawForRoom(roomId).filter(t => t.status !== 'cancelled');
+    const raw = this.rawForRoom(roomId).filter(t => t.status !== 'cancelled' && !t.panel_hidden_at);
     const activeTasks = raw.filter(t => t.status === 'active');
     const tasks = raw
       .map(t => this.view(t, activities, activeTasks, activeSessions, precomputedPrompts))
@@ -210,13 +230,35 @@ export class TaskManager {
     ) || null;
   }
 
-  archiveTaskCase(task, { reason = 'snapshot', terminalStatus = null } = {}) {
-    return archiveTaskCase(this.platform, task, reason, terminalStatus);
+  resolveTaskInRoom(roomId, explicitId) {
+    if (!roomId || !explicitId) return null;
+    const raw = String(explicitId).trim();
+    if (!raw) return null;
+    const direct = this.get(raw);
+    if (direct && direct.room_id === roomId) return direct;
+    if (raw.length < 6) return null;
+    const lower = raw.toLowerCase();
+    const matches = this.rawForRoom(roomId).filter(t => String(t.id).toLowerCase().startsWith(lower));
+    return matches.length === 1 ? matches[0] : null;
   }
 
-  findArchivedTaskCase(roomId, explicitId) {
-    const cognition = this.platform?.cognitionStore;
-    return findArchivedTaskCase(cognition, roomId, explicitId);
+  hideFromPanel(roomId, taskId, nowIso = new Date().toISOString()) {
+    const task = this.get(taskId);
+    if (!task || task.room_id !== roomId || task.panel_hidden_at) return false;
+    this.platform.store.save(taskRecords, {
+      id: task.id,
+      panel_hidden_at: nowIso,
+      ...(['completed', 'cancelled'].includes(task.status) && !task.terminal_at ? { terminal_at: task.updated_at || nowIso } : {}),
+    });
+    if (!this.rawForRoom(roomId).some(t => ['active', 'waiting'].includes(t.status))) {
+      clearRoomTrack(this, roomId);
+    }
+    notifyTaskState(this.platform, roomId, task.id);
+    return true;
+  }
+
+  syncTaskOutcome(task, { terminalStatus = null } = {}) {
+    return syncTaskOutcomeToWorkCase(this.platform, task, { terminalStatus });
   }
 
   evaluateNaturalLanguageRelease({ roomId, task, releaseMessageId, actor = null, semanticDecision = null } = {}) {
@@ -377,7 +419,7 @@ export class TaskManager {
       }
     }
     if (saved.status === 'completed') {
-      this.archiveTaskCase(saved, { reason: 'observer_completed', terminalStatus: 'completed' });
+      this.syncTaskOutcome(saved, { terminalStatus: 'completed' });
       this.closeAlertOpenQuestions(saved, 'task_completed');
       try { this.platform.room?.closeTaskPrompts?.(roomId, saved.id, { reason: '任务已完成' }); } catch {}
       try { this.platform.nerves?.noteTaskDelivered?.(saved); } catch {}
@@ -401,10 +443,25 @@ export class TaskManager {
       || (typeof args.rejection_reason === 'string' && args.rejection_reason.trim())
       || (typeof args.rejected_artifact_version === 'string' && args.rejected_artifact_version.trim()),
     );
-    let existing = explicitId ? this.get(explicitId) : null;
-    if (explicitId && (!existing || existing.room_id !== roomId)) {
-      const archivedCase = this.findArchivedTaskCase(roomId, explicitId);
-      existing = reopenArchivedTask(archivedCase, { roomId, explicitId, room, args, context, isReopeningWithFeedback });
+    const isExplicitReopen = String(args.status || '').trim().toLowerCase() === 'active';
+    let existing = explicitId ? this.resolveTaskInRoom(roomId, explicitId) : null;
+    if (explicitId && !existing) {
+      reject('task_not_found', `Task not found in this Room: ${explicitId}`, 404);
+    }
+    if (existing && ['completed', 'cancelled'].includes(existing.status)) {
+      const requestedStatus = String(args.status || '').trim().toLowerCase();
+      const isAdoptionUpdate = existing.status === 'completed' && args.user_adopted === true;
+      const isClearPanel = args.clear === true;
+      const isIdempotentComplete = existing.status === 'completed' && requestedStatus === 'completed';
+      const isExplicitCancel = requestedStatus === 'cancelled' || requestedStatus === 'stopped';
+      if (!isReopeningWithFeedback && !isExplicitReopen && !isAdoptionUpdate && !isClearPanel && !isIdempotentComplete && !isExplicitCancel) {
+        reject(
+          'task_already_completed',
+          `目标「${existing.title || explicitId}」已处于终态（${existing.status}）；若需原地重开请附带 reopen_reason / rejection_reason / rejected_artifact_version 或显式 status:"active"；若开启全新交付请不传旧 task_id。`,
+          409,
+          { task_id: existing.id, terminal_status: existing.status },
+        );
+      }
     }
 
     const isSteward = this.isStewardActor(room, context.actor, existing);
@@ -695,15 +752,38 @@ export class TaskManager {
 
   cancelSyncSubtree(roomId, taskId = null, _actor = { kind: 'user', id: 'user' }, { pauseWakeups = true, includeAllRoomSessions = false } = {}) {
     const all = this.rawForRoom(roomId);
-    const targets = taskId ? all.filter(t => t.id === taskId) : all;
+    const nowIso = new Date().toISOString();
+    // When cancelling the entire room, hide any unhidden completed cards without turning completed history into cancelled!
+    if (!taskId) {
+      for (const item of all) {
+        if (item.status === 'completed' && !item.panel_hidden_at) {
+          this.platform.store.save(taskRecords, { id: item.id, panel_hidden_at: nowIso });
+        }
+      }
+    }
+    const targets = taskId
+      ? all.filter(t => t.id === taskId && !['completed', 'cancelled'].includes(t.status))
+      : all.filter(t => ['active', 'waiting'].includes(t.status));
     if (!targets.length) return cancelWithoutGoals(this, roomId, taskId, all, pauseWakeups, includeAllRoomSessions);
     const scope = cancellationScope(this, roomId, all, targets, includeAllRoomSessions);
     for (const task of targets) {
-      this.archiveTaskCase(task, { reason: 'cancelled', terminalStatus: 'cancelled' });
+      const saved = this.platform.store.save(taskRecords, {
+        id: task.id,
+        status: 'cancelled',
+        status_label: null,
+        gate: null,
+        alert: null,
+        waiting_reason: null,
+        terminal_at: task.terminal_at || nowIso,
+        panel_hidden_at: task.panel_hidden_at || nowIso,
+        revision: (task.revision ?? 0) + 1,
+        updated_at: nowIso,
+        updated_by: _actor,
+      });
+      this.syncTaskOutcome(saved, { terminalStatus: 'cancelled' });
       try { this.platform.room?.closeTaskPrompts?.(roomId, task.id, { reason: '任务已取消' }); } catch {}
       try { this.platform.inferenceSpeed?.onTaskEnded?.(roomId, task.id, 'cancelled'); } catch {}
       try { this.platform.tensionSupervisor?.onTaskStopped?.(roomId, task.id); } catch {}
-      this.platform.store.remove(taskRecords, task.id);
     }
     if (scope.roomNowEmptyOfActiveTasks) clearRoomTrack(this, roomId);
     this.platform.deliveries?.purgeTaskDeliveries?.(roomId, scope.cancelledIds, [...scope.sessionIds]);
@@ -766,24 +846,52 @@ export class TaskManager {
     return { task: this.view(saved), work_state: this.buildWorkState(roomId, { actor }) };
   }
 
-  remove(roomId, taskId = null) {
+  remove(roomId, taskId = null, { hardDelete = false } = {}) {
     const targets = taskId
       ? [this.get(taskId)].filter(t => t && t.room_id === roomId)
       : this.rawForRoom(roomId);
     if (!targets.length) return;
+    const nowIso = new Date().toISOString();
+    const cancelledTargets = [];
     this.platform.store.transaction(() => {
       for (const task of targets) {
-        this.archiveTaskCase(task, {
-          reason: 'removed',
-          terminalStatus: ['completed', 'cancelled'].includes(task.status) ? task.status : 'removed',
+        if (hardDelete) {
+          this.platform.store.remove(taskRecords, task.id);
+          continue;
+        }
+        if (['completed', 'cancelled'].includes(task.status)) {
+          if (!task.panel_hidden_at || !task.terminal_at) {
+            this.platform.store.save(taskRecords, {
+              id: task.id,
+              terminal_at: task.terminal_at || task.updated_at || nowIso,
+              panel_hidden_at: task.panel_hidden_at || nowIso,
+            });
+          }
+          continue;
+        }
+        const saved = this.platform.store.save(taskRecords, {
+          id: task.id,
+          status: 'cancelled',
+          status_label: null,
+          gate: null,
+          alert: null,
+          waiting_reason: null,
+          terminal_at: nowIso,
+          panel_hidden_at: nowIso,
+          revision: (task.revision ?? 0) + 1,
+          updated_at: nowIso,
         });
-        this.platform.store.remove(taskRecords, task.id);
+        cancelledTargets.push(saved);
       }
     });
-    for (const task of targets) {
-      try { this.platform.inferenceSpeed?.onTaskEnded?.(roomId, task.id, 'removed'); } catch {}
+    for (const task of cancelledTargets) {
+      this.syncTaskOutcome(task, { terminalStatus: 'cancelled' });
+      try { this.platform.inferenceSpeed?.onTaskEnded?.(roomId, task.id, 'cancelled'); } catch {}
+      try { this.platform.tensionSupervisor?.onTaskStopped?.(roomId, task.id); } catch {}
     }
-    if (!this.rawForRoom(roomId).length) clearRoomTrack(this, roomId);
+    if (!this.rawForRoom(roomId).some(t => ['active', 'waiting'].includes(t.status))) {
+      clearRoomTrack(this, roomId);
+    }
     notifyTaskState(this.platform, roomId);
   }
 
@@ -818,7 +926,7 @@ export class TaskManager {
   }
 
   taskHasPendingDeliveries(roomId, task) {
-    return pendingTaskDelivery(this.roomPendingDeliveries, roomId, task);
+    return pendingTaskDelivery(this.roomPendingDeliveries, roomId, task, this.platform);
   }
 
   tick() {

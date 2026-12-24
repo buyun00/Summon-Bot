@@ -42,6 +42,8 @@ export function recordMemory(platform, args, context) {
   const op = {
     topic: args.topic,
     ...(args.section !== undefined ? { section: args.section } : {}),
+    ...(args.claim_type !== undefined ? { claim_type: args.claim_type } : {}),
+    ...(args.entry_kind !== undefined ? { entry_kind: args.entry_kind } : {}),
     ...(args.text !== undefined ? { text: args.text } : {}),
     ...(args.replaces !== undefined ? { replaces: args.replaces } : {}),
     ...(args.remove === true ? { remove: true } : {}),
@@ -143,8 +145,10 @@ function syncHostProfileClaim(platform, saved, op, context) {
     const entry = (saved.entries || []).find(e => e.topic === topic);
     const proposition = entry?.text || op?.text;
     if (!proposition) return;
-    const section = applied?.section || entry?.section || '';
-    const claimType = section === '通用工程与交互红线' ? 'instruction' : 'preference';
+    // Language-independent structured claim type (zero Chinese heading matching):
+    const claimType = ['instruction', 'preference'].includes(op?.claim_type)
+      ? op.claim_type
+      : (op?.entry_kind === 'user_rule' ? 'instruction' : (matchingActive[0]?.claim_type || 'preference'));
     const supersedesIds = matchingActive.filter(c => c.claim_type !== claimType).map(c => c.id);
     let userMsg = null;
     if (Array.isArray(context?.origin?.event_ids)) {

@@ -1,4 +1,5 @@
 import { reject } from './contract.mjs';
+import { isDreamTension } from './attention-signals.mjs';
 import { resolveRoomId, resolveBotId } from './field-scope.mjs';
 import { proposeDecision, objectDecision, decisionFeedback } from './field-decisions.mjs';
 import { registerWatch, clearWatch, setTemporaryFocus, clearTemporaryFocus, setRoomHorizon } from './field-focus.mjs';
@@ -105,6 +106,9 @@ function manageTension({ args, action, platform, actor }) {
   const target = platform.field.getTension(targetId);
   if (!target || !platform.field.canReadTension(target, actor, platform)) {
     reject('tension_not_found', `Tension not found: ${targetId}`, 404);
+  }
+  if (isDreamTension(target) && actor?.kind !== 'platform') {
+    reject('dream_tension_forbidden', 'Background Dream tensions are managed exclusively by the platform RoomDreamer and cannot be claimed, resolved, or dismissed by foreground actors.', 403);
   }
   if (action === 'claim_delivery') return platform.field.claimDelivery(target.id, args.revision, actor);
   if (action === 'release_delivery') return platform.field.releaseDelivery(target.id, args.revision, actor);

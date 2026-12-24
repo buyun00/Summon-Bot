@@ -659,6 +659,7 @@ export class TensionSupervisorService {
         taskId: card.task_id,
         goalRevision: Number.isSafeInteger(card.goal_revision) ? card.goal_revision : null,
         allowWhileStopped: true,
+        allowCompleted: true,
       });
       if (!cardFresh.ok) {
         this.platform.room?.updateMessageCard?.(parentMessage.id, {
@@ -1002,7 +1003,8 @@ export class TensionSupervisorService {
     }, { activate: true, debounceMs: 15_000 });
   }
 
-  // Strict freshness check before committing ANY side-effect (deleted/cancelled tasks ALWAYS fail freshness!).
+  // Strict freshness check before committing ANY side-effect:
+  // cancelled/missing tasks ALWAYS fail; completed tasks pass ONLY when allowCompleted === true (e.g. normal_completion_audit).
   isActionFresh(roomId, snapshot = {}) {
     const room = this.store.get('rooms', roomId);
     if (!room || room.archivedAt) return { ok: false, reason: 'room_archived' };
@@ -1016,9 +1018,11 @@ export class TensionSupervisorService {
     }
     if (snapshot.taskId) {
       const liveTask = this.platform.tasks?.get?.(snapshot.taskId);
-      // Cancelled tasks are deleted from room-tasks: missing task MUST be rejected!
       if (!liveTask || liveTask.status === 'cancelled') {
         return { ok: false, reason: 'task_deleted_or_cancelled' };
+      }
+      if (liveTask.status === 'completed' && snapshot.allowCompleted !== true) {
+        return { ok: false, reason: 'task_completed' };
       }
       if (liveTask.room_id !== roomId) {
         return { ok: false, reason: 'task_room_mismatch' };
@@ -1460,9 +1464,9 @@ export class TensionSupervisorService {
       }
       if (w.task_id) {
         const liveTask = this.platform.tasks?.get?.(w.task_id);
-        if (!liveTask || liveTask.status === 'cancelled'
+        if (!liveTask || liveTask.status === 'cancelled' || liveTask.status === 'completed'
           || (w.goal_revision != null && (liveTask.goal_revision || 1) > Number(w.goal_revision))) {
-          this.store.save(supervisorWatchRecords, { id: w.id, status: 'cancelled', cancel_reason: 'task_cancelled_or_goal_revised', updated_at: nowIso });
+          this.store.save(supervisorWatchRecords, { id: w.id, status: 'cancelled', cancel_reason: 'task_terminal_or_goal_revised', updated_at: nowIso });
           continue;
         }
       }

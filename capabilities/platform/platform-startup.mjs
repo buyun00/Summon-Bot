@@ -79,6 +79,7 @@ export class PlatformStartup {
       const discoveredTools = discoverLocalTools({ registeredEngines: this.engines.list({ fresh: false }) });
       this.capabilityProfile.probeAll({ write: true, discoveredTools });
       this.nerves?.setupDeclarationWatchers?.();
+      this.nerves?.platform?.inferenceSpeed?.resolveLegacySpeedQuotaTensions?.();
     } catch {}
     // Ensure default zero-token capability subscriptions exist (without overriding user-disabled ones) and establish baseline
     try {

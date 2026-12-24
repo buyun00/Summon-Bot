@@ -137,6 +137,7 @@ export function createAttentionServices(host) {
       roomWorkspaces: id => host.roomWorkspaces(id),
       surfaceToSummon: input => host.surfaceToSummon(input),
       get tensionSupervisor() { return tensionSupervisor; },
+      get inferenceSpeed() { return host.inferenceSpeed; },
       get capabilityProfile() { return capabilityProfile; },
       get room() { return host.room; },
       get runtime() { return host.runtime; },

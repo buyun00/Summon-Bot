@@ -18,9 +18,13 @@
 
 未指定范围时，“打开加速”默认指本群主对话。任务级加速随任务完成或取消而清除。
 
-## 为什么额度提醒不自动降档
+## 为什么额度提醒归口平台 Tank 层且不自动降档
 
-临近额度上限时，一份马上要交的报告可能比节省本次用量更重要。系统把额度变化和工作进度交给[张力系统](PROACTIVE_ASSISTANCE.zh-CN.md)判断提醒时机。用户可以关闭、保持开启或收起建议。建议绑定设置版本，重新开启之后，旧卡片不能关闭新设置。
+临近额度上限时，一份马上要交的报告可能比节省本次用量更重要。开关粒度依然按群和任务分别控制，但共享额度池（Tank）的监测、评估与提醒统一归口平台层：
+
+- **平台层单跳轻评估（`QuotaAdvisor`）**：按共享额度池（Tank）维护唯一一份全局状态（涵盖该池下全部开启加速的群、在途任务以及本机 `codex/config.toml` 全局继承配置），不再选举漂移的业务群主或为单个活会话合成瞬时虚拟设置，彻底避免打扰业务群主对话。
+- **SQLite 持久化按窗口断点 + 纯边缘触发**：每次评估结束后，`QuotaAdvisor` 可按各额度窗口（如 `5h` 与 `weekly`）自由设定下一次唤醒断点（`below_percent` 与/或 `next_check_at`），程序层不做阈值篡改，仅在采样首次跨越断点或发生四类客观硬事件（窗口自然重置、重置卡变动、额度归零或平台降级、用户开启/调高加速）时唤醒一次，重启不丢失基线。
+- **幂等建议与 `Summon` 主群私密卡片**：轻量提示写入对应额度池的闪电面板建议；确需用户决定时向 `Summon` 主群投递一张仅用户可见（`private_to_user` + `excludeFromContext`）的全局建议卡，避免向其他 Bot 泄露各群项目信息。对相同上下文签名的未关闭建议严格幂等跳过；用户可直接点击卡片按钮关闭、保持开启或收起（零模型调用），且建议绑定设置版本，重新开启后旧卡片不能关闭新设置。
 
 面板按可用信息展示额度窗口、余额和重置卡。缺失数据保留为未知，过期数据标明待刷新。提醒本身不会兑换重置卡，也不会定时关掉加速。
 
@@ -30,4 +34,4 @@
 
 闪电表示设置。请求发出时，运行时按当时的模型能力选择实际发送的参数。供应商回执可能确认加速、报告标准档，或省略档位。排查时依次看设置范围、请求参数和回执，单次响应耗时也受排队和输出长度影响。
 
-[设置与费用确认](../capabilities/platform/speed-settings.mjs) · [档位选择](../capabilities/platform/speed-resolution.mjs) · [回执](../capabilities/platform/speed-receipts.mjs) · [建议处理](../capabilities/platform/speed-advice.mjs) · [面板](../web/frontend/app/inference-speed.js) · [模型连接](MODEL_CONNECTIONS.zh-CN.md)
+[设置与费用确认](../capabilities/platform/speed-settings.mjs) · [档位选择](../capabilities/platform/speed-resolution.mjs) · [回执](../capabilities/platform/speed-receipts.mjs) · [建议处理](../capabilities/platform/speed-advice.mjs) · [平台额度评估器](../bot/src/runtime/quota-advisor.mjs) · [面板](../web/frontend/app/inference-speed.js) · [模型连接](MODEL_CONNECTIONS.zh-CN.md)

@@ -50,7 +50,7 @@ test('room deletion removes related state, then awaits revocation before wake', 
   platform.runtime = { wake: fn('wake') };
   assert.equal(await request('DELETE', roomPath, { revision: 2 }), 'deleted');
   assert.deepEqual(calls, [
-    ['delete', 'a/b', 2, user], ['tasks', 'a/b'], ['hooks', 'a/b'], ['invalidate', 'a/b', { reason: 'room_deleted' }],
+    ['delete', 'a/b', 2, user], ['tasks', 'a/b', null, { hardDelete: true }], ['hooks', 'a/b'], ['invalidate', 'a/b', { reason: 'room_deleted' }],
     ['tokens', 'a/b'], ['emit', 'room'], ['revoke', ref], ['wake'],
   ]);
 });

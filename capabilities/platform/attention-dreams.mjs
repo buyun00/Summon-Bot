@@ -7,7 +7,7 @@ const DREAM_CONSOLIDATE_FORCE_MIN_COOLDOWN_MS = 5 * 60_000;
 const DREAM_PROMOTE_SILENCE_MS = 3 * 60_000;
 const CROSS_ROOM_TAG_SCAN_INTERVAL_MS = 10 * 60_000;
 
-const MAX_DREAMS_PER_TICK = 2;
+const MAX_DREAMS_PER_TICK = 4;
 const DREAM_LIVE_SESSION_STATUSES = new Set([
   'opening', 'running', 'submitted', 'waiting', 'queued', 'needs_input', 'awaiting_input',
 ]);

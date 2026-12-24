@@ -1,11 +1,108 @@
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, statSync } from 'node:fs';
-import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { protectedRuntimeDirs } from '../bot-management/folders.mjs';
+import { detectPlaintextSecret } from '../shared/redaction.mjs';
 import { assertRevision, idOf, identity, reject, sameRef } from './contract.mjs';
 
 export const ROOM_WORKSPACE_PREFIX = 'ws-room-';
 const SAFE_ROOM_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,119}$/;
+
+// Unified per-file mutex + atomic tmp+rename writer for Room workspace docs/ (shared by foreground save_file & background RoomDreamer).
+const roomDocLocks = new Map();
+const docSleepBuf = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepShortSync(ms) {
+  try { Atomics.wait(docSleepBuf, 0, 0, Math.max(1, ms)); } catch {}
+}
+
+function docLockKey(absPath) {
+  const norm = resolve(absPath);
+  return process.platform === 'win32' ? norm.toLowerCase() : norm;
+}
+
+export function runWithRoomDocLock(absPath, fn) {
+  const key = docLockKey(absPath);
+  const prev = roomDocLocks.get(key) || Promise.resolve();
+  const next = prev.catch(() => {}).then(fn);
+  // Swallow rejection on the internal cleanup chain so caller-caught failures NEVER trigger UnhandledPromiseRejection.
+  const tail = next.then(() => {}, () => {}).finally(() => {
+    if (roomDocLocks.get(key) === tail) roomDocLocks.delete(key);
+  });
+  roomDocLocks.set(key, tail);
+  return next;
+}
+
+export async function writeRoomDocAtomic(roomWorkspacePath, relDocPath, content, { expectedMtimeMs = null, redact = null } = {}) {
+  const docsRoot = resolve(roomWorkspacePath, 'docs');
+  const rawRel = String(relDocPath || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+  const stripped = rawRel.toLowerCase().startsWith('docs/') ? rawRel.slice(5) : rawRel;
+  if (!stripped || stripped.includes('..') || /[\\:\0]/.test(stripped)) {
+    return { ok: false, reason: 'invalid_doc_path' };
+  }
+  const absTarget = resolve(docsRoot, stripped);
+  if (!absTarget.startsWith(docsRoot + sep)) {
+    return { ok: false, reason: 'path_outside_docs' };
+  }
+  const text = typeof content === 'string' ? content.replace(/\r\n/g, '\n') : '';
+  if (!text.trim() || text.includes('\0')) {
+    return { ok: false, reason: 'invalid_content' };
+  }
+  const secretHit = redact?.detectSecret
+    ? redact.detectSecret(text, { strict: false })
+    : detectPlaintextSecret(text, { strict: false });
+  if (secretHit) {
+    return { ok: false, reason: 'plaintext_secret_forbidden', secret_label: secretHit.label };
+  }
+
+  return runWithRoomDocLock(absTarget, () => {
+    const fileExists = existsSync(absTarget);
+    if (expectedMtimeMs !== null && expectedMtimeMs !== undefined) {
+      if (expectedMtimeMs === 0) {
+        if (fileExists) {
+          return { ok: false, conflict: true, mtime_ms: statSync(absTarget).mtimeMs };
+        }
+      } else if (!fileExists) {
+        // File existed when snapshot was read, then was concurrently deleted -> abort stale write instead of resurrecting!
+        return { ok: false, conflict: true, deleted: true };
+      } else {
+        const currentMtime = statSync(absTarget).mtimeMs;
+        if (Math.abs(currentMtime - expectedMtimeMs) > 0.5) {
+          return { ok: false, conflict: true, mtime_ms: currentMtime };
+        }
+      }
+    }
+    const payload = text.endsWith('\n') ? text : `${text}\n`;
+    mkdirSync(dirname(absTarget), { recursive: true });
+    const tmpFile = `${absTarget}.tmp.${process.pid}.${randomBytes(4).toString('hex')}`;
+    writeFileSync(tmpFile, payload, 'utf8');
+    let lastErr = null;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      try {
+        renameSync(tmpFile, absTarget);
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(err?.code) || attempt >= 5) break;
+        sleepShortSync(20 * (attempt + 1));
+      }
+    }
+    if (lastErr) {
+      try { rmSync(tmpFile, { force: true }); } catch {}
+      throw lastErr;
+    }
+    const st = statSync(absTarget);
+    return {
+      ok: true,
+      path: `docs/${stripped}`,
+      abs_path: absTarget,
+      size: st.size,
+      mtime_ms: st.mtimeMs,
+      revision: Math.round(st.mtimeMs * 1000),
+    };
+  });
+}
 
 export function roomWorkspaceId(roomId) {
   const id = typeof roomId === 'string' ? roomId.trim() : '';
@@ -70,7 +167,7 @@ export function listRoomWorkspaceDocs(roomWorkspacePath, { maxFiles = 24, maxDep
       } else if (entry.isFile()) {
         try {
           const st = statSync(full);
-          entries.push({ path: `docs/${rel}`, abs: full, size: st.size });
+          entries.push({ path: `docs/${rel}`, abs: full, size: st.size, mtime_ms: st.mtimeMs });
         } catch {}
       }
     }
@@ -84,6 +181,7 @@ export function listRoomWorkspaceDocs(roomWorkspacePath, { maxFiles = 24, maxDep
       path: item.path,
       ...(title ? { title } : {}),
       size: item.size,
+      mtime_ms: item.mtime_ms,
     };
   });
   return { docs, total };

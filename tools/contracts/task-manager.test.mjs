@@ -12,8 +12,7 @@ test('creation preserves defaults, actor, origin and the emitted view', t => {
   assert.deepEqual(task.steps, [{ id: 's1', title: task.title, owner: 'worker', status: 'in_progress', updated_at: at }]);
   assert.deepEqual([task.revision, task.goal_revision, task.updated_by, task.live_summary_scope, task.created_at], [1, 1, user, 'task', at]);
   assert.deepEqual(task, tasks.view(task.id));
-  assert.deepEqual(effects(), ['archive', 'room', 'execution']);
-  assert.equal(log[0][2].reason, 'created');
+  assert.deepEqual(effects(), ['sync_outcome', 'room', 'execution']);
   assert.deepEqual(log.slice(1), [
     ['emit', 'room', { id: 'r' }],
     ['emit', 'execution', { room_id: 'r', task_id: task.id }],
@@ -71,7 +70,7 @@ test('scope change records the new revision without killing running sessions or 
   assert.deepEqual([revised.goal_revision, revised.revision], [2, 3]);
   assert.deepEqual(store.get(taskRecords, task_id).active_constraints, []);
   assert.equal(revised.constraint_changes[0].by, 'user');
-  assert.deepEqual(effects(), ['archive', 'feedback', 'room', 'execution']);
+  assert.deepEqual(effects(), ['sync_outcome', 'feedback', 'room', 'execution']);
   assert.deepEqual(running.map(s => store.get('platform-sessions', s.id)), running);
   assert.equal(log[1][2].aspect, 'scope');
 });
@@ -103,11 +102,11 @@ test('completion closes pending stages once and warns about other waiting goals'
   const closed = update({ task_id, status: 'completed' });
   assert.deepEqual(closed.steps.map(s => s.status), ['done', 'skipped']);
   assert.deepEqual(closed.remaining_waiting_tasks, [{ id: waiting.id.slice(0, 8), title: waiting.title, waiting_reason: '等实际结果' }]);
-  assert.deepEqual(effects(), ['archive', 'feedback', 'dismiss', 'dismiss', 'close', 'delivered', 'room', 'execution']);
+  assert.deepEqual(effects(), ['sync_outcome', 'feedback', 'dismiss', 'dismiss', 'close', 'delivered', 'room', 'execution']);
   assert.equal(log[1][2].usability_status, 'delivered');
   log.length = 0;
   assert.equal(update({ task_id, status: 'completed' }).milestones.length, 1);
-  assert.deepEqual(effects(), ['archive', 'dismiss', 'dismiss', 'close', 'room', 'execution']);
+  assert.deepEqual(effects(), ['sync_outcome', 'dismiss', 'dismiss', 'close', 'room', 'execution']);
 });
 
 test('bulk clear spares active, gated and live tasks while a bot cannot force clear a live task', t => {
@@ -119,8 +118,9 @@ test('bulk clear spares active, gated and live tasks while a bot cannot force cl
   session('s', { task_id: live.id });
   assert.throws(() => update({ task_id: live.id, clear: true }, lead), { code: 'task_has_live_sessions', status: 409 });
   assert.equal(update({ clear: true }).cleared_count, 1);
-  assert.equal(tasks.get(waiting.id), null);
-  assert.deepEqual(tasks.rawForRoom('r').map(x => x.id), [active.id, locked.id, live.id]);
+  assert.equal(tasks.get(waiting.id).status, 'cancelled');
+  assert.ok(tasks.get(waiting.id).panel_hidden_at);
+  assert.deepEqual(tasks.buildWorkState('r').tasks.map(x => x.id), [locked.id, active.id, live.id]);
   assert.equal(update({ task_id: active.id, clear: true }).cleared, true);
 });
 
@@ -234,7 +234,7 @@ test('creating another goal with valid evidence releases the previous gate only 
   assert.equal(tasks.get(prior.id).gate.locked, true);
   log.length = 0;
   assert.notEqual(update(args, lead).id, prior.id);
-  assert.deepEqual(effects(), ['archive', 'close', 'room', 'execution']);
+  assert.deepEqual(effects(), ['sync_outcome', 'close', 'room', 'execution']);
   assert.equal(log[1][2], prior.id);
   assert.equal(tasks.get(prior.id).gate.locked, false);
 });
@@ -301,16 +301,17 @@ test('user unlock and owner fallback preserve the current stage, observer advanc
   assert.equal(changed.steps[0].status, 'in_progress');
 });
 
-test('archive failure is nonfatal and a stop update still clears the live record', async t => {
+test('outcome sync failure is nonfatal and a stop update cancels and hides the task record in place', async t => {
   const { tasks, create, update, platform } = fixture(t);
-  platform.cognitionStore.archiveWorkCase = () => { throw new Error('unavailable'); };
+  platform.cognitionStore.syncTaskOutcomeToWorkCase = () => { throw new Error('unavailable'); };
   const { id: task_id } = create();
   const original = tasks.cancel.bind(tasks);
   let cancelled;
   t.mock.method(tasks, 'cancel', (...args) => (cancelled = original(...args)));
   assert.deepEqual(update({ task_id, status: 'stopped' }), { room_id: 'r', task_id, cancelled: true, task: null });
   assert.deepEqual((await cancelled).cancelled_task_ids, [task_id]);
-  assert.equal(tasks.get(task_id), null);
+  assert.equal(tasks.get(task_id).status, 'cancelled');
+  assert.ok(tasks.get(task_id).panel_hidden_at);
 });
 
 test('async cleanup failures do not fail the update or discard session evidence', async t => {
@@ -323,7 +324,7 @@ test('async cleanup failures do not fail the update or discard session evidence'
   log.length = 0;
   const closed = update({ task_id, done_criteria: '已交付', status: 'completed' });
   assert.equal(closed.status, 'completed');
-  assert.deepEqual(log[0][2].sessions.map(s => s.id), ['s']);
+  assert.deepEqual(log[0][1].session_ids, ['s']);
   t.mock.method(tasks, 'cancel', async () => { throw new Error('already closed'); });
   assert.equal(update({ task_id, status: 'cancelled' }).cancelled, true);
   await Promise.resolve();
