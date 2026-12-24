@@ -186,6 +186,27 @@ jobs:
           APPLE_SIGNING_IDENTITY: ${{ steps.apple.outputs.signing_identity }}
           GH_TOKEN: ${{ github.token }}
 
+      # Reuse the full Mac candidate runner for the unsigned simulator artifact.
+      - name: Select Xcode for the iOS simulator candidate
+        id: simulator_sdk
+        if: ${{ !cancelled() && inputs.candidate && inputs.platform == 'cloud' && matrix.os == 'macos' && matrix.edition == 'tauri' }}
+        run: bash scripts/ios/select-xcode.sh iphonesimulator
+      - name: Build iOS simulator candidate
+        id: simulator
+        if: ${{ !cancelled() && steps.simulator_sdk.outcome == 'success' }}
+        run: |
+          xcodebuild -project ios/Summon.xcodeproj -scheme SummonBot -configuration Release \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/summon-ios" CODE_SIGNING_ALLOWED=NO build -quiet
+          ditto -c -k --keepParent "$RUNNER_TEMP/summon-ios/Build/Products/Release-iphonesimulator/Summon Bot.app" "$RUNNER_TEMP/summon-ios-simulator.zip"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
+        with:
+          name: summon-candidate-ios-simulator
+          path: ${{ runner.temp }}/summon-ios-simulator.zip
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
   publish:
     needs: [android, desktop]
     if: >-
@@ -202,23 +223,3 @@ jobs:
         run: node scripts/release/cli.mjs finalize-github --github ${{ github.event_name == 'workflow_dispatch' && inputs.platform != 'cloud' && '--allow-partial' || '' }}
         env:
           GH_TOKEN: ${{ github.token }}
-
-  ios-simulator:
-    if: inputs.candidate && inputs.platform == 'cloud'
-    runs-on: macos-26
-    steps:
-      - uses: actions/checkout@v4
-      - name: Select Xcode with the required Simulator SDK
-        run: bash scripts/ios/select-xcode.sh iphonesimulator
-      - name: Build simulator app
-        run: |
-          xcodebuild -project ios/Summon.xcodeproj -scheme SummonBot -configuration Release \
-            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/summon-ios" CODE_SIGNING_ALLOWED=NO build -quiet
-          ditto -c -k --keepParent "$RUNNER_TEMP/summon-ios/Build/Products/Release-iphonesimulator/Summon Bot.app" "$RUNNER_TEMP/summon-ios-simulator.zip"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: summon-candidate-ios-simulator
-          path: ${{ runner.temp }}/summon-ios-simulator.zip
-          if-no-files-found: error
-          retention-days: 7
-          compression-level: 0

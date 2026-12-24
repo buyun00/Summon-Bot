@@ -57,9 +57,9 @@ npm run release:web -- --committed-only
 
 ## 3. GitHub Actions 自动化构建
 
-主分支 `release.json` 变更会触发客户端发行工作流。手动运行可选择 `cloud`、`windows-tauri`、`macos-tauri` 或 `android`。勾选 `candidate` 时，候选包上传到该次 Actions 运行的 Artifacts，跳过 GitHub Release 发布。该工作流构建客户端，无需运行测试套件或启动预览服务。[客户端发行工作流](../.github/workflows/client-releases.yml)
+主分支 `release.json` 变更会触发[客户端发行工作流](../.github/workflows/client-releases.yml)。手动运行可选择 `cloud` 构建全平台，也可单选 `windows-tauri`、`windows-lite`、`macos-tauri`、`macos-lite` 或 `android`。勾选 `candidate` 时，工作流只把候选包上传到本次 Actions 的 Artifacts。仅在手动选择 `cloud` 并勾选 `candidate` 时，`macos-tauri` 任务会额外构建并上传无签名的 iOS 模拟器包。工作流无需运行测试套件或启动预览服务。
 
-正式构建将安装包和各平台清单上传到同一个 `client-v<版本号>` 草稿。同一提交的三个安装包齐备后，工作流将它标记为 Latest。自 0.8.5 起，每个正式版都保留独立的发布卡片、安装包和更新清单，原版本的下载链接持续可用。单独补建某个平台也使用该版本的草稿。
+正式构建将安装包和各平台清单上传到同一个 `client-v<版本号>` 草稿。同一提交的五个安装包齐备后，工作流将它标记为 Latest。自 0.8.5 起，每个正式版都保留独立的发布卡片、安装包和更新清单，原版本的下载链接持续可用。单独补建某个平台也使用该版本的草稿。
 
 - **Windows（x64 Tauri）** 在 GitHub Windows runner 上通过 Rust 与 Tauri NSIS 构建 EXE。
 - **macOS（Apple Silicon arm64 Tauri）** 在 GitHub Mac runner 上构建 arm64 DMG，使用 Developer ID Application 签名与 Hardened Runtime，完成 Apple 公证并附加票据。[macOS 签名与公证](MACOS_SIGNING.zh-CN.md)

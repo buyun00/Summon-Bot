@@ -57,9 +57,9 @@ npm run release:web -- --committed-only
 
 ## 3. GitHub Actions Workflows
 
-The client releases workflow runs when `release.json` changes on `main`. Manual runs can target `cloud`, `windows-tauri`, `macos-tauri` or `android`. Selecting `candidate` uploads artifacts to that Actions run and skips GitHub Release publication. The workflow builds clients without running a test suite or starting a preview server. [Client releases workflow](../.github/workflows/client-releases.yml)
+The [client releases workflow](../.github/workflows/client-releases.yml) runs when `release.json` changes on `main`. For manual runs, select `cloud` for all platforms or choose `windows-tauri`, `windows-lite`, `macos-tauri`, `macos-lite` or `android` individually. Selecting `candidate` uploads packages only to the current Actions run's artifacts. Only manual `cloud` runs with `candidate` selected also build and upload an unsigned iOS simulator app in the `macos-tauri` job. The workflow builds clients without running a test suite or starting a preview server.
 
-Production builds upload their installers and platform manifests to one `client-v<version>` draft. Once all three installers from the same commit are ready, the workflow marks the release as Latest. Starting with 0.8.5, each published version keeps its release page, installers and update manifests at their original version-specific URLs. A single-platform run can fill in a missing package in the same draft.
+Production builds upload their installers and platform manifests to one `client-v<version>` draft. Once all five installers from the same commit are ready, the workflow marks the release as Latest. Starting with 0.8.5, each published version keeps its release page, installers and update manifests at their original version-specific URLs. A single-platform run can fill in a missing package in the same draft.
 
 - **Windows (x64 Tauri)** builds an EXE on a GitHub Windows runner with Rust and Tauri NSIS.
 - **macOS (Apple Silicon `arm64` Tauri)** builds an `arm64` DMG on a GitHub Mac runner, signs it with Developer ID Application and Hardened Runtime, submits it for Apple notarization, and staples the ticket. [macOS Signing & Notarization](MACOS_SIGNING.md)
