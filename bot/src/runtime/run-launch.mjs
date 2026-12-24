@@ -162,6 +162,7 @@ export class RunLauncher {
       this.emit('engine.started', refs);
       if (piSessionId) {
         const piRecord = this.platform.executions.record(sessionRef(piSessionId));
+        this.platform.tasks?.onSessionStateChange?.(piSessionId, 'running', { engine_id: 'pi' });
         this.taskObserver()?.onSignal(piSessionId, {
           type: 'started',
           engine: 'pi',

@@ -169,10 +169,11 @@ export class RunFailures {
       this.receipts.flushInputs(inbox);
     }
     if (piSessionId && !retry) {
+      const piSignalStatus = (finalState === 'stopped' || finalState === 'interrupted') ? 'stopped' : 'failed';
       this.taskObserver()?.onSignal(piSessionId, {
         type: 'finished',
         engine: 'pi',
-        status: finalState === 'stopped' ? 'stopped' : 'failed',
+        status: piSignalStatus,
         duration_ms: Date.now() - piStartedAtMs,
         error: diagnostic?.message || code,
       });
@@ -192,9 +193,10 @@ export class RunFailures {
       error: this.clean.error(cleanError(error)) });
     if (!transient && conversation.session_id) {
       const hasOpenChildren = (this.platform.executions?.openChildren?.(conversation.session_id) || []).length > 0;
+      const errMsg = error?.message || error?.code || 'runtime_error';
       this.receipts.stageInputs(inbox, conversation, run.id, 'failed', undefined, {
         safeToDisconnect: !hasOpenChildren,
-        error: error?.message || error?.code || 'runtime_error',
+        error: errMsg,
       });
       this.receipts.flushInputs(inbox);
     }

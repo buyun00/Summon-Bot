@@ -130,8 +130,12 @@ export function saveFacts(executions, sessionId, callId, facts) {
   const pendingInput = facts.pending_input !== undefined ? compactPendingInput(facts.pending_input) : (ended ? [] : session.pending_input || []);
   const nextError = extractSessionError(facts, status);
   const clearError = ['completed', 'running', 'submitted', 'idle'].includes(status) && !nextError;
+  const isLiveInputReceipt = Boolean(facts.input_status && !ended && session.latest_call_id && callId && callId !== session.latest_call_id);
   const updated = executions.store.save(sessionRecords, {
-    id: sessionId, status, control, submitted_by: call?.submitted_by ?? session.submitted_by ?? null,
+    id: sessionId, status, control,
+    submitted_by: isLiveInputReceipt
+      ? (session.submitted_by ?? call?.submitted_by ?? null)
+      : (call?.submitted_by ?? session.submitted_by ?? null),
     native: facts.native ? { ...session.native, ...facts.native } : session.native,
     pending_input: pendingInput,
     can_steer: facts.can_steer ?? (ended ? false : session.can_steer ?? false),
@@ -147,8 +151,17 @@ export function saveFacts(executions, sessionId, callId, facts) {
     ...(session.authority_revoked && ended ? { revocation_stop: 'stopped' } : {}),
     updated_at: new Date().toISOString(),
     input_revision: facts.input_revision ?? session.input_revision,
-    latest_call_id: callId || session.latest_call_id || null,
+    latest_call_id: isLiveInputReceipt ? session.latest_call_id : (callId || session.latest_call_id || null),
   });
+  if (session.engine === 'pi' && status !== session.status && ['completed', 'failed', 'stopped'].includes(status)) {
+    const errText = nextError?.message || (typeof facts.error === 'string' && facts.error ? facts.error : undefined);
+    try {
+      executions.platform.tasks?.onSessionStateChange?.(sessionId, status, {
+        engine_id: 'pi',
+        ...(errText ? { error: errText } : {}),
+      });
+    } catch {}
+  }
   if (control.stop_status !== session.control.stop_status) executions.projectStop({ kind: 'session', id: sessionId }, control);
   if (ended && !updated.can_continue) executions.cleanupSessionResources(sessionId);
   return updated;
@@ -183,6 +196,9 @@ export function forceStopStaleRoomSessions(executions, roomId, sessionIds = null
       }
     }
     executions.cleanupSessionResources(s.id);
+    if (s.engine === 'pi') {
+      try { executions.platform.tasks?.onSessionStateChange?.(s.id, 'stopped', { engine_id: 'pi' }); } catch {}
+    }
     count++;
   }
   if (count) {

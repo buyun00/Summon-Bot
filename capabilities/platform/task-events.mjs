@@ -1,10 +1,20 @@
-import { cleanText } from './task-display.mjs';
+import { redactText } from '../shared/redaction.mjs';
+import { cleanDisplayText } from './task-display.mjs';
 import { sessionRecords } from './executions.mjs';
 import { LIVE_SESSION_STATUSES, taskRecords } from './task-records.mjs';
 
 export function notifyTaskState(platform, roomId, taskId) {
   platform.emit('room', { id: roomId });
   platform.emit('execution', { room_id: roomId, ...(taskId ? { task_id: taskId } : {}) });
+}
+
+function redactSensitiveCli(value) {
+  return value
+    .replace(/(\s-i\s+)(?:"[^"]+"|'[^']+'|\S+)/g, '$1<redacted-key>')
+    .replace(/(?:[A-Za-z]:)?(?:[\\/][^\s"'`<>|\\/]+)+\.(?:pem|rsa|ppk|key|p12|pfx)\b/gi, '<redacted-key>')
+    .replace(/\b[A-Za-z0-9._-]+@\d{1,3}(?:\.\d{1,3}){3}\b/g, '<redacted-host>')
+    .replace(/\b(Authorization\s*:\s*Bearer\s+)\S+/gi, '$1<redacted>')
+    .replace(/(--?(?:token|password|passwd|secret|api[-_]?key)(?:=|\s+))(?:"[^"]+"|'[^']+'|\S+)/gi, '$1<redacted>');
 }
 
 function cleanErrorSummary(value, maxLen = 80) {
@@ -18,7 +28,9 @@ function cleanErrorSummary(value, maxLen = 80) {
       ? errParts.join(' ')
       : text.replace(/#< CLIXML[\s\S]*/g, '').replace(/<[^>]+>/g, ' ');
   }
-  return cleanText(text, maxLen) || '命令执行异常';
+  const firstLine = text.split(/\r?\n/).map(line => line.trim()).find(Boolean) || text;
+  const safeLine = redactSensitiveCli(redactText(firstLine));
+  return cleanDisplayText(safeLine, maxLen) || '命令执行异常';
 }
 
 export function sessionTask(manager, session, explicitTaskId) {
@@ -107,11 +119,13 @@ export function sessionChange(manager, task, sessionId, status, meta) {
       patch.stall_reason = null;
     }
   } else if (status === 'completed' || status === 'failed' || status === 'stopped') {
+    const finishedSession = platform.store.get(sessionRecords, sessionId);
+    const isEphemeralReadOnlyExec = Boolean(finishedSession && finishedSession.engine === 'exec' && finishedSession.access === 'read');
     const siblingSessions = (task.session_ids || [])
       .filter(id => id !== sessionId)
       .map(id => platform.store.get(sessionRecords, id))
       .filter(Boolean);
-    if (status === 'failed' && meta.error) {
+    if (status === 'failed' && meta.error && !isEphemeralReadOnlyExec) {
       patch.milestones = manager.appendMilestone(task, `会话异常结束：${cleanErrorSummary(meta.error, 80)}`, 'alert');
     }
     const unresolvedAlerts = Array.isArray(task.active_alerts) && task.active_alerts.length

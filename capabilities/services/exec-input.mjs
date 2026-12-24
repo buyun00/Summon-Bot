@@ -147,12 +147,24 @@ export function encodeInput(runner, live, text, { kind, call, targetRequest, int
     : resolvedText + (resolvedText.endsWith('\n') ? '' : '\n');
 }
 
-export function inputReceipt(runner, live, latest, { targetRequest, kind, interrupt, ackTimedOut }) {
+export function inputReceipt(runner, live, latest, { targetRequest, kind, interrupt, ackTimedOut, callId = null }) {
+  const currentOp = runner.store.get(operationRecords, live.opId) || latest;
+  const opPatch = {};
   if (targetRequest) {
     live.pending = live.pending.filter(p => p.id !== targetRequest.id);
-    runner.store.save(operationRecords, { id: live.opId, status: live.pending.length ? 'needs_input' : 'running', pending: live.pending });
+    opPatch.status = live.pending.length ? 'needs_input' : 'running';
+    opPatch.pending = live.pending;
   }
-  const facts = runner.factsFor(runner.store.get(operationRecords, live.opId) || latest);
+  if (callId && callId !== live.opId) {
+    const prevSteered = Array.isArray(currentOp?.steered_call_ids) ? currentOp.steered_call_ids : [];
+    if (!prevSteered.includes(callId)) {
+      opPatch.steered_call_ids = [...prevSteered, callId];
+    }
+  }
+  if (Object.keys(opPatch).length) {
+    runner.store.save(operationRecords, { id: live.opId, ...opPatch });
+  }
+  const facts = runner.factsFor(runner.store.get(operationRecords, live.opId) || currentOp);
   const isQueuedOnlySteer = kind === 'steer' && interrupt !== true && live.launch.steerMode === 'queued_or_interrupt';
   const inputStatus = ackTimedOut
     ? 'unconfirmed'

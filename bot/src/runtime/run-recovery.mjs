@@ -132,6 +132,12 @@ export class RunRecovery {
           last_error: { code: 'interrupted_by_restart', message: errorText },
           updated_at: ts,
         });
+        try {
+          this.platform.tasks?.onSessionStateChange?.(session.id, 'failed', {
+            engine_id: 'pi',
+            error: errorText,
+          });
+        } catch {}
       }
     }
   }

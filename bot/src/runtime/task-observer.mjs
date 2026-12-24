@@ -242,7 +242,12 @@ export class TaskObserver {
 
     const engine = String(session?.engine || signal.engine || 'exec').toLowerCase();
     const isReadOnlyExec = engine === 'exec' && session?.access !== 'write';
+    const isReadOnlySession = session?.access === 'read' || isReadOnlyExec;
     const hasTasks = this.hasObservableRoomTasks(roomId);
+    const hasTrack = this.tracks.has(roomId);
+    // Do not spin up an observer track for read-only sessions in a room with no active tasks
+    // (otherwise hasTrack flips to true and causes onRoomMessage to wake TaskObserver on casual chat).
+    if (!hasTasks && !hasTrack && isReadOnlySession) return;
     // Skip noisy read-only execs if room has no formal goals and no error
     if (!hasTasks && isReadOnlyExec && signal.status !== 'failed' && !signal.error) return;
 

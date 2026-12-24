@@ -238,9 +238,10 @@ function selectReusableSession({ runner, bot, roomId, batch, sticky, target, msg
 }
 
 function armOutcomeWaiter(entry) {
-  return new Promise((resolveOutcome, rejectOutcome) => {
-    entry.resolveOutcome = resolveOutcome;
+  let cleanup = () => {};
+  const promise = new Promise((resolveOutcome, rejectOutcome) => {
     const timer = setTimeout(() => {
+      cleanup();
       if (!entry.settled) {
         entry.settled = true;
         rejectOutcome(runtimeFailure('deep_engine_timeout', 'Deep discussion engine timed out', 504));
@@ -248,21 +249,30 @@ function armOutcomeWaiter(entry) {
     }, ENGINE_TURN_TIMEOUT_MS);
     timer.unref?.();
     const onAbort = () => {
-      clearTimeout(timer);
+      cleanup();
       if (!entry.settled) {
         entry.settled = true;
         rejectOutcome(entry.controller.signal.reason || runtimeFailure('execution_interrupted', 'Cancelled', 409));
       }
     };
-    if (entry.controller.signal.aborted) onAbort();
-    else entry.controller.signal.addEventListener('abort', onAbort, { once: true });
-    const origResolve = resolveOutcome;
-    entry.resolveOutcome = facts => {
+    cleanup = () => {
       clearTimeout(timer);
       entry.controller.signal.removeEventListener('abort', onAbort);
-      origResolve(facts);
+    };
+    if (entry.controller.signal.aborted) onAbort();
+    else entry.controller.signal.addEventListener('abort', onAbort, { once: true });
+    entry.resolveOutcome = facts => {
+      cleanup();
+      resolveOutcome(facts);
     };
   });
+  // Guard against unhandledRejection if open()/submit() throws or returns immediateFacts while aborted concurrently.
+  promise.catch(() => {});
+  entry.cleanupWaiter = () => {
+    cleanup();
+    entry.settled = true;
+  };
+  return promise;
 }
 
 function prepareFollowUp({ runner, batch, room, sticky, currentUserName, snapshot, msgById, batchLines, execContext }) {
@@ -339,11 +349,27 @@ function handleFailedTurn({ runner, inbox, bot, roomId, batch, target, facts }) 
   return;
 }
 
-function handleLaunchError({ runner, entry, inbox, bot, roomId, batch, target, error }) {
+async function handleLaunchError({ runner, entry, inbox, bot, roomId, batch, target, error }) {
   const abortCode = error?.code || entry.controller.signal.reason?.code || null;
   if (entry.controller.signal.aborted || ['execution_interrupted', 'bot_paused', 'updating', 'runtime_closed', 'cancelled'].includes(abortCode)) {
     return;
   }
+  if (entry.sessionId) {
+    const liveSess = runner.platform.executions?.record?.({ kind: 'session', id: entry.sessionId });
+    if (liveSess && !terminal.has(liveSess.status)) {
+      try {
+        const actor = botRef(entry.botId);
+        const { record: stopCall } = runner.platform.calls.begin('stop_session', { actor });
+        await runner.platform.executions.stop(
+          { target: { kind: 'session', id: entry.sessionId }, scope: 'target' },
+          { actor },
+          stopCall,
+          { suppressReceipt: true, suppressWake: true },
+        );
+      } catch {}
+    }
+  }
+  if (entry.controller.signal.aborted) return;
   runner.deepTrack.resetEngineSession(roomId, bot.id);
   if (target?.candidate_key) {
     runner.platform.models?.markDeepCooldown?.(target.candidate_key, abortCode || 'launch_failed', 15 * 60_000);
@@ -613,8 +639,10 @@ export class DeepEngineRunner {
       settleEngineBatch({ runner: this, inbox, bot, roomId, batch, target, beforePct, maxBatchSeq, canReuse, activeSessionId, facts,
         formatted, roomRec });
     } catch (error) {
-      return handleLaunchError({ runner: this, entry, inbox, bot, roomId, batch, target, error });
+      return await handleLaunchError({ runner: this, entry, inbox, bot, roomId, batch, target, error });
     } finally {
+      entry.cleanupWaiter?.();
+      entry.cleanupWaiter = null;
       clearInterval(heartbeat);
       heartbeat = null;
     }

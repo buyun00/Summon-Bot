@@ -213,7 +213,10 @@ async function prepareEngine(runner, session, call, data, prior, cwd) {
   // Fall back seamlessly to isolated stdio when custom env/api_grants/extraArgs/isolation are used.
   let codexDaemon = null;
   const hasCustomEnv = data.env !== undefined && (Array.isArray(data.env) ? data.env.length > 0 : Object.keys(data.env || {}).length > 0);
-  const hasApiGrants = Array.isArray(data.api_grants) && data.api_grants.length > 0;
+  const hasApiGrants = brokerSummaries.length > 0
+    || (data.api_grants != null && (Array.isArray(data.api_grants)
+      ? data.api_grants.length > 0
+      : typeof data.api_grants === 'object' && Object.keys(data.api_grants).length > 0));
   const hasExtraArgs = Array.isArray(basePayload.extraArgs) && basePayload.extraArgs.length > 0;
   if (defaultBridge && engineId === 'codex' && !autonomousIsolation && !hasCustomEnv && !hasApiGrants && !hasExtraArgs && typeof runner.ensureCodexDaemon === 'function') {
     const resolvedCmd = typeof meta.command === 'string' && meta.command.trim() ? (detectHostCommand(meta.command) || meta.command.trim()) : null;

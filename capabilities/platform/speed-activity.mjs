@@ -1,6 +1,6 @@
 import { isAcceleratedSpeed, readLocalCodexInheritedSpeed, speedDisplayLabel } from '../models/inference-speed.mjs';
 import { activeItemsForRoom } from './speed-panel.mjs';
-import { recordTankActivity, projectTankQuota } from './speed-quota.mjs';
+import { recordTankActivity, projectTankQuota, classifyResetChange, anchoredWindowReset } from './speed-quota.mjs';
 import { speedSettingRecords, LIVE_SESSION_STATUSES, speedSettingId } from './speed-records.mjs';
 import { settleAdvice } from './speed-advice.mjs';
 
@@ -137,19 +137,25 @@ export function onQuotaUpdated(service, tanksInput = null) {
       const key = `${w.limitId || 'default'}:${w.durationMinutes || 0}`;
       const resetsAt = w.resetsAt || null;
       const prev = byWin.get(key);
-      if (!prev || prev.resetsAt !== resetsAt) {
-        // Window naturally reset -> drop old window samples (never extrapolate across resets!)
-        if (prev && prev.resetsAt && resetsAt && prev.resetsAt !== resetsAt) {
-          let set = resetWindowsByTank.get(tank.id);
-          if (!set) { set = new Set(); resetWindowsByTank.set(tank.id, set); }
-          set.add(key);
-        }
+      if (!prev) {
         byWin.set(key, { resetsAt, samples: [{ atMs: nowMs, remainingPercent: rem }] });
       } else {
-        const last = prev.samples.at(-1);
-        if (!last || last.remainingPercent !== rem || (nowMs - last.atMs) >= 5 * 60_000) {
-          prev.samples.push({ atMs: nowMs, remainingPercent: rem });
-          if (prev.samples.length > 24) prev.samples.splice(0, prev.samples.length - 24);
+        const { sameWindow, naturalReset } = classifyResetChange(prev.resetsAt, resetsAt, w.durationMinutes);
+        if (!sameWindow) {
+          // Window naturally reset -> drop old window samples (never extrapolate across resets!)
+          if (naturalReset) {
+            let set = resetWindowsByTank.get(tank.id);
+            if (!set) { set = new Set(); resetWindowsByTank.set(tank.id, set); }
+            set.add(key);
+          }
+          byWin.set(key, { resetsAt, samples: [{ atMs: nowMs, remainingPercent: rem }] });
+        } else {
+          if (!prev.resetsAt && resetsAt) prev.resetsAt = resetsAt;
+          const last = prev.samples.at(-1);
+          if (!last || last.remainingPercent !== rem || (nowMs - last.atMs) >= 5 * 60_000) {
+            prev.samples.push({ atMs: nowMs, remainingPercent: rem });
+            if (prev.samples.length > 24) prev.samples.splice(0, prev.samples.length - 24);
+          }
         }
       }
     }
@@ -185,7 +191,10 @@ function describeActiveTanks(service, grouped, resetWindowsByTank) {
     const resetCreditsChanged = prevResetCardSig !== undefined && prevResetCardSig !== resetCardSig;
     service.lastResetCreditsSigByTank.set(tankId, resetCardSig);
 
-    const winSig = quota.windows.map(w => `${w.limit_id}:${w.duration_minutes}:${w.remaining_percent}:${w.resets_at}`).join('|');
+    const winSig = quota.windows.map(w => {
+      const anchoredReset = anchoredWindowReset(service.windowSamples, tankId, w);
+      return `${w.limit_id}:${w.duration_minutes}:${w.remaining_percent}:${anchoredReset}`;
+    }).join('|');
     // Privacy-safe fingerprint: do NOT embed other rooms' setting/task/credit IDs
     const scopeSig = scopes.map(({ setting }) => `${setting.scope_kind}:${setting.speed}:r${setting.revision}:${setting.keep_on_ack?.acked_at || ''}`).sort().join('|');
     const snapshotSig = `${winSig}||${resetCardSig}||${quota.balance_label || ''}||${scopes.length}||${scopeSig}`;

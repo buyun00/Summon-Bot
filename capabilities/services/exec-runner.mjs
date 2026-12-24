@@ -371,7 +371,7 @@ export class ExecRunner {
       if (!ack) ackTimedOut = true;
     }
 
-    return inputs.inputReceipt(this, live, latest, { targetRequest, kind, interrupt, ackTimedOut });
+    return inputs.inputReceipt(this, live, latest, { targetRequest, kind, interrupt, ackTimedOut, callId: call.id });
   }
 
   async stop({ session, suppressReceipt = false }) {

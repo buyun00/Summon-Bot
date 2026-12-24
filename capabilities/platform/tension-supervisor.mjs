@@ -171,18 +171,33 @@ export class TensionSupervisorService {
       ...(trigger.go_dormant_after ? { go_dormant_after: true } : {}),
       ...(trigger.decision_id ? { decision_id: trigger.decision_id } : {}),
       ...(trigger.text_file ? { text_file: trigger.text_file, text_total_chars: trigger.text_total_chars } : {}),
+      ...(Number.isSafeInteger(trigger.recheck_count) ? { recheck_count: trigger.recheck_count } : {}),
       ...(trigger.urgent || urgent ? { urgent: true } : {}),
       summary: typeof trigger.summary === 'string' ? trigger.summary.trim() : '',
     };
 
-    const filtered = prevPending.filter(t => t && t.anchor !== anchor && (t.from_hub || (t.stop_epoch ?? 0) === stopEpoch));
-    // Never silently drop critical triggers (from_hub, watch_ids, route_kickoff); trim only older routine signals if queue > 32.
+    const matchingInFlight = prevPending.find(t =>
+      t && t.state === 'in_flight' && t.anchor === anchor && (t.from_hub || (t.stop_epoch ?? 0) === stopEpoch),
+    );
+    if (matchingInFlight && (!entry.message_id || matchingInFlight.message_id === entry.message_id)) {
+      // Do not overwrite an in_flight trigger or enqueue a duplicate for the same anchor unless a newer distinct message arrived.
+      return rec;
+    }
+
+    const filtered = prevPending.filter(t => {
+      if (!t) return false;
+      if (!t.from_hub && (t.stop_epoch ?? 0) !== stopEpoch) return false;
+      // Preserve all in_flight triggers so ackTriggers always reconciles cleanly; deduplicate pending entries sharing anchor.
+      if (t.state === 'in_flight') return true;
+      return t.anchor !== anchor;
+    });
+    // Never silently drop critical or in_flight triggers; trim only older routine signals if queue > 32.
     let nextPending = [...filtered, entry];
     if (nextPending.length > 32) {
       const keep = [];
       const routine = [];
       for (const item of nextPending) {
-        if (item.from_hub || item.watch_id || item.watch_ids?.length || item.kind === 'route_kickoff' || item.kind === 'normal_completion_audit') {
+        if (item.state === 'in_flight' || item.from_hub || item.watch_id || item.watch_ids?.length || item.kind === 'route_kickoff' || item.kind === 'normal_completion_audit') {
           keep.push(item);
         } else {
           routine.push(item);
@@ -367,7 +382,56 @@ export class TensionSupervisorService {
     return matchedIds.length;
   }
 
-  // Trigger #2: Operation settled (bound to specific operation_id / call_id — NOT just session_id!).
+  // Resolve an operation_id or live-steer send_input call_id to its underlying session-operations record.
+  resolveOperationRecord(operationId, sessionId = null) {
+    if (!operationId) return null;
+    const direct = this.store.get('session-operations', operationId);
+    if (direct) return direct;
+    let resolvedSessionId = sessionId || null;
+    const callRec = this.store.get('platform-calls', operationId);
+    const isCompletedLiveSteer = Boolean(
+      callRec?.tool === 'send_input'
+      && callRec.status === 'completed'
+      && callRec.target?.kind === 'session'
+      && callRec.target.id
+      && callRec.result?.input_status
+      && callRec.result.input_status !== 'unconfirmed',
+    );
+    if (!resolvedSessionId && callRec?.tool === 'send_input' && callRec.target?.kind === 'session' && callRec.target.id) {
+      resolvedSessionId = callRec.target.id;
+    }
+    if (resolvedSessionId && this.store.db) {
+      try {
+        const rows = this.store.db.prepare(`
+          SELECT data FROM records
+          WHERE kind='session-operations'
+            AND json_extract(data,'$.session_id') = ?
+          ORDER BY COALESCE(json_extract(data,'$.started_at'), created_at) DESC, rowid DESC
+        `).all(resolvedSessionId);
+        const ops = rows.map(r => JSON.parse(r.data));
+        const matched = ops.find(op =>
+          op.id === operationId
+          || op.call_id === operationId
+          || (Array.isArray(op.steered_call_ids) && op.steered_call_ids.includes(operationId)),
+        );
+        if (matched) return matched;
+        // Legacy pre-upgrade fallback: only match a completed live-steer call strictly enclosed by an op's active window (never fall back to ops[0]).
+        if (isCompletedLiveSteer && ops.length) {
+          const callAtMs = parseIsoMs(callRec.created_at || callRec.updated_at);
+          if (callAtMs > 0) {
+            return ops.find(op => {
+              const startMs = parseIsoMs(op.started_at || op.created_at);
+              const endMs = parseIsoMs(op.finished_at);
+              return startMs > 0 && startMs <= callAtMs && (!endMs || endMs >= callAtMs);
+            }) || null;
+          }
+        }
+      } catch {}
+    }
+    return null;
+  }
+
+  // Trigger #2: Operation settled (bound to specific operation_id / call_id / steered_call_ids — NOT just session_id!).
   onOperationSettled(op, session = null) {
     if (!op?.id) return 0;
     const sess = session || (op.session_id ? this.store.get('platform-sessions', op.session_id) : null);
@@ -376,6 +440,7 @@ export class TensionSupervisorService {
     const stopEpoch = this.platform.deliveries?.roomStopEpoch?.(roomId) ?? 0;
     const nowIso = new Date().toISOString();
     const watches = this.listWatches(roomId, { status: 'open' });
+    const steeredIds = Array.isArray(op.steered_call_ids) ? op.steered_call_ids : [];
     const matchedIds = [];
     let firstReason = '';
     for (const w of watches) {
@@ -384,7 +449,15 @@ export class TensionSupervisorService {
         continue;
       }
       if (w.kind !== 'operation') continue;
-      const hitOp = Boolean(w.operation_id && (w.operation_id === op.id || w.operation_id === op.call_id));
+      let hitOp = Boolean(w.operation_id && (
+        w.operation_id === op.id
+        || w.operation_id === op.call_id
+        || steeredIds.includes(w.operation_id)
+      ));
+      if (!hitOp && w.operation_id && w.session_id && w.session_id === sess?.id && !this.store.get('session-operations', w.operation_id)) {
+        const mapped = this.resolveOperationRecord(w.operation_id, w.session_id);
+        if (mapped?.id === op.id) hitOp = true;
+      }
       const hitSessFallback = Boolean(!w.operation_id && w.session_id && w.session_id === sess?.id);
       if (!hitOp && !hitSessFallback) continue;
       this.store.save(supervisorWatchRecords, {
@@ -758,8 +831,13 @@ export class TensionSupervisorService {
     const id = keyOf('tw', roomId.slice(0, 8), key);
 
     const existing = this.store.get(supervisorWatchRecords, id);
-    const nextOpId = rawWatch.operation_id ? String(rawWatch.operation_id).trim() : null;
-    const nextSessionId = rawWatch.session_id ? String(rawWatch.session_id).trim() : null;
+    const rawOpId = rawWatch.operation_id ? String(rawWatch.operation_id).trim() : null;
+    const rawSessionId = rawWatch.session_id ? String(rawWatch.session_id).trim() : null;
+    const resolvedOp = (kind === 'operation' && rawOpId)
+      ? this.resolveOperationRecord(rawOpId, rawSessionId)
+      : null;
+    const nextOpId = resolvedOp?.id || rawOpId;
+    const nextSessionId = rawSessionId || resolvedOp?.session_id || null;
     const nextTaskId = rawWatch.task_id ? String(rawWatch.task_id).trim() : null;
     const nextGoalRev = parsePositiveInt(rawWatch.goal_revision);
     const nextStepId = rawWatch.step_id ? String(rawWatch.step_id).trim() : null;
@@ -771,7 +849,7 @@ export class TensionSupervisorService {
     // Prevent already-triggered identical watch (including same task & goal_revision!) from re-firing in a loop!
     if (existing && existing.status === 'triggered' && (existing.stop_epoch ?? 0) === stopEpoch) {
       const sameScope = (existing.task_id ?? null) === nextTaskId && (existing.goal_revision ?? null) === nextGoalRev;
-      const sameOp = kind === 'operation' && sameScope && nextOpId && existing.operation_id === nextOpId;
+      const sameOp = kind === 'operation' && sameScope && nextOpId && (existing.operation_id === nextOpId || existing.settled_operation_id === nextOpId);
       const sameArt = kind === 'artifact_version' && sameScope && (existing.min_revision ?? null) === nextMinRev && (existing.artifact_result_id ?? null) === nextArtResultId;
       const sameStage = kind === 'task_stage' && sameScope && (existing.step_id ?? null) === nextStepId && (existing.target_status ?? null) === nextTargetStatus;
       if (sameOp || sameArt || sameStage) return existing;
@@ -802,7 +880,7 @@ export class TensionSupervisorService {
 
     // Immediate retroactive check for race conditions (operation or artifact already finished before watch registration)
     if (kind === 'operation' && watch.operation_id) {
-      const op = this.store.get('session-operations', watch.operation_id);
+      const op = resolvedOp || this.resolveOperationRecord(watch.operation_id, watch.session_id);
       if (op && TERMINAL_OP_STATUSES.has(op.status)) {
         this.onOperationSettled(op);
       }
@@ -906,6 +984,14 @@ export class TensionSupervisorService {
     this.cancelRoomWatches(roomId, 'task_completed_normally', { taskId: task.id });
     const otherLiveExecute = (this.platform.tasks?.rawForRoom?.(roomId) || [])
       .some(t => t && t.id !== task.id && t.intent === 'execute' && ['active', 'waiting'].includes(t.status));
+    if (!otherLiveExecute && (rec.next_check_at || rec.next_check_reason)) {
+      this.store.save(supervisorRecords, {
+        id: roomId,
+        next_check_at: null,
+        next_check_reason: null,
+        updated_at: new Date().toISOString(),
+      });
+    }
     return this.enqueueTrigger(roomId, {
       kind: 'normal_completion_audit',
       anchor: `complete_audit:${task.id}:v${task.goal_revision || 1}`,
@@ -1381,7 +1467,7 @@ export class TensionSupervisorService {
         }
       }
       if (w.kind === 'operation' && w.operation_id) {
-        const op = this.store.get('session-operations', w.operation_id);
+        const op = this.resolveOperationRecord(w.operation_id, w.session_id);
         if (op && TERMINAL_OP_STATUSES.has(op.status)) {
           this.onOperationSettled(op);
         }
@@ -1443,14 +1529,16 @@ export class TensionSupervisorService {
         }
       }
 
-      // Real stagnation / under-utilization check (only when >= 25m since review AND idle capacity / open alerts / stalled progress exist)
-      if (rec.status === 'active') {
+      // Real stagnation / under-utilization check (re-read live record so triggers enqueued earlier in this tick are respected)
+      const liveRec = this.getRecord(roomId) || rec;
+      if (liveRec.status === 'active') {
         const liveExecuteTasks = (this.platform.tasks?.rawForRoom?.(roomId) || [])
           .filter(t => t && t.intent === 'execute' && ['active', 'waiting'].includes(t.status));
         if (liveExecuteTasks.length > 0) {
-          const lastReviewMs = Math.max(parseIsoMs(rec.last_review_at), parseIsoMs(rec.activated_at));
-          const hasPending = (rec.pending_triggers || []).some(t => t && t.state !== 'in_flight');
-          if (lastReviewMs > 0 && (nowMs - lastReviewMs) >= STAGNATION_CHECK_INTERVAL_MS && !hasPending) {
+          const lastReviewMs = Math.max(parseIsoMs(liveRec.last_review_at), parseIsoMs(liveRec.activated_at));
+          const hasPendingOrActive = (liveRec.pending_triggers || []).some(Boolean)
+            || Boolean(this.platform.runtime?.tensionSupervisor?.isRoomBusy?.(roomId));
+          if (lastReviewMs > 0 && (nowMs - lastReviewMs) >= STAGNATION_CHECK_INTERVAL_MS && !hasPendingOrActive) {
             const liveSessions = (this.platform.executions?.liveSessions?.() || []).filter(s =>
               !s.authority_revoked && s.control?.state === 'active' && LIVE_SESSION_STATUSES.has(s.status)
               && (s.origin_room?.id === roomId || (s.space?.kind === 'room' && s.space.id === roomId)),

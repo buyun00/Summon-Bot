@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { reject } from './contract.mjs';
 import { activeItemsForRoom } from './speed-panel.mjs';
 import { cleanText, speedSettingRecords, speedAdviceRecords } from './speed-records.mjs';
-import { projectTankQuota } from './speed-quota.mjs';
+import { projectTankQuota, anchoredWindowReset } from './speed-quota.mjs';
 
 export function publishAdvice(service, args = {}, context = { actor: { kind: 'platform', id: 'platform' } }) {
   const roomId = typeof args.room_id === 'string' && args.room_id.trim()
@@ -33,7 +33,7 @@ export function publishAdvice(service, args = {}, context = { actor: { kind: 'pl
   const tank = service.resolveTankForTarget({ connectionId: targetSetting.connection_id, engineId: targetSetting.engine_id });
   const tankQuota = tank ? projectTankQuota(service.windowSamples, tank) : null;
   const autoSig = tankQuota
-    ? `${tankQuota.windows.map(w => `${w.limit_id}:${w.duration_minutes}:${w.remaining_percent}:${w.resets_at}`).join('|')}||${tankQuota.reset_credits?.status === 'known' ? tankQuota.reset_credits.availableCount : 'u'}||${tankQuota.balance_label || ''}`
+    ? `${tankQuota.windows.map(w => `${w.limit_id}:${w.duration_minutes}:${w.remaining_percent}:${anchoredWindowReset(service.windowSamples, tank.id, w)}`).join('|')}||${tankQuota.reset_credits?.status === 'known' ? tankQuota.reset_credits.availableCount : 'u'}||${tankQuota.balance_label || ''}`
     : null;
   const contextSignature = cleanText(args.context_signature || '', 200) || autoSig;
 
@@ -46,7 +46,7 @@ export function publishAdvice(service, args = {}, context = { actor: { kind: 'pl
   const nowIso = new Date().toISOString();
   const adviceId = `spadv_${randomUUID().slice(0, 12)}`;
   const windowResets = tankQuota
-    ? Object.fromEntries(tankQuota.windows.map(w => [`${w.limit_id || 'default'}:${w.duration_minutes || 0}`, w.resets_at || null]))
+    ? Object.fromEntries(tankQuota.windows.map(w => [`${w.limit_id || 'default'}:${w.duration_minutes || 0}`, anchoredWindowReset(service.windowSamples, tank.id, w) || null]))
     : {};
 
   // Withdraw any older open advice for this same setting so only the freshest suggestion exists

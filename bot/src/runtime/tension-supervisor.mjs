@@ -623,7 +623,26 @@ export class TensionSupervisorRuntime {
     }).ok);
     const staleIds = triggers.filter(t => !validTriggers.includes(t)).map(t => t.id);
     if (staleIds.length) supSvc.ackTriggers(roomId, staleIds);
-    if (!validTriggers.length) return;
+    if (!validTriggers.length) {
+      const latestRec = supSvc.getRecord(roomId) || rec;
+      const hadGoDormant = triggers.some(t => t?.go_dormant_after === true);
+      if (hadGoDormant && latestRec.status === 'active' && latestRec.manual_override !== 'on') {
+        const liveExecuteNow = (this.platform.tasks?.rawForRoom?.(roomId) || [])
+          .some(t => t && t.intent === 'execute' && ['active', 'waiting'].includes(t.status));
+        const hasOpenWatchesNow = supSvc.listWatches(roomId, { status: 'open' }).length > 0;
+        const remainingPending = (latestRec.pending_triggers || []).length > 0;
+        if (!liveExecuteNow && !hasOpenWatchesNow && !remainingPending) {
+          this.platform.store.save(supervisorRecords, {
+            id: roomId,
+            status: 'dormant',
+            next_check_at: null,
+            next_check_reason: null,
+            updated_at: new Date().toISOString(),
+          });
+        }
+      }
+      return;
+    }
 
     const fromHubTriggers = validTriggers.filter(t => t.from_hub === true);
     const hasHubTrigger = fromHubTriggers.length > 0;
@@ -682,6 +701,7 @@ export class TensionSupervisorRuntime {
     let deltaMsg = null;
     let model = null;
     let totalTokens = null;
+    const startLatestSeq = this.platform.room?.lastSavedMessage?.get?.(roomId)?.sequence ?? track.lastReviewedSeq;
     try {
       deltaObj = this.buildRoomDeltaSnapshot(roomId, track, validTriggers);
       deltaMsg = textMessage(deltaObj, Date.now());
@@ -806,8 +826,9 @@ export class TensionSupervisorRuntime {
         }
       };
 
-      // 1. Public correction into project room (verify bound/primary/audit task strictly against start snapshot!)
+      // 1. Public correction into project room (verify bound/primary/audit task strictly against start snapshot AND guard against newer room messages!)
       const corr = parsed.public_correction;
+      let deferredCorrectionSeq = null;
       if (execRoomFresh.ok && !hasSideEffectSent('public_correction') && corr && typeof corr === 'object' && typeof corr.text === 'string' && corr.text.trim()) {
         const boundTaskId = corr.task_id || primaryTaskId || auditTaskId || null;
         const verified = boundTaskId ? verifyLiveTaskFresh(boundTaskId, { allowCompletedAudit: Boolean(auditTaskId) }) : null;
@@ -816,23 +837,36 @@ export class TensionSupervisorRuntime {
         const sameProblem = corr.problem_key && corr.problem_key === curRec.ledger?.last_problem_key;
         const cooledDown = !sameProblem || hasHubTrigger || (nowMs - lastCorrMs) >= PUBLIC_CORRECTION_COOLDOWN_MS;
         if (corrFresh && cooledDown && room) {
-          const targetBotId = resolveBotIdInRoom(this.platform, room, corr.target_bot_id);
-          const rawText = corr.text.trim();
-          const body = rawText.startsWith('[张力监制]') ? rawText : `[张力监制] ${rawText}`;
-          const sendRes = this.platform.room?.send?.(roomId, {
-            text: body,
-            ...(targetBotId ? { mentions: [targetBotId], directed: true } : {}),
-            ...(verified?.task ? { task_id: verified.task.id } : {}),
-          }, 'system', {
-            senderName: '张力监制',
-            supervisorCorrection: true,
-            excludeFromContext: false,
-            skipDelivery: false,
-          });
-          if (sendRes?.message?.id) {
-            markSideEffectSent('public_correction');
-            lastCorrectionAt = nowIso;
-            lastCorrectionMsgId = sendRes.message.id;
+          const liveLatestSeq = this.platform.room?.lastSavedMessage?.get?.(roomId)?.sequence ?? 0;
+          const hasUnreadBacklog = (Number(deltaObj.remaining_unread_delta_messages) || 0) > 0;
+          const reviewSeenSeq = hasUnreadBacklog ? maxSeqInDelta : Math.max(Number(startLatestSeq) || 0, maxSeqInDelta);
+          let hasNewVisibleRoomMsgs = false;
+          if (liveLatestSeq > reviewSeenSeq) {
+            const userName = userDisplayName(this.platform.dataRoot);
+            const arrived = this.platform.room?.history?.range?.(roomId, reviewSeenSeq, liveLatestSeq, userName) || [];
+            hasNewVisibleRoomMsgs = arrived.some(m => !m.excludeFromContext && !m.internalOnly);
+          }
+          if (hasNewVisibleRoomMsgs) {
+            deferredCorrectionSeq = liveLatestSeq;
+          } else {
+            const targetBotId = resolveBotIdInRoom(this.platform, room, corr.target_bot_id);
+            const rawText = corr.text.trim();
+            const body = rawText.startsWith('[张力监制]') ? rawText : `[张力监制] ${rawText}`;
+            const sendRes = this.platform.room?.send?.(roomId, {
+              text: body,
+              ...(targetBotId ? { mentions: [targetBotId], directed: true } : {}),
+              ...(verified?.task ? { task_id: verified.task.id } : {}),
+            }, 'system', {
+              senderName: '张力监制',
+              supervisorCorrection: true,
+              excludeFromContext: false,
+              skipDelivery: false,
+            });
+            if (sendRes?.message?.id) {
+              markSideEffectSent('public_correction');
+              lastCorrectionAt = nowIso;
+              lastCorrectionMsgId = sendRes.message.id;
+            }
           }
         }
       }
@@ -1069,11 +1103,13 @@ export class TensionSupervisorRuntime {
       // Recalculate dormancy based on ACTUAL remaining live execute tasks, open watches, AND unread message backlog (#07 & #12)!
       const remainingUnread = Number(deltaObj.remaining_unread_delta_messages) || 0;
       const needsUnreadContinuation = execRoomFresh.ok && remainingUnread > 0;
+      const prevRecheckCount = validTriggers.reduce((m, t) => Math.max(m, Number(t?.recheck_count) || 0), 0);
+      const needsCorrectionRecheck = Boolean(execRoomFresh.ok && deferredCorrectionSeq && !needsUnreadContinuation && prevRecheckCount < 2);
       const liveTasksNow = (this.platform.tasks?.rawForRoom?.(roomId) || [])
         .filter(t => t && ['active', 'waiting'].includes(t.status));
       const liveExecuteNow = liveTasksNow.some(t => t.intent === 'execute');
       const hasOpenWatchesNow = registeredNewWatch || (supSvc.listWatches(roomId, { status: 'open' }).length > 0);
-      const goDormant = (!execRoomFresh.ok) || (curRec.manual_override !== 'on' && !liveExecuteNow && !hasOpenWatchesNow && !needsUnreadContinuation);
+      const goDormant = (!execRoomFresh.ok) || (curRec.manual_override !== 'on' && !liveExecuteNow && !hasOpenWatchesNow && !needsUnreadContinuation && !needsCorrectionRecheck);
 
       const nextCheckAt = (!goDormant && execRoomFresh.ok && typeof parsed.next_check_at === 'string' && Number.isFinite(Date.parse(parsed.next_check_at)))
         ? new Date(Date.parse(parsed.next_check_at)).toISOString()
@@ -1125,7 +1161,7 @@ export class TensionSupervisorRuntime {
           rejected_routes: mergedLedgerRejected,
           reviewed_goal_revisions: reviewedGoalRevs,
           last_verdict: String(parsed.verdict || 'ok'),
-          ...(execRoomFresh.ok && corr?.problem_key ? { last_problem_key: String(corr.problem_key).slice(0, 80) } : {}),
+          ...(execRoomFresh.ok && corr?.problem_key && !deferredCorrectionSeq ? { last_problem_key: String(corr.problem_key).slice(0, 80) } : {}),
           updated_at: nowIso,
         },
         updated_at: nowIso,
@@ -1149,12 +1185,26 @@ export class TensionSupervisorRuntime {
       supSvc.ackTriggers(roomId, validIds);
 
       // #12: If >20 new messages arrived since last review, automatically enqueue a continuation trigger so remaining unread messages are never stranded!
+      const preserveGoDormant = validTriggers.some(t => t?.go_dormant_after === true) && !liveExecuteNow && curRec.manual_override !== 'on';
       if (needsUnreadContinuation) {
         supSvc.enqueueTrigger(roomId, {
           kind: auditTaskId ? 'normal_completion_audit' : 'unread_messages_continuation',
           anchor: `unread_cont:${roomId}:${track.lastReviewedSeq}`,
           ...(auditTaskId ? { task_id: auditTaskId, goal_revision: startTaskRevMap.get(auditTaskId) || 1 } : {}),
+          ...(preserveGoDormant ? { go_dormant_after: true } : {}),
           summary: `本群仍有 ${remainingUnread} 条新增未读消息（位于 #${track.lastReviewedSeq} 之后），请继续顺序核查。`,
+        }, { activate: true, debounceMs: 5_000 });
+      } else if (needsCorrectionRecheck) {
+        const recheckTaskId = corr?.task_id
+          ? (verifyLiveTaskFresh(corr.task_id, { allowCompletedAudit: Boolean(auditTaskId) })?.task?.id || auditTaskId || null)
+          : (primaryTaskId || auditTaskId || null);
+        supSvc.enqueueTrigger(roomId, {
+          kind: auditTaskId ? 'normal_completion_audit' : 'correction_recheck',
+          anchor: `corr_recheck:${roomId}:${deferredCorrectionSeq}`,
+          recheck_count: prevRecheckCount + 1,
+          ...(recheckTaskId ? { task_id: recheckTaskId, goal_revision: startTaskRevMap.get(recheckTaskId) || 1 } : {}),
+          ...(preserveGoDormant ? { go_dormant_after: true } : {}),
+          summary: `上一轮拟发的公开纠偏因审视期间群内新增公开消息（截至 #${deferredCorrectionSeq}）而自动暂缓，请结合新增消息重新核实问题是否已解决或仍需纠偏。`,
         }, { activate: true, debounceMs: 5_000 });
       }
     } catch (commitErr) {
