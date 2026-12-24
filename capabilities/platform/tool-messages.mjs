@@ -1,5 +1,6 @@
 import { summonHubRoomId } from '../bot-management/roles.mjs';
 import { idOf, identity, reject } from './contract.mjs';
+import { workingRoomId } from './resource-visibility.mjs';
 import { renderSearchCitations } from '../services/search-citations.mjs';
 
 const normalize = (value, kind) => typeof value === 'string' ? { kind, id: value } : value;
@@ -65,8 +66,18 @@ export class RoomMessageTool {
     if (actor.kind === 'bot' && (context.session || !context.conversation || context.conversation.kind !== 'room' || context.conversation.session_id)) {
       reject('room_send_forbidden', 'Only the Bot’s main Room conversation can publish messages to a Room', 403);
     }
-    if (!this.visibility.canReadSpace(actor, space, context)) {
+    if (!this.visibility.canParticipateInSpace(actor, space, { requireUnarchived: true })) {
+      const targetRoom = this.store.get('rooms', id);
+      if (targetRoom?.archivedAt) {
+        reject('room_archived', `Room "${id}" is archived and read-only.`, 409);
+      }
       reject('room_forbidden', `You are not a member of room "${id}" and cannot send there.`, 403);
+    }
+    if (actor.kind === 'bot') {
+      const activeRoom = workingRoomId(context);
+      if (activeRoom && activeRoom !== id) {
+        reject('cross_room_send_forbidden', `Cannot send messages to room "${id}" from a conversation bound to room "${activeRoom}".`, 403);
+      }
     }
     if (actor.kind === 'bot' && context.conversation?.space?.kind === 'bot') {
       const check = this.nerves?.canSendProactiveRoomMessage?.(id, null);

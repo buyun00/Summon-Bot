@@ -128,8 +128,9 @@ test('group history visibility does not grant file writes, and a read-only works
   assert.equal(platform.files.canWriteSpace(lead, room), false);
   assert.equal(platform.files.canWriteSpace(worker, room), true);
   store.save('rooms', { id: room.id, archivedAt: at });
-  assert.equal(platform.canReadRoomHistory(lead, room), false);
+  assert.equal(platform.canReadRoomHistory(lead, room), true);
   assert.equal(platform.canReadRoomHistory(worker, room), true);
+  assert.equal(platform.files.canWriteSpace(worker, room), false);
   const ref = { kind: 'workspace', id: workspace.id };
   assert.deepEqual(platform.bindAttachedWorkspaces([ref, ref.id, 'ws-room-r'], user, 'group'), [ref]);
   assert.throws(() => platform.bindAttachedWorkspaces([ref], user, 'direct'), { code: 'workspace_forbidden' });
@@ -247,7 +248,7 @@ test('settings, field and webhook operations keep their call receipts and room n
   const idea = await run('manage_field', { action: 'record_idea', summary: 'test', room_id: 'Planning' });
   assert.equal(idea.result.room_id, room.id);
   const hooks = await run('manage_webhooks', { action: 'list', room: 'Planning' });
-  assert.deepEqual(hooks.result, { action: 'list', room_id: room.id, items: [] });
+  assert.deepEqual(hooks.result, { action: 'list', room_id: room.id, room_name: 'Planning', archived: false, items: [], use: 'reference' });
   for (const { call_id } of [settings, idea, hooks]) assert.equal(platform.calls.get(call_id).status, 'completed');
 });
 
@@ -413,7 +414,7 @@ test('an inherited project checks both principals and publishes observations usi
   assert.equal(observations.length, 1);
   assert.equal(observations[0].cleaned, true);
   assert.equal(observations[0].status, 'ok');
-  assert.equal(platform.canReadEvent(observations[0], { actor: lead }), false);
+  assert.equal(platform.canReadEvent(observations[0], { actor: lead }), true);
   assert.equal(platform.canReadEvent(observations[0], { actor: worker }), true);
 });
 

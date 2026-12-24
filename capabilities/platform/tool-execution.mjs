@@ -182,6 +182,19 @@ function write(changes, name, args, context, call, workspaceFile, postCommit = n
     const roomRec = changes.store.get('rooms', roomId);
     const explicitTask = args.task_id ? changes.tasks.get(args.task_id) : null;
     if ((rawStatus === 'cancelled' || rawStatus === 'stopped') && explicitTask && explicitTask.room_id === roomId && changes.tasks.isStewardActor(roomRec, context.actor, explicitTask)) {
+      if (!roomRec) reject('room_not_found', 'Room not found', 404);
+      if (roomRec.archivedAt) reject('room_archived', 'Cannot cancel tasks in an archived Room', 409);
+      if (context.actor.kind === 'bot') {
+        if (!roomRec.members.includes(context.actor.id)) {
+          reject('room_forbidden', 'Room membership is required to cancel Room tasks', 403);
+        }
+        const activeWorkRoom = context.session?.origin_room?.kind === 'room'
+          ? context.session.origin_room.id
+          : (context.conversation?.space?.kind === 'room' ? context.conversation.space.id : null);
+        if (activeWorkRoom && activeWorkRoom !== roomId) {
+          reject('room_forbidden', 'Cannot cancel tasks in another Room from the current working conversation', 403);
+        }
+      }
       changes.calls.bind(call.id, { target: { kind: 'room', id: roomId } });
       const syncResult = changes.tasks.cancelSyncSubtree(roomId, explicitTask.id, context.actor);
       postCommit?.push(() => changes.tasks.finishCancel(roomId, explicitTask.id, context.actor, syncResult));

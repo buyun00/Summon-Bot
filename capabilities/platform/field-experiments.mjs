@@ -72,7 +72,7 @@ function surfaceMandateCard({ args, draft, platform, roomId, actor }) {
 export function draftMandate({ platform, args, context, actor }) {
   if (!platform.cognitionStore?.createMandateDraft) reject('unavailable', 'Mandate store unavailable', 503);
   const roomId = contextRoomId(args, context);
-  if (roomId) assertRoomAccess(platform, roomId, actor);
+  if (roomId) assertRoomAccess(platform, roomId, actor, context);
   const allowedActions = Array.isArray(args.allowed_actions_list) && args.allowed_actions_list.length
     ? args.allowed_actions_list
     : undefined;
@@ -106,15 +106,44 @@ export function draftMandate({ platform, args, context, actor }) {
 
 export function listMandates({ platform, args, context, actor }) {
   if (!platform.cognitionStore?.listMandates) reject('unavailable', 'Mandate store unavailable', 503);
-  const roomId = contextRoomId(args, context);
+  const explicitRoomId = args.room_id !== undefined ? contextRoomId(args, context) : null;
+  const activeRoomId = context.session?.origin_room?.kind === 'room'
+    ? context.session.origin_room.id
+    : (context.conversation?.space?.kind === 'room' ? context.conversation.space.id : null);
   const items = platform.cognitionStore.listMandates({
     status: args.status || null,
-    room_id: roomId || null,
+    room_id: explicitRoomId || null,
   }).filter(m => {
     if (actor.kind !== 'bot') return true;
     const rooms = Array.isArray(m.scope?.rooms) && m.scope.rooms.length ? m.scope.rooms : (m.room_id ? [m.room_id] : []);
     if (!rooms.length) return true;
-    return rooms.some(rid => platform.roomMembers(rid).includes(actor.id));
+    return rooms.some(rid => {
+      const room = platform.store?.get?.('rooms', rid);
+      return Boolean(room && (room.members?.includes(actor.id) || room.mode === 'group'));
+    });
+  }).map(m => {
+    const rooms = Array.isArray(m.scope?.rooms) && m.scope.rooms.length ? m.scope.rooms : (m.room_id ? [m.room_id] : []);
+    const inCurrentScope = !rooms.length || (activeRoomId && rooms.includes(activeRoomId) && platform.roomMembers(activeRoomId).includes(actor.id));
+    return {
+      mandate_id: m.mandate_id || m.id,
+      version: m.version || 1,
+      status: m.status,
+      title: m.title,
+      summary: m.summary,
+      scope: m.scope,
+      room_id: m.room_id || null,
+      allowed_actions: m.allowed_actions || [],
+      forbidden_actions: m.forbidden_actions || [],
+      resources: m.resources || {},
+      frequency_limit: m.frequency_limit || {},
+      duration_limit_minutes: m.duration_limit_minutes || 120,
+      delivery_target: m.delivery_target || 'summon_hub',
+      valid_until: m.valid_until || null,
+      revocation_rule: m.revocation_rule || null,
+      usage_ledger: m.usage_ledger || null,
+      use: inCurrentScope ? 'effective' : 'reference',
+      authority_granted: Boolean(inCurrentScope && m.status === 'active'),
+    };
   });
   return { items };
 }
@@ -135,7 +164,7 @@ export function prepareExperiment({ platform, args, context, actor }) {
       if (mRooms.length === 1) roomId = mRooms[0];
     }
   }
-  if (roomId) assertRoomAccess(platform, roomId, actor);
+  if (roomId) assertRoomAccess(platform, roomId, actor, context);
   const roomWs = roomId && platform.roomWorkspaces ? platform.roomWorkspaces(roomId) : null;
   const roomProdPaths = [
     roomWs?.roomWorkspace?.path,
@@ -163,13 +192,14 @@ export function prepareExperiment({ platform, args, context, actor }) {
   };
 }
 
-export function completeExperiment(platform, args, actor) {
+export function completeExperiment(platform, args, context) {
+  const actor = context?.actor || context;
   if (!platform.attentionScheduler?.completeExperiment) reject('unavailable', 'Experiment scheduler unavailable', 503);
   const expId = args.experiment_id || args.id;
   if (!expId) reject('invalid_arguments', 'experiment_id is required for complete_experiment');
   const exp = platform.attentionScheduler.getExperiment?.(expId);
   if (!exp) reject('experiment_not_found', `Experiment not found: ${expId}`, 404);
-  if (exp.room_id) assertRoomAccess(platform, exp.room_id, actor);
+  if (exp.room_id) assertRoomAccess(platform, exp.room_id, actor, context?.actor ? context : null);
   return platform.attentionScheduler.completeExperiment(expId, {
     observedResult: args.observed_result || args.summary || '',
     evaluationVerdict: args.evaluation_verdict || 'inconclusive',

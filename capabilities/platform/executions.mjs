@@ -115,6 +115,27 @@ export class Executions {
     return sameIdentity(record.owner, actor) || sameIdentity(record.execution_actor, actor);
   }
 
+  sameWorkingRoom(record, context) {
+    if (!record || !context?.actor) return false;
+    if (['user', 'platform', 'system'].includes(context.actor.kind)) return true;
+    const targetRoomId = record.origin_room?.kind === 'room'
+      ? record.origin_room.id
+      : (record.space?.kind === 'room' ? record.space.id : null);
+    if (!targetRoomId) return true;
+    const activeRoom = context.session?.origin_room?.kind === 'room'
+      ? context.session.origin_room.id
+      : (context.session?.space?.kind === 'room'
+        ? context.session.space.id
+        : (context.conversation?.space?.kind === 'room' ? context.conversation.space.id : null));
+    if (activeRoom && activeRoom !== targetRoomId) return false;
+    return true;
+  }
+
+  canMutate(target, record, context) {
+    if (!this.permission(target, record, context)) return false;
+    return this.sameWorkingRoom(record, context);
+  }
+
   canRead(target, record, context) {
     if (this.permission(target, record, context)) return true;
     if (!record || target.kind !== 'session' || record.private_work) return false;
@@ -122,7 +143,7 @@ export class Executions {
   }
 
   canStop(target, record, context) {
-    if (this.permission(target, record, context)) return true;
+    if (this.canMutate(target, record, context)) return true;
     if (!record || target.kind !== 'session' || record.private_work) return false;
     const { actor } = context;
     if (actor?.kind !== 'bot' || context.session) return false;
@@ -139,12 +160,20 @@ export class Executions {
   require(target, context) {
     const record = this.record(target);
     if (!this.permission(target, record, context)) reject('execution_not_found', 'Execution is unavailable', 404);
+    if (!this.sameWorkingRoom(record, context)) {
+      reject('execution_room_forbidden', 'Cannot submit input to or control a Session belonging to a different Room from the current working conversation', 403);
+    }
     return record;
   }
 
   requireStoppable(target, context) {
     const record = this.record(target);
-    if (!this.canStop(target, record, context)) reject('execution_not_found', 'Execution is unavailable', 404);
+    if (!this.canStop(target, record, context)) {
+      if (this.permission(target, record, context) && !this.sameWorkingRoom(record, context)) {
+        reject('execution_room_forbidden', 'Cannot stop a Session belonging to a different Room from the current working conversation', 403);
+      }
+      reject('execution_not_found', 'Execution is unavailable', 404);
+    }
     return record;
   }
 
@@ -213,6 +242,22 @@ export class Executions {
       }
     }
     const output = deduplicateSessionOutput(observation.output, observation.output_page);
+    if (base.access_tier === 'view') {
+      const view = {
+        ...base,
+        input_revision: observation.input_revision ?? base.input_revision,
+        ...(output !== undefined ? { output } : {}),
+        ...(observation.output_page !== undefined ? { output_page: observation.output_page } : {}),
+        ...(Array.isArray(observation.artifacts) ? { artifacts: observation.artifacts } : {}),
+        ...(observation.summary !== undefined ? { summary: observation.summary } : {}),
+        ...(observation.exit_code !== undefined ? { exit_code: observation.exit_code } : {}),
+        ...(observation.next_cursor !== undefined ? { next_cursor: observation.next_cursor } : {}),
+        ...(observation.has_more !== undefined ? { has_more: observation.has_more } : {}),
+        ...(observation.total_lines !== undefined ? { total_lines: observation.total_lines } : {}),
+        ...(observation.truncated !== undefined ? { truncated: observation.truncated } : {}),
+      };
+      return view;
+    }
     const view = { ...observation, ...base, input_revision: observation.input_revision ?? base.input_revision };
     if (output !== undefined) view.output = output;
     else delete view.output;
@@ -225,8 +270,16 @@ export class Executions {
       if (space.kind !== actor.kind || space.id !== actor.id) reject('private_session_scope', 'A private Session uses the caller’s private space', 403);
       return null;
     }
-    if (space?.kind !== 'room' || !this.platform.canReadSpace(actor, space, context)) {
-      reject('invalid_sharing', 'Shared execution requires an accessible Room as space');
+    if (space?.kind !== 'room' || !this.platform.canParticipateInSpace(actor, space, { requireUnarchived: true })) {
+      reject('invalid_sharing', 'Shared execution requires an accessible active Room as space');
+    }
+    if (actor.kind === 'bot') {
+      const activeRoom = context?.session?.origin_room?.kind === 'room'
+        ? context.session.origin_room.id
+        : (context?.conversation?.space?.kind === 'room' ? context.conversation.space.id : null);
+      if (activeRoom && activeRoom !== space.id) {
+        reject('invalid_sharing', 'Cannot start a shared Session in a different Room from the current working conversation', 403);
+      }
     }
     const all = [{ kind: 'room_members', id: space.id }];
     return { readers: all, submitters: all, controllers: all };

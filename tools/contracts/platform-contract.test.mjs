@@ -119,7 +119,7 @@ test('validation reports required, nested and polymorphic errors at the first fa
     'missing required field "evidence_refs[0].id"');
   invalid('send', { text: 3, unknown: true }, 'text must be a string');
   invalid('send', { unknown: true, text: 3 }, 'unknown field "unknown"');
-  invalid('find', Object.create({ kind: 'bot' }), 'missing required field "kind"');
+  invalid('read', Object.create({ ref: room }), 'missing required field "ref"');
   invalid('send', JSON.parse('{"__proto__": true}'), 'unknown field "__proto__"');
 });
 

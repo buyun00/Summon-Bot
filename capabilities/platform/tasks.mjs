@@ -433,8 +433,16 @@ export class TaskManager {
     const room = this.platform.store.get('rooms', roomId);
     if (!room) reject('room_not_found', 'Room not found', 404);
     if (room.archivedAt) reject('room_archived', 'Cannot update tasks in an archived Room', 409);
-    if (context.actor.kind === 'bot' && !room.members.includes(context.actor.id)) {
-      reject('room_forbidden', 'Room membership is required to update Room tasks', 403);
+    if (context.actor.kind === 'bot') {
+      if (!room.members.includes(context.actor.id)) {
+        reject('room_forbidden', 'Room membership is required to update Room tasks', 403);
+      }
+      const activeWorkRoom = context.session?.origin_room?.kind === 'room'
+        ? context.session.origin_room.id
+        : (context.conversation?.space?.kind === 'room' ? context.conversation.space.id : null);
+      if (activeWorkRoom && activeWorkRoom !== roomId) {
+        reject('room_forbidden', 'Cannot update tasks in another Room from the current working conversation', 403);
+      }
     }
 
     const explicitId = typeof args.task_id === 'string' && args.task_id.trim() ? args.task_id.trim() : null;
@@ -574,7 +582,7 @@ export class TaskManager {
       updated_at: nowIso,
     });
     notifyTaskState(this.platform, roomId, task.id);
-    if (session.engine && session.engine !== 'exec' && task.intent === 'execute') {
+    if (session.engine && session.engine !== 'exec' && session.access !== 'read' && task.intent === 'execute') {
       try {
         this.platform.tensionSupervisor?.onGoalOrPlanChanged?.(roomId, task, { firstHeavyLaunch: true, sessionId: session.id });
       } catch {}
@@ -605,7 +613,7 @@ export class TaskManager {
 
   onSessionStateChange(sessionId, status, meta = {}) {
     const sess = this.platform.store.get('platform-sessions', sessionId);
-    if (sess?.internal_deep_discuss === true) return;
+    if (sess?.internal_deep_discuss === true || sess?.delivery_mode === 'silent') return;
     const task = this.findBySession(sessionId);
     if (!task) return;
     if (['completed', 'cancelled'].includes(task.status)) return;

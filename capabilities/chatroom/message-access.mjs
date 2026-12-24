@@ -4,7 +4,7 @@ import { enrichAttachmentMedia, references, rowMessage } from './message-data.mj
 
 // Opening a group never reuses an existing room's attachment grant.
 export class MessageAccess {
-  constructor({ store, attachments, messageRow, currentUserName, deletedName, platformFile, checkShare }) {
+  constructor({ store, attachments, messageRow, currentUserName, deletedName, platformFile, checkShare, commitShare = null }) {
     this.store = store;
     this.attachments = attachments;
     this.messageRow = messageRow;
@@ -12,6 +12,7 @@ export class MessageAccess {
     this.deletedName = deletedName;
     this.platformFile = platformFile;
     this.checkShare = checkShare;
+    this.commitShare = commitShare;
     this.attachmentMessages = store.db.prepare(`
       SELECT DISTINCT json_extract(records.data,'$.roomId') AS roomId
       FROM records,json_each(records.data,'$.attachments') AS attachment
@@ -47,6 +48,14 @@ export class MessageAccess {
     return this.checkShare(ref, { actor, room, members });
   }
 
+  commitShares(refs, room, actor, members = room?.members) {
+    if (!this.commitShare || !room?.id || !Array.isArray(refs) || !refs.length) return;
+    for (const ref of refs) {
+      if (!ref || typeof ref !== 'object') continue;
+      this.commitShare(ref, { actor, room, members });
+    }
+  }
+
   attachmentRooms(id) {
     return this.attachmentMessages.all(id).map(row => this.store.get('rooms', row.roomId)).filter(Boolean);
   }
@@ -79,10 +88,14 @@ export class MessageAccess {
   }
 
   requireAttachment(id, actor) {
-    actor = identity(actor).id;
+    const principal = identity(actor);
+    const actorId = principal.id;
     const file = this.attachments.get(id);
-    const owned = file.ownerId === actor;
-    const shared = this.attachmentRooms(id).some(room => room.members.includes(actor));
+    const owned = file.ownerId === actorId || principal.kind === 'user';
+    const rooms = this.attachmentRooms(id);
+    const shared = rooms.some(room =>
+      room.members.includes(actorId) || (principal.kind === 'bot' && room.mode === 'group'),
+    );
     if (!owned && !shared) fail('无权读取这个附件', 403);
     return file;
   }

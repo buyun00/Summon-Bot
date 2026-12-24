@@ -1,5 +1,6 @@
 import { redactText } from './cognition-store.mjs';
 import { resolveGoalOrigins } from './cognition-origin.mjs';
+import { findResourceBacklinks } from './resource-unified-search.mjs';
 
 export function assembleWorkerPacket(resolver, {
   actor,
@@ -26,6 +27,24 @@ export function assembleWorkerPacket(resolver, {
   // P4.3: Structured Section 6 handoff layers (validated direction, unsettled choices, rejected approaches, first feedback point)
   // Preserve full chronological/latest-first decision state without lossy caps, while skipping proposals superseded by a newer room stop_epoch.
   const { validated_direction, unsettled_choices, rejected_approaches, first_feedback_point } = packetDecisions({ resolver, targetRoomId, resolved, session, task });
+  const exactResourceRefs = [
+    ...(Array.isArray(session?.resource_refs) ? session.resource_refs : []),
+    ...allAttachmentRefs.map(a => a.kind === 'workspace_file'
+      ? { kind: 'workspace_file', workspace_id: a.workspace_id, path: a.path }
+      : { kind: 'file', id: a.id }),
+  ];
+  const resourceBacklinks = exactResourceRefs.length && resolver.platform?.store && resolver.platform?.canReadReference
+    ? findResourceBacklinks({
+        store: resolver.platform.store,
+        visibility: {
+          canReadReference: (r, ctx) => resolver.platform.canReadReference(r, ctx),
+          canReadRoomHistory: (a, sp) => resolver.canActorReadRoomHistory(a, sp?.id || sp),
+          resolveRead: (r, ctx) => (resolver.platform.resolveRead
+            ? resolver.platform.resolveRead(r, ctx)
+            : { access: resolver.platform.canReadReference(r, ctx) ? 'original' : 'unavailable' }),
+        },
+      }, exactResourceRefs, { actor, session })
+    : [];
 
   return {
     schema: 'summon.primary_source_packet.v1',
@@ -46,6 +65,9 @@ export function assembleWorkerPacket(resolver, {
       ...resolved.instructions.map(i => ({
         claim_id: i.id,
         scope: i.scope,
+        ...(i.origin ? { origin: i.origin } : {}),
+        revision: i.revision || 1,
+        use: 'effective',
         subject: i.subject,
         text: i.proposition,
         observed_at: i.observed_at,
@@ -57,8 +79,19 @@ export function assembleWorkerPacket(resolver, {
     ...(first_feedback_point ? { first_feedback_point } : {}),
     upstream_suggestions,
     open_items: openQuestions,
-    counterexamples: resolved.counterexamples,
-    related_cases: resolved.related_cases,
+    counterexamples: resolved.counterexamples.map(c => ({
+      ...c,
+      use: 'reference',
+      ref: c.ref || { kind: 'claim', id: c.id },
+      read_args: c.read_args || { ref: { kind: 'claim', id: c.id } },
+    })),
+    related_cases: resolved.related_cases.map(rc => ({
+      ...rc,
+      use: 'reference',
+      ref: rc.ref || { kind: 'work_case', id: rc.id },
+      read_args: rc.read_args || { ref: { kind: 'work_case', id: rc.id } },
+    })),
+    ...(resourceBacklinks.length ? { resource_backlinks: resourceBacklinks } : {}),
     attachments: {
       total: totalAttachments,
       offset: safeOffset,
@@ -69,7 +102,7 @@ export function assembleWorkerPacket(resolver, {
     },
     unavailable_refs,
     delivery_guidance: '回传结果时不仅回报命令成功或退出码 0，还须说明实际观察到的效果、已知缺口及仍待群里或用户判断的地方；如发现任务书本身与用户原话或已否决做法冲突，直接标出并优先改掉受影响部分。',
-    grounding_note: 'user_originals 和 active_constraints 为用户一手原始需求与生效约束；validated_direction 为已认可方向，unsettled_choices 为尚未最终确定的选择，rejected_approaches 为历史被否决做法；upstream_suggestions 仅为上游 Bot 建议，如与一手原件或否定记录冲突须以用户原话与实际核查为准。若 attachments.has_more 为 true，可通过认知回查通道按 offset 分批获取其余附件，禁止跳过未读材料宣称已核对。',
+    grounding_note: 'user_originals 和 active_constraints（use:"effective"）为当前工作的一手用户需求与生效约束；validated_direction、unsettled_choices、rejected_approaches 与 open_items 仅代表当前群/当前目标的实时状态；counterexamples 和 related_cases（use:"reference"，附 origin/revision/read_args 及历史 rejected_versions）属于跨案例或跨群历史参考，用于核对避坑与启发判断，不能自动当作当前工作的禁令或授权；upstream_suggestions 仅为上游 Bot 建议，如与一手原件冲突以用户原话和实际查证为准。若 attachments.has_more 为 true，可通过认知回查通道按 offset 分批获取其余附件，禁止跳过未读材料宣称已核对。',
   };
 }
 
@@ -238,7 +271,8 @@ function packetDecisions({ resolver, targetRoomId, resolved, session, task }) {
     ? (resolver.cognitionStore.listDecisions({ room_id: targetRoomId, limit: null }) || [])
         .filter(d => {
           if (!d || d.decision_type !== 'proposal') return false;
-          if (d.goal_id && task?.id && d.goal_id !== task.id) return false;
+          // Keep only room-wide proposals (no goal_id) or proposals explicitly bound to the current task!
+          if (d.goal_id && (!task?.id || d.goal_id !== task.id)) return false;
           if (Number.isSafeInteger(liveStopEpoch) && Number.isSafeInteger(d.stop_epoch) && d.stop_epoch < liveStopEpoch) return false;
           return true;
         })
@@ -272,6 +306,30 @@ function packetDecisions({ resolver, targetRoomId, resolved, session, task }) {
           }
         : {}),
     }));
+  // ONLY current-work rejections belong in rejected_approaches!
+  // Cross-room / historical cases' rejected_versions stay strictly in related_cases / counterexamples (use: "reference").
+  const currentTaskRejectedRoutes = Array.isArray(task?.rejected_routes)
+    ? task.rejected_routes.map(rr => ({
+        source: 'current_task_rejected_route',
+        ...(task?.id ? { goal_id: task.id } : {}),
+        choice: typeof rr === 'string' ? rr : (rr.route || rr.summary || ''),
+        reason: typeof rr === 'object' ? (rr.reason || '本目标已否决该路线') : '本目标已否决该路线',
+        ...(typeof rr === 'object' && rr.reconsider_if ? { reconsider_if: rr.reconsider_if } : {}),
+      })).filter(r => r.choice)
+    : [];
+  const sameTaskRejectedVersions = (targetRoomId && task?.id)
+    ? resolved.related_cases
+        .filter(rc => rc.room_id === targetRoomId && rc.goal_id === task.id)
+        .flatMap(rc => (Array.isArray(rc.rejected_versions) ? rc.rejected_versions : []).map(rv => ({
+          source: 'current_task_rejected_version',
+          case_id: rc.id,
+          goal_id: rc.goal_id,
+          version: rv.version,
+          choice: rv.chosen_direction || rc.title,
+          reason: rv.rejection_reason,
+          ...(rv.follow_up_change ? { follow_up_change: rv.follow_up_change } : {}),
+        })))
+    : [];
   const rejected_approaches = [
     ...roomDecisions
       .filter(d => d.proposal_status === 'rejected')
@@ -281,14 +339,8 @@ function packetDecisions({ resolver, targetRoomId, resolved, session, task }) {
         choice: d.ai_introduced_choice || d.chosen_option,
         reason: d.independent_feedback?.at(-1)?.summary || d.objections?.at(-1)?.impact || '用户或评审否决',
       })),
-    ...resolved.related_cases.flatMap(rc => (Array.isArray(rc.rejected_versions) ? rc.rejected_versions : []).map(rv => ({
-      source: 'rejected_artifact_version',
-      case_id: rc.id,
-      version: rv.version,
-      choice: rv.chosen_direction || rc.title,
-      reason: rv.rejection_reason,
-      ...(rv.follow_up_change ? { follow_up_change: rv.follow_up_change } : {}),
-    }))),
+    ...currentTaskRejectedRoutes,
+    ...sameTaskRejectedVersions,
   ];
   const first_feedback_point = session?.first_feedback_point || task?.first_feedback_point || null;
   return { validated_direction, unsettled_choices, rejected_approaches, first_feedback_point };
@@ -306,17 +358,33 @@ function resolvePacketContext({ task, session, user_originals, resolver, actor, 
     budgetChars: Math.max(1200, Math.floor(budgetChars * 0.5)),
   });
 
-  // Strict per-question room & visibility check: never leak private questions from other rooms when targetRoomId is null!
-  const openQuestions = resolver.cognitionStore.listOpenQuestions({
-    status: ['open', 'waiting'],
-    ...(targetRoomId ? { room_id: targetRoomId } : {}),
-  })
-    .filter(q => {
-      if (!targetRoomId) return q.visibility === 'shared_signal';
-      if (q.room_id && q.room_id !== targetRoomId) return false;
-      return !q.room_id || resolver.canActorReadRoom(actor, q.room_id);
-    })
-    .slice(0, 6)
-    .map(q => ({ id: q.id, decision_impact: q.decision_impact, unresolved_reason: q.unresolved_reason }));
+  // Build a map of question_id -> proposal.goal_id so legacy open questions created before goal_id
+  // persistence are still strictly scoped to their originating goal (never leaking across sibling tasks).
+  const questionGoalMap = new Map();
+  if (targetRoomId) {
+    for (const d of (resolver.cognitionStore.listDecisions({ room_id: targetRoomId, limit: null }) || [])) {
+      if (d?.question_id && d.goal_id) questionGoalMap.set(d.question_id, d.goal_id);
+    }
+  }
+
+  // Current work open_items ONLY belong to the bound working room/task — NEVER import other rooms' or private open questions!
+  const openQuestions = targetRoomId
+    ? resolver.cognitionStore.listOpenQuestions({
+        status: ['open', 'waiting'],
+        room_id: targetRoomId,
+      })
+        .filter(q => {
+          if (!q || q.room_id !== targetRoomId) return false;
+          if (actor?.kind !== 'user' && actor?.kind !== 'platform') {
+            if (q.private_to_user === true || q.explicit_private === true || q.result_access === 'revoked') return false;
+            if (!resolver.canActorReadRoomHistory(actor, q.room_id)) return false;
+          }
+          const effectiveGoalId = q.goal_id || questionGoalMap.get(q.id) || null;
+          if (effectiveGoalId && (!task?.id || effectiveGoalId !== task.id)) return false;
+          return true;
+        })
+        .slice(0, 6)
+        .map(q => ({ id: q.id, ...(q.goal_id ? { goal_id: q.goal_id } : {}), decision_impact: q.decision_impact, unresolved_reason: q.unresolved_reason }))
+    : [];
   return { resolved, openQuestions };
 }

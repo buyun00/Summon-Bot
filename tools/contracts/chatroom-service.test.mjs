@@ -341,13 +341,13 @@ test('room projection migrates old policies once, keeps raw access distinct and 
   assert.deepEqual(service.rooms(worker).map(r => r.id), ['r']);
   assert.equal(reads, 1);
   assert.deepEqual(service.readableRooms(worker, { includeCrossRoomGroups: true }).map(r => [r.id, r.joined]), [
-    ['old', false], ['late', false], ['r', true],
+    ['old', false], ['late', false], ['archived', false], ['r', true],
   ]);
   assert.equal(reads, 2);
   assert.equal(store.get('rooms', 'late').proactivity_tier, 'companion');
   assert.throws(() => service.room('old', worker), { status: 403 });
   assert.equal(service.room('old', worker, { allowCrossRoomGroup: true }).id, 'old');
-  assert.throws(() => service.room('archived', worker, { allowCrossRoomGroup: true }), { status: 403 });
+  assert.equal(service.room('archived', worker, { allowCrossRoomGroup: true }).id, 'archived');
 });
 
 test('attachment grants distinguish owned, existing room, forwarded and platform files, including opening messages', t => {

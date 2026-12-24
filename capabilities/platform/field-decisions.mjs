@@ -58,7 +58,7 @@ function verifyFeedbackEvidence({ sourceKind, actor, proposalRec, args, platform
 
 export function proposeDecision({ args, context, platform, actor }) {
   const roomId = contextRoomId(args, context);
-  assertRoomAccess(platform, roomId, actor);
+  assertRoomAccess(platform, roomId, actor, context);
   if (!platform.cognitionStore?.recordProposalDecision) reject('unavailable', 'Decision store unavailable', 503);
   const goalId = args.goal_id || args.task_id || null;
   const task = goalId ? platform.tasks?.get?.(goalId) : null;
@@ -92,7 +92,7 @@ export function proposeDecision({ args, context, platform, actor }) {
 
 export function objectDecision({ args, context, platform, actor }) {
   const roomId = contextRoomId(args, context);
-  assertRoomAccess(platform, roomId, actor);
+  assertRoomAccess(platform, roomId, actor, context);
   if (!platform.cognitionStore?.addDecisionObjection) reject('unavailable', 'Decision store unavailable', 503);
   const goalId = args.goal_id || args.task_id || null;
   const task = goalId ? platform.tasks?.get?.(goalId) : null;
@@ -123,7 +123,7 @@ export function objectDecision({ args, context, platform, actor }) {
       if (roomRec.lead_bot_id) recipients.add(roomRec.lead_bot_id);
       if (saved.proposed_by_bot_id) recipients.add(saved.proposed_by_bot_id);
       for (const s of (platform.executions?.activeAllRoomSessions?.(roomId) || [])) {
-        if (s && !s.private_work && (!saved.goal_id || !s.task_id || s.task_id === saved.goal_id)) {
+        if (s && !s.private_work && s.delivery_mode !== 'silent' && s.internal_deep_discuss !== true && (!saved.goal_id || !s.task_id || s.task_id === saved.goal_id)) {
           const ownerId = s.owner?.id || s.bot_id;
           if (ownerId) recipients.add(ownerId);
         }
@@ -151,7 +151,7 @@ export function objectDecision({ args, context, platform, actor }) {
 
 export function decisionFeedback({ args, context, platform, actor }) {
   const roomId = contextRoomId(args, context);
-  assertRoomAccess(platform, roomId, actor);
+  assertRoomAccess(platform, roomId, actor, context);
   if (!platform.cognitionStore?.addDecisionFeedback) reject('unavailable', 'Decision store unavailable', 503);
   const decisionId = args.decision_id || args.id;
   if (!decisionId) reject('invalid_arguments', 'decision_id is required for decision_feedback');

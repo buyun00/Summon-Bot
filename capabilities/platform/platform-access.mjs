@@ -12,7 +12,7 @@ function validatedIds(ids, exists) {
 export class PlatformAccess {
   constructor({
     store, models, calls, executions, getBot, visibleBot, workspaceRecords, isDraining, wake,
-    canReadReference, canReadSpace, canReadEvent, canReadReturnWait,
+    canReadReference, canReadSpace, canParticipateInSpace = null, canReadEvent, canReadReturnWait,
   }) {
     this.store = store;
     this.models = models;
@@ -25,6 +25,7 @@ export class PlatformAccess {
     this.wake = wake;
     this.canReadReference = canReadReference;
     this.canReadSpace = canReadSpace;
+    this.canParticipateInSpace = canParticipateInSpace || ((actor, space) => canReadSpace(actor, space));
     this.canReadEvent = canReadEvent;
     this.canReadReturnWait = canReadReturnWait;
   }
@@ -159,7 +160,9 @@ export class PlatformAccess {
     if (!bot.enabled) reject('bot_paused', 'Bot is paused', 409);
     assertRevision(bot.control.control_version, context.controls.find(item => item.target.kind === 'bot')?.control_version, 'control_version');
     if (context.conversation?.kind === 'fast_read' || context.conversation?.kind === 'deep_engine' || context.conversation?.kind === 'aux_investigation') {
-      if (['room', 'bot'].includes(context.conversation.space?.kind) && !this.canReadSpace(context.actor, context.conversation.space, context)) {
+      const requireUnarchived = context.conversation.kind !== 'aux_investigation';
+      if (['room', 'bot'].includes(context.conversation.space?.kind) &&
+          !this.canParticipateInSpace(context.actor, context.conversation.space, { requireUnarchived })) {
         reject('room_forbidden', context.conversation.kind === 'deep_engine'
           ? 'Room is not available for read-only deep discussion'
           : context.conversation.kind === 'aux_investigation'

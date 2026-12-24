@@ -133,6 +133,9 @@ export function pollDueSubscriptions(scheduler, nowMs = Date.now(), { forceSourc
 
 export function _handleSubscriptionChanges(scheduler, sub, changes, nowMs) {
   const nowIso = new Date(nowMs).toISOString();
+  const originRoomId = sub.source_room_id ?? sub.room_id ?? null;
+  const isGlobalNotify = sub.notify_scope === 'shared_signal' || sub.notify_scope === 'global' || !sub.room_id;
+  const notifyTargetRoomId = isGlobalNotify ? null : (sub.room_id || null);
   for (const ch of changes) {
     const stage = ch.verification_stage || 'host_connected';
     const tags = [...new Set([
@@ -146,11 +149,11 @@ export function _handleSubscriptionChanges(scheduler, sub, changes, nowMs) {
     scheduler.cognitionStore.upsertClaim({
       claim_type: 'fact',
       subject: `${sub.source_type}:${ch.id}`,
-      scope: sub.room_id ? { kind: 'room', id: sub.room_id } : { kind: 'global', id: null },
+      scope: originRoomId ? { kind: 'room', id: originRoomId } : { kind: 'global', id: null },
       proposition: summary,
-      visibility: sub.room_id ? 'domain_private' : 'shared_signal',
-      source_room_id: sub.room_id || null,
-      allowed_reuse: !sub.room_id,
+      visibility: 'shared_signal',
+      source_room_id: originRoomId,
+      allowed_reuse: true,
       positive_evidence: [{ source_kind: 'external_event', source_id: `sub:${sub.id}:${ch.id}:${ch.version}`, observed_at: nowIso }],
       capability_tags: tags,
     });
@@ -159,14 +162,16 @@ export function _handleSubscriptionChanges(scheduler, sub, changes, nowMs) {
       tension_type: 'cognitive',
       subject: `sub:${sub.source_id}:${ch.id}`,
       summary: `外部订阅 ${sub.source_id} 检测到 ${ch.id} 变化（${ch.version}，核实阶段：${stage}），待模型核对是否与现有未解问题、历史案例或新机会相关。`,
-      visibility: sub.room_id ? 'domain_private' : 'shared_signal',
-      room_id: sub.room_id || null,
+      visibility: notifyTargetRoomId ? 'domain_private' : 'shared_signal',
+      room_id: notifyTargetRoomId,
       evidence_refs: [{ kind: 'external_event', id: `sub:${sub.id}:${ch.id}:${ch.version}`, at: nowIso }],
       energy: 0.68,
       now_ms: nowMs,
       meta: {
         subscription_source_id: sub.source_id,
         source_type: sub.source_type,
+        source_room_id: originRoomId,
+        notify_scope: sub.notify_scope || (notifyTargetRoomId ? 'room' : 'global'),
         item_id: ch.id,
         verification_stage: stage,
         change_kind: ch.change_kind || 'updated',
@@ -178,7 +183,8 @@ export function _handleSubscriptionChanges(scheduler, sub, changes, nowMs) {
       source_id: sub.source_id,
       source_type: sub.source_type,
       item_id: ch.id,
-      room_id: sub.room_id || null,
+      room_id: originRoomId,
+      notify_room_id: notifyTargetRoomId,
       version: ch.version,
       verification_stage: stage,
       summary,
@@ -190,7 +196,8 @@ export function _handleSubscriptionChanges(scheduler, sub, changes, nowMs) {
       source_id: sub.source_id,
       source_type: sub.source_type,
       item_id: ch.id,
-      room_id: sub.room_id || null,
+      room_id: notifyTargetRoomId,
+      source_room_id: originRoomId,
       version: ch.version,
       verification_stage: stage,
       summary,

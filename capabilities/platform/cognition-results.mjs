@@ -262,6 +262,8 @@ export function upsertSubscription(cognition, input = {}) {
     source_id: sourceId,
     source_type: input.source_type || existing?.source_type || 'model_catalog',
     room_id: input.room_id ?? existing?.room_id ?? null,
+    source_room_id: input.source_room_id !== undefined ? input.source_room_id : (existing?.source_room_id ?? roomScope),
+    notify_scope: input.notify_scope || existing?.notify_scope || (roomScope ? 'room' : 'global'),
     mandate_id: input.mandate_id ?? existing?.mandate_id ?? null,
     description: input.description !== undefined ? String(input.description || '').trim() : (existing?.description || null),
     watch_tags: Array.isArray(input.watch_tags)

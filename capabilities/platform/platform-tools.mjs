@@ -16,7 +16,14 @@ export function createResourceQueries(host) {
     visibleBot: (bot, context) => host.visibleBot(bot, context),
     actorLabel: id => host.actorLabel(id),
     workEngines: options => host.workEngines(options),
-    audience: { store, roomMembers: id => host.roomMembers(id) },
+    audience: {
+      store,
+      roomMembers: id => host.roomMembers(id),
+      canReadRoomHistory: (actor, space) => visibility.canReadRoomHistory(actor, space),
+    },
+    cognitionStore: host.cognitionStore,
+    cognitionResolver: host.cognitionResolver,
+    tasks: host.tasks,
   };
   return {
     find: (args, context) => find(sources, args, context),
@@ -53,12 +60,17 @@ export function createToolExecutor(host) {
     admin: {
       dataRoot, hostSettings, selfUpdate, getSecrets: () => host.secrets,
       manageField: (args, context) => host.manageField(args, context),
-      webhooks: { store, webhooks },
+      webhooks: {
+        store, webhooks,
+        canReadRoomHistory: (actor, space) => visibility.canReadRoomHistory(actor, space),
+        canParticipateInSpace: (actor, space, options) => visibility.canParticipateInSpace(actor, space, options),
+      },
       search: { models, capabilityProfile, nerves, workEngines: () => host.workEngines() },
       memory: {
         store, dataRoot, emit, nerves, rebuildKnowledgeIndex,
         cognitionStore: host.cognitionStore,
         canReadSpace: (actor, space, context) => visibility.canReadSpace(actor, space, context),
+        canWriteSpace: (actor, space, context) => visibility.canWriteSpace(actor, space, context),
       },
     },
     changes: {

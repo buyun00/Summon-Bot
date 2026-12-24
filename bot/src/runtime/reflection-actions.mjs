@@ -79,9 +79,16 @@ function queueHandoff({ platform, parsed, targetKind, targetId, record, evidence
 
 function queueExperimentOrSuggest({ platform, parsed, decisionType, actor, targetKind, targetId, record, evidenceVersion, parentDecisionId,
   batchId, nowMs, createdActionIds, decisionId, act, actPrivateRooms, actRoomId, actStopEpoch, idempKey }) {
-  // Verify candidate mandate exists & is active BEFORE queuing; if missing/invalid, downgrade cleanly to propose_idea!
+  // Verify candidate mandate exists, is active, AND explicitly covers the target room before queuing!
   const mandate = act.mandate_id ? platform.cognitionStore?.getMandate?.(act.mandate_id) : null;
-  if (mandate && mandate.status === 'active') {
+  const mandateRooms = Array.isArray(mandate?.scope?.rooms) && mandate.scope.rooms.length
+    ? mandate.scope.rooms
+    : (mandate?.room_id ? [mandate.room_id] : []);
+  const targetRoom = actRoomId || (mandateRooms.length === 1 ? mandateRooms[0] : null);
+  const mandateCoversRoom = !mandateRooms.length || (targetRoom && mandateRooms.includes(targetRoom));
+  const targetRoomRec = targetRoom ? platform.store?.get?.('rooms', targetRoom) : null;
+  const targetRoomLive = !targetRoom || (targetRoomRec && !targetRoomRec.archivedAt && !platform.deliveries?.isRoomStopped?.(targetRoom));
+  if (mandate && mandate.status === 'active' && mandateCoversRoom && targetRoomLive) {
     const savedAct = platform.cognitionStore?.upsertFollowUpAction?.({
       idempotency_key: idempKey,
       action_kind: 'autonomous_experiment',
@@ -90,7 +97,7 @@ function queueExperimentOrSuggest({ platform, parsed, decisionType, actor, targe
       batch_id: batchId,
       target_kind: targetKind,
       target_id: targetId,
-      room_id: actRoomId || mandate.room_id || null,
+      room_id: targetRoom,
       mandate_id: mandate.id,
       mandate_version: mandate.version,
       evidence_version: evidenceVersion,
@@ -114,12 +121,12 @@ function queueExperimentOrSuggest({ platform, parsed, decisionType, actor, targe
       platform.field.recordIdea({
         domain: 'team.reflect',
         room_id: actRoomId,
-        visibility: (actRoomId || actPrivateRooms.size > 0) ? 'domain_private' : 'shared_signal',
+        visibility: actPrivateRooms.size > 0 ? 'domain_private' : 'shared_signal',
         subject: `${decisionType}:${targetId || decisionId}`,
         title: String(act.title || act.summary || parsed.conclusion),
-        summary: `${parsed.conclusion || act.summary}（当前无有效常驻授权覆盖此实验，转为建议供确认）`,
+        summary: `${parsed.conclusion || act.summary}（当前无有效常驻授权覆盖此目标实验，转为建议供确认）`,
         suggested_action: act.objective || act.suggested_action || act.summary || null,
-        blocked_by: ['missing_active_mandate'],
+        blocked_by: [mandate && !mandateCoversRoom ? 'mandate_scope_mismatch' : 'missing_active_mandate'],
         decision_id: decisionId,
         tension_id: targetKind === 'cognitive_tension' ? targetId : null,
         evidence_refs: Array.isArray(parsed.evidence_refs)
@@ -136,7 +143,7 @@ function proposeIdea({ platform, parsed, decisionType, actor, targetKind, target
     const idea = platform.field.recordIdea({
       domain: 'team.reflect',
       room_id: actRoomId,
-      visibility: (actRoomId || actPrivateRooms.size > 0) ? 'domain_private' : 'shared_signal',
+      visibility: actPrivateRooms.size > 0 ? 'domain_private' : 'shared_signal',
       subject: `${decisionType}:${targetId || decisionId}`,
       title: String(act.title || act.summary || parsed.conclusion),
       summary: parsed.conclusion || act.summary || '',
@@ -257,7 +264,7 @@ export function persistFollowups({ platform, parsed, decisionType, actor, roomId
   for (let idx = 0; idx < chosenActions.length; idx++) {
     const act = chosenActions[idx];
     const rawActRoom = act.target_room_id || roomId || null;
-    // Cross-room privacy fence: never push private room A evidence into a different room B or public global space!
+    // Privacy fence ONLY for genuinely private/DM/restricted sources (ordinary same-user group evidence may inform another target room).
     const actPrivateRooms = new Set([
       ...privateEvidenceRooms,
       ...inferPrivateRoomsFromEvidence(platform, act.evidence_refs || []),
@@ -267,8 +274,12 @@ export function persistFollowups({ platform, parsed, decisionType, actor, roomId
     }
     const actRoomId = rawActRoom || (actPrivateRooms.size === 1 ? [...actPrivateRooms][0] : null);
     const actStopEpoch = actRoomId ? (platform.deliveries?.roomStopEpoch?.(actRoomId) ?? 0) : liveStopEpoch;
-    // Guard against stale discovery/reflection queuing new work for a room that was stopped while the model was running.
+    // Guard against archived rooms or rooms stopped while reflection was running.
     if (actRoomId && ['investigate', 'handoff_main', 'autonomous_experiment'].includes(act.kind)) {
+      const targetRoomRec = platform.store?.get?.('rooms', actRoomId);
+      if (!targetRoomRec || targetRoomRec.archivedAt) {
+        continue;
+      }
       const startedEpoch = startStopEpochs instanceof Map && startStopEpochs.has(actRoomId)
         ? startStopEpochs.get(actRoomId)
         : null;

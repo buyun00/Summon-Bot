@@ -48,7 +48,8 @@ export function recordProposalDecision(cognition, input = {}) {
         decision_impact: cleanShort(input.decision_impact || choice, 260),
         unresolved_reason: cleanShort(input.unresolved_reason || `等待独立同伴反例、小样证据或用户取舍：${choice}`, 300),
         room_id: input.room_id || null,
-        visibility: input.visibility || 'domain_private',
+        goal_id: input.goal_id || null,
+        visibility: input.visibility || (cognition.store.get('rooms', input.room_id || '')?.mode === 'direct' ? 'domain_private' : 'shared_signal'),
         status: 'open',
       });
       openQuestionId = oq?.id || null;
@@ -127,6 +128,7 @@ export function addDecisionObjection(cognition, decisionIdOrInput, maybeInput = 
         decision_impact: cleanShort(current.ai_introduced_choice || current.chosen_option || impact, 260),
         unresolved_reason: cleanShort(`存在独立异议：${impact}${alternative ? `；替代方案：${alternative}` : ''}`, 300),
         room_id: current.room_id || input.room_id || null,
+        goal_id: current.goal_id || input.goal_id || null,
         status: 'open',
         explicit_correction: true,
         bump_evidence: Boolean(openQuestionId),
@@ -263,6 +265,7 @@ export function reopenDecisionsForGoal(cognition, {
         if (oq) {
           cognition.store.save(openQuestionRecords, {
             id: oq.id,
+            ...(dec.goal_id && !oq.goal_id ? { goal_id: dec.goal_id } : {}),
             status: 'open',
             unresolved_reason: cleanReason,
             explicit_correction: true,
@@ -277,6 +280,7 @@ export function reopenDecisionsForGoal(cognition, {
         decision_impact: cleanShort(`重开方向选择（${artifactVersion || '交付版本'}被否决）`, 260),
         unresolved_reason: cleanReason,
         room_id: roomId,
+        goal_id: goalId || null,
         status: 'open',
         explicit_correction: true,
         bump_evidence: true,
@@ -313,6 +317,49 @@ export function checkExecutionProposalBoundary(cognition, {
     d && d.decision_type === 'proposal' && d.room_id === roomId,
   );
   const currentStopEpoch = Number.isSafeInteger(liveStopEpoch) ? liveStopEpoch : null;
+
+  // Resolve verified user authorization timestamp for the active target execute goal (if any),
+  // so older un-scoped (goal_id === null) room-wide discuss_only proposals from previous unrelated topics
+  // NEVER permanently deadlock newer user-authorized execute tasks in the same room.
+  const verifiedUserMsgMs = msgId => {
+    if (!msgId) return NaN;
+    const msg = cognition.store.get('messages', msgId);
+    if (!msg || msg.senderId !== 'user' || msg.roomId !== roomId) return NaN;
+    return Date.parse(msg.createdAt || '');
+  };
+  const liveGoal = goalId ? cognition.store.get('room-tasks', goalId) : null;
+  const isLiveExecuteGoal = Boolean(
+    liveGoal && liveGoal.room_id === roomId && liveGoal.intent === 'execute' && ['active', 'waiting'].includes(liveGoal.status),
+  );
+  const goalOriginIds = isLiveExecuteGoal
+    ? [liveGoal.goal_origin_message_id, liveGoal.origin_message_id, liveGoal.trigger_message_id].filter(Boolean)
+    : [];
+  let goalAuthorizedUserMs = NaN;
+  for (const mid of goalOriginIds) {
+    const ms = verifiedUserMsgMs(mid);
+    if (Number.isFinite(ms) && (!Number.isFinite(goalAuthorizedUserMs) || ms > goalAuthorizedUserMs)) {
+      goalAuthorizedUserMs = ms;
+    }
+  }
+  if (goalId) {
+    for (const gp of proposals) {
+      if (gp.goal_id !== goalId || gp.user_approved_execution !== true) continue;
+      if (currentStopEpoch !== null && Number.isSafeInteger(gp.stop_epoch) && gp.stop_epoch < currentStopEpoch) continue;
+      const candIds = [
+        gp.original_user_request?.origin_message_id,
+        ...(Array.isArray(gp.independent_feedback)
+          ? gp.independent_feedback.filter(f => f?.source_kind === 'user_decision').map(f => f.message_id)
+          : []),
+      ].filter(Boolean);
+      for (const mid of candIds) {
+        const ms = verifiedUserMsgMs(mid);
+        if (Number.isFinite(ms) && (!Number.isFinite(goalAuthorizedUserMs) || ms > goalAuthorizedUserMs)) {
+          goalAuthorizedUserMs = ms;
+        }
+      }
+    }
+  }
+
   const notices = [];
   for (const p of proposals) {
     // Ignore proposals superseded by a room stop epoch reset
@@ -321,6 +368,17 @@ export function checkExecutionProposalBoundary(cognition, {
     // ignore proposals bound to a DIFFERENT goalId (and only match room-wide un-scoped proposals when no goalId mismatch).
     if (p.goal_id && goalId && p.goal_id !== goalId) continue;
     if (p.goal_id && !goalId) continue;
+
+    // An older un-scoped (goal_id === null) room-wide proposal from before a newer user-authorized execute goal
+    // belongs to a prior topic and must not permanently lock out the newer execute goal.
+    if (!p.goal_id && isLiveExecuteGoal && Number.isFinite(goalAuthorizedUserMs)) {
+      const propOriginId = p.original_user_request?.origin_message_id || null;
+      const sameOrigin = Boolean(propOriginId && goalOriginIds.includes(propOriginId));
+      const propCreatedMs = Date.parse(p.created_at || '');
+      if (!sameOrigin && Number.isFinite(propCreatedMs) && goalAuthorizedUserMs > propCreatedMs) {
+        continue;
+      }
+    }
 
     // 4a. Hard user boundary: discuss_only blocks ALL write executions (including sample_scope) until verified user approval
     if (p.original_user_request?.authorization_scope === 'discuss_only' && !p.user_approved_execution) {

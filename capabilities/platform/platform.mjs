@@ -43,6 +43,8 @@ export class SummonPlatform {
       canReadWait: (wait, target) => this.visibility.canReadReturnWait(wait, target),
       canReadReference: (ref, context) => this.canReadReference(ref, context),
       canReadTarget: (call, target, context) => this.visibility.canReadCallResult(call, target, context),
+      canReadRoomHistory: (actor, space) => this.canReadRoomHistory(actor, space),
+      canReadSession: (actor, target, context) => this.executions.canRead(target, this.executions.record(target), context),
     });
     this.deliveries = routing.deliveries;
     this.calls = routing.calls;
@@ -59,9 +61,12 @@ export class SummonPlatform {
       finishConflict: (id, conflict) => this.calls.finish(id, 'completed', conflict),
     });
     this.toolArguments = new ToolArguments({
-      store, calls: this.calls, tasks: this.tasks, executions: this.executions,
+      store, calls: this.calls, tasks: this.tasks, executions: this.executions, deliveries: this.deliveries,
       workspaceRecords: () => this.workspaceRecords(),
+      workspaceAvailable: (id, actor, context) => this.workspaceAvailable(id, actor, context),
       canReadEvent: (event, context) => this.canReadEvent(event, context),
+      canReadRoomHistory: (actor, space) => this.canReadRoomHistory(actor, space),
+      canReadReference: (ref, context) => this.canReadReference(ref, context),
       isActiveSession,
     });
     this.queries = createResourceQueries(this);
@@ -73,15 +78,21 @@ export class SummonPlatform {
     this.attachments ??= room?.attachments;
     this.files = new Files({ store: this.store, room, attachments: this.attachments, dataRoot: this.dataRoot,
       canReadSpace: (actor, space, context) => this.canReadSpace(actor, space, context),
-      canWriteSpace: (actor, space, context) => {
-        if (!this.canReadSpace(actor, space, context)) return false;
-        if (space?.kind === 'room' && this.store.get('rooms', space.id)?.archivedAt) return false;
-        return true;
-      },
+      canReadRoomHistory: (actor, space) => this.canReadRoomHistory(actor, space),
+      canWriteSpace: (actor, space, context) => this.canWriteSpace(actor, space, context),
       canReadReference: (ref, context) => this.canReadReference(ref, context),
       projectFileAccess: (ref, context, write) => this.projects.fileAccess(ref, context, write),
       projectFileDirectories: () => this.projects.protectedDirectories(),
-      assertShareable: (ref, options) => this.assertShareable(ref, options), notify: event => this.deliveries.queueEvent(event) });
+      assertShareable: (ref, options) => this.assertShareable(ref, options),
+      notify: event => {
+        if (event?.type === 'file.revised' && event.ref?.id) {
+          try {
+            const savedFile = this.files?.get?.(event.ref.id);
+            if (savedFile) this.cognitionStore?.indexFile?.(savedFile);
+          } catch {}
+        }
+        this.deliveries.queueEvent(event);
+      } });
     this.nerves.start();
   }
 
@@ -232,6 +243,18 @@ export class SummonPlatform {
     return this.visibility.canReadRoomHistory(actor, space);
   }
 
+  canParticipateInSpace(actor, space, options = {}) {
+    return this.visibility.canParticipateInSpace(actor, space, options);
+  }
+
+  canWriteSpace(actor, space, context = {}) {
+    return this.visibility.canWriteSpace(actor, space, context);
+  }
+
+  canDeliverToOriginRoom(owner, originRoom) {
+    return this.visibility.canDeliverToOriginRoom(owner, originRoom);
+  }
+
   canReadSpace(actor, space, context = {}) {
     return this.visibility.canReadSpace(actor, space, context);
   }
@@ -240,12 +263,20 @@ export class SummonPlatform {
     return this.visibility.canReadEvent(event, context);
   }
 
+  resolveRead(ref, context, audience = null) {
+    return this.visibility.resolveRead(ref, context, audience);
+  }
+
   canReadReference(ref, context) {
     return this.visibility.canReadReference(ref, context);
   }
 
   assertShareable(ref, options) {
     return this.visibility.assertShareable(ref, options);
+  }
+
+  commitExplicitShare(ref, options) {
+    return this.visibility.commitExplicitShare(ref, options);
   }
 
   workspaceRecords() {

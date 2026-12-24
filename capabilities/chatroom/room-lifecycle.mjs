@@ -13,7 +13,7 @@ export class RoomLifecycle {
 
   constructor({
     store, getBot, ensureLead, eggBot, requireRoom, canReadSpace,
-    bindAttachedWorkspaces, ensureRoomWorkspace, ensureBase, removeBase, retainResults, assertShareable,
+    bindAttachedWorkspaces, ensureRoomWorkspace, ensureBase, removeBase, retainResults, assertShareable, commitShares = null,
   }) {
     this.store = store;
     this.getBot = getBot;
@@ -27,6 +27,7 @@ export class RoomLifecycle {
     this.removeBase = removeBase;
     this.retainResults = retainResults;
     this.assertShareable = assertShareable;
+    this.commitShares = commitShares;
   }
 
   ensureRoomsMigrated() {
@@ -320,12 +321,16 @@ export class RoomLifecycle {
         this.assertShareable(ref, room, actor, members);
         pins.set(refKey(ref), ref);
       }
+      const nextAttached = input.attached_workspaces !== undefined
+        ? this.bindAttachedWorkspaces(input.attached_workspaces, actor, mode)
+        : undefined;
+      if (pinAdd.length) this.commitShares?.(pinAdd, room, actor, members);
       const updated = this.store.save('rooms', {
         id, name: nextName, members, mode, pins: [...pins.values()], revision: room.revision + 1,
         ...(input.title !== undefined && room.auto_title_pending ? { auto_title_pending: false } : {}),
         ...(input.initiative_policy !== undefined && VALID_INITIATIVE_POLICIES.has(input.initiative_policy) ? { initiative_policy: input.initiative_policy } : {}),
         ...(input.room_presentation !== undefined && VALID_ROOM_PRESENTATIONS.has(input.room_presentation) ? { room_presentation: input.room_presentation } : {}),
-        ...(input.attached_workspaces !== undefined && { attached_workspaces: this.bindAttachedWorkspaces(input.attached_workspaces, actor, mode) }),
+        ...(nextAttached !== undefined && { attached_workspaces: nextAttached }),
       });
       this.ensureRoomWorkspace?.(updated);
       for (const member of removed) if (member !== 'user') this.removeBase(member, id);

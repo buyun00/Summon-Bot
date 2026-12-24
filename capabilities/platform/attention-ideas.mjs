@@ -4,7 +4,7 @@ import { reject } from './contract.mjs';
 import { ideaRecords, mergeEvidenceRefs, cleanStr, normalizeEvidenceRefs } from './attention-values.mjs';
 
 export function recordIdea(field, input, actor = { kind: 'platform', id: 'platform' }) {
-  const { evidenceRefs, sourceBotId, domain, roomId, visibility, subject, title, summary, suggestedAction, blockedBy, abandonIf, linkedGoalId, mandateRef, decisionId, tensionId, nowIso } = normalizeIdea(input, actor);
+  const { evidenceRefs, sourceBotId, domain, roomId, visibility, subject, title, summary, suggestedAction, blockedBy, abandonIf, linkedGoalId, mandateRef, decisionId, tensionId, nowIso } = normalizeIdea(field, input, actor);
 
   const saved = field.store.transaction(() => {
     const evSig = evidenceRefs.map(e => `${e.kind}:${e.id}`).sort().join('|');
@@ -139,14 +139,18 @@ export function listIdeas(field, { actor = { kind: 'user', id: 'user' }, platfor
     .sort((a, b) => String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || '')));
 }
 
-function normalizeIdea(input, actor) {
+function normalizeIdea(field, input, actor) {
   const title = cleanStr(input.title, 120);
   const summary = cleanStr(input.summary, 600);
   if (!title || !summary) reject('invalid_idea', 'Idea requires non-empty title and summary');
   const domain = cleanStr(input.domain || 'team.reflect', 40) || 'team.reflect';
   const subject = cleanStr(input.subject || title.toLowerCase(), 160);
   const roomId = typeof input.room_id === 'string' && input.room_id.trim() ? input.room_id.trim() : null;
-  const visibility = input.visibility === 'shared_signal' ? 'shared_signal' : 'domain_private';
+  const isDirectRoom = Boolean(roomId && field?.store?.get?.('rooms', roomId)?.mode === 'direct');
+  const defaultVisibility = (domain === 'personal.rhythm' || isDirectRoom) ? 'domain_private' : 'shared_signal';
+  const visibility = input.visibility === 'shared_signal'
+    ? 'shared_signal'
+    : (input.visibility === 'domain_private' ? 'domain_private' : defaultVisibility);
   const suggestedAction = cleanStr(input.suggested_action || '', 260);
   const nowIso = new Date().toISOString();
   const evidenceRefs = normalizeEvidenceRefs(input.evidence_refs, nowIso);

@@ -127,7 +127,7 @@ function ensureLinkedWorkCaseForFeedback(cognition, goalOrCaseId, nowIso) {
     goal_id: task.id,
     goal_revision: task.goal_revision ?? 1,
     room_id: task.room_id || null,
-    visibility: task.visibility || 'domain_private',
+    visibility: task.visibility || (cognition.store.get('rooms', task.room_id)?.mode === 'direct' ? 'domain_private' : 'shared_signal'),
     source_kind: task.source_kind || 'user',
     owner_bot_id: task.owner_bot_id || null,
     intent: task.intent || 'execute',
@@ -214,6 +214,7 @@ export function recordEngineTurnReceipt(cognition, session, callId, facts = {}) 
       cost_scope: facts.tokens_measured != null ? 'measured' : (facts.tokens_estimated != null ? 'estimated' : 'unknown'),
       error: facts.error ? cleanShort(String(facts.error), 220) : null,
       late_receipt: Boolean(!isStandaloneSession && existing?.terminal_status && ['completed', 'cancelled', 'stopped'].includes(existing.terminal_status)),
+      ...(session.private_work === true ? { private_work: true, owner_bot_id: session.owner?.id || session.execution_actor?.id || session.bot_id || null } : {}),
       recorded_at: nowIso,
     };
     if (idx >= 0) turns[idx] = { ...turns[idx], ...entry };
@@ -240,13 +241,17 @@ export function recordEngineTurnReceipt(cognition, session, callId, facts = {}) 
       ...(existing?.capability_tags || []),
       ...(engineId && engineId !== 'unknown' ? [engineId] : []),
     ])].slice(0, 20);
+    const isStandalonePrivate = Boolean(isStandaloneSession && session.private_work === true);
     const saved = cognition.store.save(workCaseRecords, {
       id: caseId,
       ...(session.task_id ? { task_id: session.task_id } : {}),
       goal_id: goalId,
       goal_revision: existing?.goal_revision ?? session.goal_revision ?? 1,
       room_id: existing?.room_id || session.origin_room?.id || (session.space?.kind === 'room' ? session.space.id : null),
-      visibility: existing?.visibility || 'domain_private',
+      visibility: (isStandalonePrivate || existing?.private_work === true)
+        ? 'domain_private'
+        : (existing?.visibility || (cognition.store.get('rooms', existing?.room_id || session.origin_room?.id || '')?.mode === 'direct' ? 'domain_private' : 'shared_signal')),
+      ...(isStandalonePrivate || existing?.private_work === true ? { private_work: true } : {}),
       source_kind: existing?.source_kind || session.source_kind || 'user',
       owner_bot_id: existing?.owner_bot_id || session.owner?.id || session.bot_id || null,
       intent: existing?.intent || (session.access === 'read' ? 'inquiry' : 'execute'),

@@ -356,19 +356,20 @@ export class ProjectWorkspaces {
     const room = this.store.get('rooms', targetRoomId);
     if (!room) return { allowed: false, write: false, room: null };
     if (!actor || actor.kind === 'user' || actor.kind === 'platform' || actor.kind === 'system') {
-      return { allowed: true, write: true, room };
+      return { allowed: true, write: !room.archivedAt, room };
     }
+    const activeWorkingRoom = context?.session?.origin_room?.kind === 'room'
+      ? context.session.origin_room.id
+      : (context?.session?.space?.kind === 'room'
+        ? context.session.space.id
+        : (context?.conversation?.space?.kind === 'room' ? context.conversation.space.id : null));
     if (room.members?.includes(actor.id)) {
-      return { allowed: true, write: true, room };
+      const canWrite = !room.archivedAt && (!activeWorkingRoom || activeWorkingRoom === targetRoomId);
+      return { allowed: true, write: canWrite, room };
     }
-    const callerRoomId = context?.project_room?.id || (context?.conversation?.space?.kind === 'room' ? context.conversation.space.id : null);
-    if (callerRoomId) {
-      const callerRoom = this.store.get('rooms', callerRoomId);
-      if (callerRoom?.origin_room?.id === targetRoomId && callerRoom.members?.includes(actor.id)) {
-        return { allowed: true, write: false, room };
-      }
-    }
-    if (room.mode === 'group' && !room.archivedAt) {
+    // Ordinary same-user group rooms (including archived) are readable read-only across rooms;
+    // direct messages (mode === 'direct') remain strictly restricted to participants.
+    if (actor.kind === 'bot' && room.mode === 'group') {
       return { allowed: true, write: false, room };
     }
     return { allowed: false, write: false, room };

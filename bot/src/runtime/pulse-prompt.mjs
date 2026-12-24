@@ -127,7 +127,9 @@ export function reserveGlanceBudget({ glance, bot, route, tension, actor }) {
       conversation_kind: 'fast_read',
       run_id: runId,
       event_ids: [route.event_id],
-      space: tension.room_id && glance.platform.canReadSpace(actor, { kind: 'room', id: tension.room_id })
+      space: tension.room_id && (glance.platform.canParticipateInSpace
+        ? glance.platform.canParticipateInSpace(actor, { kind: 'room', id: tension.room_id }, { requireUnarchived: true })
+        : glance.platform.canReadSpace(actor, { kind: 'room', id: tension.room_id }))
         ? { kind: 'room', id: tension.room_id }
         : { kind: 'bot', id: bot.id },
     },

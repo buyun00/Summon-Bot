@@ -211,8 +211,8 @@ export function errorResult(error) {
 }
 
 export class Calls {
-  constructor({ store, dataRoot = null, deliver, canReadTarget, spaceFor, sessionMeta, inSharedRoom, resolveTargetOwner, resolveMessage, onSilentSettle }) {
-    Object.assign(this, { store, dataRoot, deliver, canReadTarget, spaceFor, sessionMeta, inSharedRoom, resolveTargetOwner, resolveMessage, onSilentSettle });
+  constructor({ store, dataRoot = null, deliver, canReadTarget, spaceFor, sessionMeta, inSharedRoom, canReadRoomHistory = null, canReadSession = null, resolveTargetOwner, resolveMessage, onSilentSettle }) {
+    Object.assign(this, { store, dataRoot, deliver, canReadTarget, spaceFor, sessionMeta, inSharedRoom, canReadRoomHistory, canReadSession, resolveTargetOwner, resolveMessage, onSilentSettle });
     this.spillDir = dataRoot ? join(dataRoot, 'capabilities', 'tool-spills') : null;
     this._settledWaitWrites = 0;
     store.db.exec(`CREATE INDEX IF NOT EXISTS platform_unfinished_calls ON records(json_extract(data,'$.origin.conversation_id'),created_at)
@@ -586,43 +586,66 @@ export class Calls {
     });
   }
 
-  canRead(actor, call, context) {
+  canRead(actor, call, context = {}) {
+    if (!actor || !call) return false;
     if (actor.kind === 'user' || sameIdentity(actor, call.submitted_by)) return true;
+    if (call.result_access === 'revoked') return false;
     if (call.shared_with?.includes(actor.id)) return true;
     if (call.shared_rooms?.length && this.inSharedRoom?.(actor, call.shared_rooms)) return true;
-    const waits = call.return_refs.map(id => this.store.get(waitRecords, id)).filter(wait =>
+    const waits = (call.return_refs || []).map(id => this.store.get(waitRecords, id)).filter(wait =>
       wait?.bot_id === actor.id && (!wait.input_call_id || isWaitOrigin(wait, context.origin)));
-    return waits.length > 0;
+    if (waits.length > 0) return true;
+    // Fixed business-view readability for non-private room work & session calls across same-user rooms.
+    if (call.target?.kind === 'session' && this.canReadSession) {
+      return Boolean(this.canReadSession(actor, call.target, { ...context, actor }));
+    }
+    if (call.target?.kind === 'room' && this.canReadRoomHistory && ['send', 'save_file'].includes(call.tool)) {
+      return Boolean(this.canReadRoomHistory(actor, call.target));
+    }
+    return false;
   }
 
   view(call, context) {
     if (!this.canRead(context.actor, call, context)) reject('call_not_found', 'Call not found', 404);
     const { id, tool, submitted_by, initiating_principal, execution_actor, origin, source_event_ids, status, controls, target, result_ref, client_id,
       repair_request_ids } = call;
-    const targetReadable = !target || this.canReadTarget(context.actor, target, context, call);
     const own = context.actor.kind === 'user' || sameIdentity(context.actor, submitted_by);
+    const targetReadable = !target || this.canReadTarget(context.actor, target, context, call);
     const shared = call.shared_with?.includes(context.actor.id) ||
       Boolean(call.shared_rooms?.length && this.inSharedRoom?.(context.actor, call.shared_rooms));
     const waitMap = new Map();
-    for (const row of this.selectSettledWaitsStmt.all(id)) {
-      const settledWait = JSON.parse(row.data);
-      waitMap.set(settledWait.id, settledWait);
-    }
-    for (const key of call.return_refs || []) {
-      const liveWait = this.store.get(waitRecords, key);
-      if (liveWait) waitMap.set(key, liveWait);
+    if (own || context.actor.kind === 'user') {
+      for (const row of this.selectSettledWaitsStmt.all(id)) {
+        const settledWait = JSON.parse(row.data);
+        waitMap.set(settledWait.id, settledWait);
+      }
+      for (const key of call.return_refs || []) {
+        const liveWait = this.store.get(waitRecords, key);
+        if (liveWait) waitMap.set(key, liveWait);
+      }
     }
     const wait_refs = [...waitMap.values()].filter(wait => wait &&
       (context.actor.kind === 'user' || wait.bot_id === context.actor.id) && (!context.session || wait.session_id === context.session.id));
     const summaryResult = !call.result ? call.result : {
-      status: call.status, output: call.result.output, native: call.result.native,
-      event: call.result.event, error: call.result.error,
+      status: call.status,
+      ...(call.result.summary ? { summary: call.result.summary } : {}),
+      output: call.result.output,
+      ...(Array.isArray(call.result.artifacts) ? { artifacts: call.result.artifacts } : {}),
+      event: call.result.event,
+      error: call.result.error,
     };
+    const meta = target?.kind === 'session' ? this.sessionMeta?.(target) : null;
+    const originRoomId = meta?.origin_room?.id || (target?.kind === 'room' ? target.id : null);
+    const originRoomRec = originRoomId && this.canReadRoomHistory?.(context.actor, { kind: 'room', id: originRoomId })
+      ? this.store.get('rooms', originRoomId)
+      : null;
+    const isRevoked = call.result_access === 'revoked';
     return { kind: 'call', id, tool, submitted_by, initiating_principal, execution_actor,
-      ...(own ? { origin, source_event_ids, client_id, controls, repair_request_ids } : {}),
-      status, target: targetReadable ? target : undefined, wait_refs, result_ref: targetReadable ? result_ref : null,
-      result: targetReadable ? (own ? call.result : summaryResult) : (shared ? summaryResult : undefined),
-      result_access: targetReadable || shared ? 'available' : 'revoked' };
+      ...(own ? { origin, source_event_ids, client_id, controls, repair_request_ids } : { access_tier: 'view', use: 'reference' }),
+      ...(originRoomRec ? { origin_room: { room_id: originRoomRec.id, room_name: originRoomRec.name || '', archived: Boolean(originRoomRec.archivedAt) } } : {}),
+      status, target: targetReadable ? target : undefined, wait_refs, result_ref: (!isRevoked && targetReadable) ? result_ref : null,
+      result: isRevoked ? undefined : (targetReadable ? (own ? call.result : summaryResult) : (shared ? summaryResult : undefined)),
+      result_access: isRevoked ? 'revoked' : (targetReadable || shared ? 'available' : 'revoked') };
   }
 
   unfinishedFor(conversationId, actor) {

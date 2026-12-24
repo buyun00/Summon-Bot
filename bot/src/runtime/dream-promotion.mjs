@@ -37,8 +37,19 @@ function buildPromotionPrompt(dream, tension) {
 
   const { candidates: promotionCandidates, claimedIds } = claimPromotionCandidateBatch(dream.platform.store, tension);
 
+  const isStrictlyPrivate = rec => {
+    if (!rec) return true;
+    if (rec.private_to_user === true || rec.explicit_private === true || rec.result_access === 'revoked') return true;
+    const rid = rec.room_id || rec.source_room_id || (rec.scope?.kind === 'room' ? rec.scope.id : null);
+    if (rid) {
+      const room = dream.platform.store?.get?.('rooms', rid);
+      if (room && room.mode === 'direct') return true;
+    }
+    return false;
+  };
+
   const recentClaims = (dream.platform.cognitionStore?.listClaims?.({ status: 'active' }) || [])
-    .filter(c => (c.allowed_reuse === true || c.visibility === 'shared_signal' || c.scope?.kind === 'global')
+    .filter(c => !isStrictlyPrivate(c)
       && (c.claim_type === 'counterexample' || c.claim_type === 'preference' || c.claim_type === 'instruction' || (c.capability_tags || []).length > 0))
     .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')))
     .map(c => ({
@@ -47,23 +58,23 @@ function buildPromotionPrompt(dream, tension) {
       subject: c.subject,
       proposition: c.proposition,
       scope: c.scope?.kind || 'room',
+      ...(c.source_room_id ? { source_room_id: c.source_room_id } : {}),
       capability_tags: c.capability_tags || [],
       pos: (c.positive_evidence || []).length,
       neg: (c.negative_evidence || []).length,
     }));
 
   const notableCases = (dream.platform.cognitionStore?.listWorkCases?.({ limit: 50 }) || [])
-    .filter(wc => (Number(wc.repair_count) || 0) >= 2 || (wc.user_feedback || []).some(f => f?.polarity === 'correction' || f?.polarity === 'negative'))
+    .filter(wc => !isStrictlyPrivate(wc)
+      && ((Number(wc.repair_count) || 0) >= 2 || (wc.user_feedback || []).some(f => f?.polarity === 'correction' || f?.polarity === 'negative')))
     .map(wc => ({
       id: wc.id,
+      ...(wc.room_id ? { room_id: wc.room_id } : {}),
+      title: wc.title,
       repair_count: wc.repair_count || 0,
       capability_tags: wc.capability_tags || [],
-      ...(wc.visibility === 'shared_signal' ? {
-        title: wc.title,
-        user_feedback: (wc.user_feedback || []).map(f => ({ polarity: f.polarity, summary: f.summary })),
-      } : {
-        feedback_count: (wc.user_feedback || []).filter(f => f?.polarity === 'correction' || f?.polarity === 'negative').length,
-      }),
+      user_feedback: (wc.user_feedback || []).map(f => ({ polarity: f.polarity, summary: f.summary })),
+      ...(wc.rejected_versions?.length ? { rejected_versions: wc.rejected_versions } : {}),
     }));
 
   const payload = {

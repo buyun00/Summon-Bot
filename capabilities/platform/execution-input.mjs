@@ -13,6 +13,21 @@ export function authorizeInput(executions, args, context, { target, kind, curren
   let capturedGoalRevision = current.goal_revision ?? 1;
   let lockedGateAtPrep = null;
   if (target.kind === 'session') {
+    // Re-verify previously delivered snapshot/resource read access across ALL continuations (next, steer, reply) even when goal_revision has NOT changed!
+    if (executions.platform.cognitionResolver?.auditSessionSnapshotAccess) {
+      const audit = executions.platform.cognitionResolver.auditSessionSnapshotAccess(current, context.actor);
+      if (!audit.ok) {
+        executions.platform.cognitionResolver.invalidateSessionSnapshotFile?.(current);
+        if (current.engine !== 'pi' && current.native?.session_id) {
+          reject(
+            'session_resource_revoked',
+            '原会话曾投递的参考资料或附件已被撤权/删除，外部工作引擎历史上下文无法远程剔除；请改用 summon_open_session 新开干净会话，平台将仅按当前最新可读权限生成快照。',
+            409,
+            { revoked_refs: audit.revoked_refs },
+          );
+        }
+      }
+    }
     if (current.mandate_id) {
       const exp = current.experiment_id ? executions.platform.attentionScheduler?.getExperiment?.(current.experiment_id) : null;
       if (current.experiment_id && (!exp || !['prepared', 'running'].includes(exp.status))) {
@@ -246,7 +261,7 @@ function buildGoalRevisionDeltaBlock(packet, prevRev, nextRev, snapPath, task) {
   }
   const rejected = Array.isArray(packet?.rejected_approaches) ? packet.rejected_approaches : [];
   if (rejected.length) {
-    lines.push('- 已撤销/否决的做法（请勿沿用）：');
+    lines.push('- 本目标已撤销/否决的做法（请勿沿用）：');
     for (const r of rejected) lines.push(`  - ${r.summary || r.rejection_reason || r.choice}${r.reason ? `（原因：${r.reason}）` : ''}`);
   }
   const unsettled = Array.isArray(packet?.unsettled_choices) ? packet.unsettled_choices : [];
@@ -275,7 +290,8 @@ export function effectiveInput(executions, current, {
   // #06: Only mark preparedGoalRevision when delta was actually assembled (or no delta was needed); if assembly fails, leave null so next retry re-attempts!
   if (target.kind === 'session' && kind !== 'reply' && current.engine !== 'pi' && executions.platform.cognitionResolver) {
     const prevDelivered = Number.isSafeInteger(current.delivered_goal_revision) ? current.delivered_goal_revision : 0;
-    const needsDelta = callGoalRevision > prevDelivered && (prevDelivered > 0 || callGoalRevision > 1);
+    const snapshotRevoked = Boolean(current.snapshot_refs?.length && !current.snapshot_path);
+    const needsDelta = snapshotRevoked || (callGoalRevision > prevDelivered && (prevDelivered > 0 || callGoalRevision > 1));
     if (needsDelta) {
       try {
         const linkedTask = current.task_id ? executions.platform.tasks?.get?.(current.task_id) : null;

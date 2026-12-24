@@ -103,7 +103,10 @@ export class FastReadRuntime {
     const room = this.platform.store.get('rooms', roomId);
     if (!room || room.archivedAt) return null;
     const actor = botRef(bot.id);
-    if (!this.platform.canReadSpace(actor, { kind: 'room', id: roomId }, { actor })) return null;
+    const canJoinRoom = this.platform.canParticipateInSpace
+      ? this.platform.canParticipateInSpace(actor, { kind: 'room', id: roomId }, { requireUnarchived: true })
+      : this.platform.canReadSpace(actor, { kind: 'room', id: roomId });
+    if (!canJoinRoom) return null;
 
     const members = Array.isArray(room.members) ? room.members : [];
     if (!members.includes(bot.id)) return null;
@@ -188,6 +191,7 @@ export class FastReadRuntime {
     // #8: Filter out private_work sessions (and verify canRead) so private sessions never leak into another Bot's fast_read / peer_watch!
     const visible = list.filter(session => {
       if (!session) return false;
+      if (session.delivery_mode === 'silent' || session.internal_deep_discuss === true) return false;
       const ownerId = session.owner?.id || session.bot_id || session.execution_actor?.id || null;
       if (session.private_work && viewerBotId && ownerId !== viewerBotId) return false;
       if (viewerBotId && this.platform.executions.canRead) {
@@ -309,7 +313,10 @@ export class FastReadRuntime {
       const code = error.code || 'fast_read_error';
       if (code === 'access_revoked' || code === 'room_forbidden') {
         this.tracks.delete(recordKey(bot.id, roomId));
-        if (!this.platform.canReadSpace(actor, space, { actor })) {
+        const canJoinSpace = this.platform.canParticipateInSpace
+        ? this.platform.canParticipateInSpace(actor, space, { requireUnarchived: true })
+        : this.platform.canReadSpace(actor, space);
+      if (!canJoinSpace) {
           this.runtime.discard(inbox, batch, 'access_revoked');
         }
         return;

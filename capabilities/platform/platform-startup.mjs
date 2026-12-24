@@ -2,6 +2,7 @@ import { botMaintenanceLeadId, botMaintenanceRoomId, roleIds } from '../bot-mana
 import { botRecords } from '../bot-management/service.mjs';
 import { isVerifiedNativeToolRecord, supportsSearchSource } from '../services/web-search.mjs';
 import { discoverLocalTools } from './local-history-scanner.mjs';
+import { migrateSharedKnowledgeBase } from './cognition-migration.mjs';
 import { conversationRecords, sessionRecords } from './executions.mjs';
 
 export class PlatformStartup {
@@ -70,6 +71,7 @@ export class PlatformStartup {
     this.knowledge.ensureRoot();
     const { changed } = this.store.transaction(() => this.manager.ensureDefaults());
     this.getRoom().ensureRoomsMigrated?.();
+    migrateSharedKnowledgeBase({ store: this.store, cognitionStore: this.cognitionStore });
     this.getRoom().ensureMaintenanceRoom({ defaultWorkspaceId: defaultWs?.id || null });
     this.getRoom().ensureSummonHubRoom();
     this.store.transaction(() => {

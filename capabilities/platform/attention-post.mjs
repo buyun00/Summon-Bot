@@ -4,7 +4,7 @@ import { reject } from './contract.mjs';
 import { TENSION_DOMAINS, cleanStr, TENSION_TYPES, TENSION_VISIBILITIES, normalizeEvidenceRefs, tensionRecords, ACTIVE_STATUSES, mergeEvidenceRefs, clampEnergy, effectiveEnergy, backoffMinutesFor } from './attention-values.mjs';
 
 export function postTension(field, input, actor = { kind: 'platform', id: 'platform' }) {
-  const draft = normalizeTension(input);
+  const draft = normalizeTension(field, input);
   const { domain, subject, roomId, tensionType, taskId, originMessageId, incomingEvidence, nowMs } = draft;
   const saved = field.store.transaction(() => {
     // Respect explicit user dismissal on the exact same subject + room unless caller explicitly allows reopening (e.g. user action)
@@ -173,7 +173,7 @@ function createTension({ field, input, needsExternalCheck, nowMs, domain, tensio
   });
 }
 
-function normalizeTension(input) {
+function normalizeTension(field, input) {
   const domain = typeof input.domain === 'string' && TENSION_DOMAINS.includes(input.domain.trim())
     ? input.domain.trim()
     : reject('invalid_tension', `domain must be one of: ${TENSION_DOMAINS.join(', ')}`);
@@ -188,7 +188,8 @@ function normalizeTension(input) {
   const tensionType = TENSION_TYPES.includes(input.tension_type)
     ? input.tension_type
     : (input.deliverable || input.task_id ? 'action' : (domain === 'team.reflect' ? 'cognitive' : 'action'));
-  const defaultVisibility = (domain === 'personal.rhythm' || roomId) ? 'domain_private' : 'shared_signal';
+  const isDirectRoom = Boolean(roomId && field?.store?.get?.('rooms', roomId)?.mode === 'direct');
+  const defaultVisibility = (domain === 'personal.rhythm' || isDirectRoom) ? 'domain_private' : 'shared_signal';
   const visibility = TENSION_VISIBILITIES.includes(input.visibility) ? input.visibility : defaultVisibility;
   const incomingEvidence = normalizeEvidenceRefs(input.evidence_refs, nowIso);
   const deliverable = input.deliverable !== undefined ? (cleanStr(redactText(String(input.deliverable || ''))) || null) : undefined;

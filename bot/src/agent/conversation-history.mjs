@@ -38,6 +38,57 @@ function selectHistoryChunk(system, current, prior, budget, calibrationRatio, cu
   return { summarySystem, compressAvailable, chunk };
 }
 
+function collectCheckpointSourceRefs(existingRefs, messages) {
+  const map = new Map();
+  const addRef = (ref) => {
+    if (!ref || typeof ref !== 'object' || !ref.kind) return;
+    if (ref.kind === 'conversation') return;
+    const key = ref.kind === 'workspace_file'
+      ? `workspace_file:${ref.workspace_id || ref.id || ''}:${ref.path || ''}`
+      : `${ref.kind}:${ref.id || ''}:${ref.path || ''}`;
+    if (!map.has(key)) map.set(key, ref);
+  };
+  for (const ref of (Array.isArray(existingRefs) ? existingRefs : [])) addRef(ref);
+  for (const message of (Array.isArray(messages) ? messages : [])) {
+    if (message?.public_event_id) addRef({ kind: 'event', id: message.public_event_id });
+    const rawText = message?.content?.[0]?.text;
+    if (typeof rawText !== 'string') continue;
+    try {
+      const parsed = JSON.parse(rawText);
+      const ev = parsed?.event || parsed;
+      if (ev?.id && (ev?.kind === 'event' || ev?.type === 'message' || ev?.type === 'call.receipt' || ev?.type === 'work.tool')) {
+        addRef({ kind: 'event', id: ev.id });
+      }
+      if (ev?.call_id) addRef({ kind: 'call', id: ev.call_id });
+      if (ev?.execution?.kind === 'session' && ev.execution.id) addRef({ kind: 'session', id: ev.execution.id });
+      if (Array.isArray(ev?.attachments)) {
+        for (const att of ev.attachments) {
+          if (att?.id) addRef({ kind: 'file', id: att.id });
+        }
+      }
+      if (Array.isArray(ev?.source_refs)) {
+        for (const sr of ev.source_refs) addRef(sr);
+      }
+      if (ev?.ref && typeof ev.ref === 'object') addRef(ev.ref);
+    } catch {}
+  }
+  return [...map.values()];
+}
+
+function checkpointSourcesReadable(job, checkpoint) {
+  if (!checkpoint) return false;
+  const refs = Array.isArray(checkpoint.source_refs) ? checkpoint.source_refs : [];
+  if (!refs.length || typeof job?.canReadReference !== 'function') return true;
+  for (const ref of refs) {
+    try {
+      if (!job.canReadReference(ref)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 export async function fitConversation(job, compress, system, history, transcript, tail, budget, boundary, calibrationRatio = 1, callByModelId = null) {
   const currentTime = Date.now();
   job.lastCompactedTranscript = null;
@@ -46,7 +97,9 @@ export async function fitConversation(job, compress, system, history, transcript
   let current = [...currentTranscript, ...tail];
   const baseKey = job.conversation.id;
   const rawStored = job.inbox.store.getRecord(R.checkpoint, baseKey);
-  const stored = rawStored && job.canRetainAuthorizationView(rawStored.view_revision, boundary.view_revision)
+  const stored = rawStored
+    && job.canRetainAuthorizationView(rawStored.view_revision, boundary.view_revision)
+    && checkpointSourcesReadable(job, rawStored)
     ? rawStored
     : null;
   const prefix = value => value ? [textMessage({ type: 'derived_history', covered_through: value.through, text: value.summary }, value.time)] : [];
@@ -69,7 +122,15 @@ export async function fitConversation(job, compress, system, history, transcript
       const text = answer?.stopReason === 'stop' && answer.content.filter(part => part.type === 'text').map(part => part.text).join('\n').trim();
       if (!text) throw runtimeFailure('session_summary_incomplete', 'Conversation history compression did not return a complete summary', 409);
       covered += chunk.length;
-      summary = { id: baseKey, through: historyIds[covered - 1], summary: text, time: currentTime, view_revision: boundary.view_revision };
+      const sourceRefs = collectCheckpointSourceRefs(summary?.source_refs, chunk);
+      summary = {
+        id: baseKey,
+        through: historyIds[covered - 1],
+        summary: text,
+        time: currentTime,
+        view_revision: boundary.view_revision,
+        ...(sourceRefs.length ? { source_refs: sourceRefs } : {}),
+      };
       job.inbox.store.putRecord(R.checkpoint, summary);
       prior = prior.slice(chunk.length);
       messages = [system, ...prefix(summary), ...prior, ...current];
@@ -93,7 +154,15 @@ export async function fitConversation(job, compress, system, history, transcript
       runningSummary = text;
     }
     covered += 1;
-    summary = { id: baseKey, through: historyIds[covered - 1], summary: runningSummary, time: currentTime, view_revision: boundary.view_revision };
+    const sourceRefs = collectCheckpointSourceRefs(summary?.source_refs, [prior[0]]);
+    summary = {
+      id: baseKey,
+      through: historyIds[covered - 1],
+      summary: runningSummary,
+      time: currentTime,
+      view_revision: boundary.view_revision,
+      ...(sourceRefs.length ? { source_refs: sourceRefs } : {}),
+    };
     job.inbox.store.putRecord(R.checkpoint, summary);
     prior = prior.slice(1);
     messages = [system, ...prefix(summary), ...prior, ...current];

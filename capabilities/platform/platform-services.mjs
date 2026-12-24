@@ -28,17 +28,20 @@ export function createWorkServices(host) {
   const actorLabel = id => host.actorLabel(id);
   const roomMembers = id => host.roomMembers(id);
   const canReadSpace = (actor, space, context) => host.canReadSpace(actor, space, context);
+  const canParticipateInSpace = (actor, space, options) => host.canParticipateInSpace(actor, space, options);
+  const canDeliverToOriginRoom = (owner, originRoom) => host.canDeliverToOriginRoom(owner, originRoom);
   const canReadReference = (ref, context) => host.canReadReference(ref, context);
   const cognitionStore = new CognitionStore({ store, emit });
   const roomWork = new RoomWork({
-    store, deliveries, roomMembers, canReadSpace, canReadReference,
+    store, deliveries, roomMembers, canReadSpace, canParticipateInSpace, canReadReference, cognitionStore,
+    canReadRoomHistory: (actor, space) => host.canReadRoomHistory(actor, space),
     get exec() { return host.exec; },
   });
   const executions = new Executions({
     store, calls, resources,
     platform: {
       store, dataRoot, models, emit, deliveries, roomWork, cognitionStore,
-      activeSessionRecords, isActiveSession, actorLabel, roomMembers, canReadSpace, canReadReference,
+      activeSessionRecords, isActiveSession, actorLabel, roomMembers, canReadSpace, canParticipateInSpace, canDeliverToOriginRoom, canReadReference,
       get runtime() { return host.runtime; },
       get exec() { return host.exec; },
       get room() { return host.room; },
@@ -88,7 +91,10 @@ export function createWorkServices(host) {
   const cognitionResolver = new CognitionResolver({
     cognitionStore,
     platform: {
-      store, dataRoot, deliveries, tasks, canReadReference, isActiveSession,
+      store, dataRoot, deliveries, tasks, canReadReference, canParticipateInSpace, isActiveSession,
+      canReadRoomHistory: (actor, space) => host.canReadRoomHistory(actor, space),
+      resolveRead: (ref, ctx, aud) => host.resolveRead(ref, ctx, aud),
+      get queries() { return host.queries; },
       get room() { return host.room; },
       get files() { return host.files; },
       get attachments() { return host.attachments; },
@@ -215,6 +221,8 @@ export function createHostSettings(host) {
     inferenceSpeed: host.inferenceSpeed,
     getRuntime, getSecrets, workspaceRecords: () => host.workspaceRecords(),
     revokeSessions: affected => host.revokeSessions(affected),
+    canReadRoomHistory: (actor, space) => host.canReadRoomHistory(actor, space),
+    canParticipateInSpace: (actor, space, options) => host.canParticipateInSpace(actor, space, options),
   });
   return { startup, hostSettings };
 }
@@ -237,6 +245,7 @@ export function createAccessServices(host) {
     wake: () => host.runtime?.wake(),
     canReadReference: (ref, context) => visibility.canReadReference(ref, context),
     canReadSpace: (actor, space, context) => visibility.canReadSpace(actor, space, context),
+    canParticipateInSpace: (actor, space, options) => visibility.canParticipateInSpace(actor, space, options),
     canReadEvent: (event, context) => visibility.canReadEvent(event, context),
     canReadReturnWait: (wait, target) => visibility.canReadReturnWait(wait, target),
   });

@@ -334,12 +334,22 @@ async function runAuxReadOnlyEngine(platform, { platformArgs, auxExecCtx, signal
     throw Object.assign(new Error('Auxiliary investigation models may only open external work engines with access:"read"'), { code: 'aux_readonly_engine', status: 403 });
   }
   const { record: call } = platform.calls.begin('open_session', auxExecCtx);
+  const originSpace = auxExecCtx.origin?.space || auxExecCtx.conversation?.space || null;
+  const originRoomRec = originSpace?.kind === 'room' ? platform.store?.get?.('rooms', originSpace.id) : null;
+  const inheritPrivate = Boolean(
+    platformArgs.private_work
+    || auxExecCtx.session?.private_work
+    || originRoomRec?.mode === 'direct'
+    || originSpace?.kind === 'user'
+    || originSpace?.kind === 'bot',
+  );
   let openRes;
   try {
     openRes = await platform.executions.open({
       ...platformArgs,
       access: 'read',
-      private_work: true,
+      delivery_mode: 'silent',
+      ...(inheritPrivate ? { private_work: true } : { private_work: false }),
       internal_deep_discuss: true,
     }, auxExecCtx, call);
   } catch (err) {

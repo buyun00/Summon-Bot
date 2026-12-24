@@ -249,11 +249,14 @@ function sessionPolicy(platform, args, context, { actor, origin_room, engine, wo
     ? (engine === 'codex' ? (args.sandbox === 'read-only' ? 'read-only' : 'workspace-write') : null)
     : (args.sandbox || ((sourceKind === 'autonomous' || sourceKind === 'mandate' || experimentId) && engine === 'codex' ? 'workspace-write' : null));
   const private_work = Boolean(args.private_work || context.session?.private_work);
+  const delivery_mode = (args.delivery_mode === 'silent' || context.session?.delivery_mode === 'silent' || args.internal_deep_discuss === true)
+    ? 'silent'
+    : 'public';
   return {
     access, explicitTaskId, sourceKind, mandateId, resolvedMandateVersion, experimentId,
     experimentIsolated: Boolean(experimentRecord),
     isSample, lockedGateForOpen,
-    goal_revision, sandbox, private_work,
+    goal_revision, sandbox, private_work, delivery_mode,
   };
 }
 
@@ -266,7 +269,7 @@ function createSession(platform, args, context, call, {
   const { bot, rawRequestedTier, piTier, model, binding } = modelConfig;
   const {
     access, explicitTaskId, sourceKind, mandateId, resolvedMandateVersion, experimentId, experimentIsolated,
-    isSample, lockedGateForOpen, goal_revision, sandbox, private_work,
+    isSample, lockedGateForOpen, goal_revision, sandbox, private_work, delivery_mode,
   } = policy;
   let unlockedGateTaskId = null;
   const created = platform.store.transaction(() => {
@@ -300,6 +303,7 @@ function createSession(platform, args, context, call, {
       ...(isSample ? { sample_scope: true } : {}),
       ...(sandbox ? { sandbox } : {}),
       ...(private_work ? { private_work: true } : {}),
+      ...(delivery_mode === 'silent' ? { delivery_mode: 'silent' } : {}),
       ...(args.internal_deep_discuss === true ? { internal_deep_discuss: true } : {}),
       ...(access ? { access } : {}),
       ...(explicitTaskId ? { task_id: explicitTaskId } : {}),
@@ -427,7 +431,7 @@ export function prepareSession(platform, args, context, call, options) {
     platform.emit('room', { id: origin_room.id });
     platform.emit('execution', { room_id: origin_room.id, task_id: unlockedGateTaskId });
   }
-  const boundTaskId = args.internal_deep_discuss === true ? null : platform.tasks.bindSession(created, explicitTaskId);
+  const boundTaskId = (args.internal_deep_discuss === true || created.delivery_mode === 'silent') ? null : platform.tasks.bindSession(created, explicitTaskId);
   if (boundTaskId) {
     const boundTask = platform.tasks.get(boundTaskId);
     const syncedGoalRevision = boundTask?.goal_revision || created.goal_revision || 1;

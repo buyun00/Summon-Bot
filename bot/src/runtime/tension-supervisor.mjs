@@ -189,6 +189,86 @@ function queryRoomOpenPredictions(store, roomId, limit = 16) {
   }
 }
 
+function queryRoomBlockingProposals(store, roomId, liveStopEpoch = 0) {
+  if (!roomId || !store?.db) return [];
+  try {
+    const rows = store.db.prepare(`
+      SELECT data FROM records
+      WHERE kind='cognition-decisions'
+        AND json_extract(data,'$.room_id')=?
+        AND json_extract(data,'$.decision_type')='proposal'
+      ORDER BY updated_at DESC, rowid DESC
+      LIMIT 30
+    `).all(roomId);
+    const out = [];
+    for (const row of rows) {
+      const p = JSON.parse(row.data);
+      if (Number.isSafeInteger(p.stop_epoch) && p.stop_epoch < liveStopEpoch) continue;
+      const isDiscussOnly = p.original_user_request?.authorization_scope === 'discuss_only' && !p.user_approved_execution;
+      const isBlockedStatus = p.proposal_status === 'contested' || p.proposal_status === 'rejected';
+      if (!isDiscussOnly && !isBlockedStatus) continue;
+      out.push({
+        id: p.id,
+        goal_id: p.goal_id || null,
+        status: p.proposal_status || null,
+        authorization_scope: p.original_user_request?.authorization_scope || null,
+        summary: String(p.ai_introduced_choice || p.chosen_option || '').slice(0, 180),
+        created_at: p.created_at || null,
+      });
+      if (out.length >= 10) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function queryRoomRecentFailedCalls(store, roomId, sinceIso, limit = 8) {
+  if (!roomId || !store?.db) return [];
+  try {
+    const convRows = store.db.prepare(`
+      SELECT id FROM records
+      WHERE kind='platform-conversations'
+        AND json_extract(data,'$.space.kind')='room'
+        AND json_extract(data,'$.space.id')=?
+    `).all(roomId);
+    const convIds = convRows.map(r => r.id).filter(Boolean);
+    if (!convIds.length) return [];
+    const placeholders = convIds.map(() => '?').join(',');
+    const rows = store.db.prepare(`
+      SELECT updated_at, data FROM records
+      WHERE kind='platform-calls'
+        AND updated_at >= ?
+        AND json_extract(data,'$.status')='failed'
+        AND json_extract(data,'$.origin.conversation_id') IN (${placeholders})
+      ORDER BY updated_at DESC, rowid DESC
+      LIMIT 40
+    `).all(sinceIso, ...convIds);
+    const grouped = new Map();
+    for (const row of rows) {
+      const c = JSON.parse(row.data);
+      const code = String(c.result?.code || c.error?.code || 'failed');
+      const errMsg = String(c.result?.error || (typeof c.error === 'string' ? c.error : c.error?.message) || '').slice(0, 220);
+      const key = `${c.tool || 'tool'}|${code}`;
+      const existing = grouped.get(key);
+      if (existing) {
+        existing.count++;
+      } else {
+        grouped.set(key, {
+          tool: c.tool || 'tool',
+          code,
+          count: 1,
+          sample_error: errMsg,
+          last_at: row.updated_at || null,
+        });
+      }
+    }
+    return [...grouped.values()].slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
 function activeExecutionPreferences(prefs, nowMs = Date.now()) {
   if (!prefs || typeof prefs !== 'object') return null;
   const out = {};
@@ -414,7 +494,7 @@ export class TensionSupervisorRuntime {
     ];
     const recentOps = queryRoomRecentOperations(this.platform.store, roomSessionIds, 16);
 
-    // Incremental message fetch by sequence: FIFO slice (first 20 unread) so advancing lastReviewedSeq NEVER skips unread messages!
+    // Incremental message fetch by sequence: FIFO slice (first 40 unread) so bursts settle in one pass and advancing lastReviewedSeq NEVER skips unread messages!
     let recentMessages = [];
     let remainingUnreadDelta = 0;
     try {
@@ -422,9 +502,9 @@ export class TensionSupervisorRuntime {
       if (latestMsg && latestMsg.sequence > track.lastReviewedSeq) {
         const rawDelta = track.lastReviewedSeq > 0
           ? (this.platform.room.history?.range?.(roomId, track.lastReviewedSeq, latestMsg.sequence, userName) || [])
-          : (this.platform.room.recentMessages?.(roomId, 'user', 16) || []);
+          : (this.platform.room.recentMessages?.(roomId, 'user', 20) || []);
         const visibleDelta = rawDelta.filter(m => !m.excludeFromContext);
-        const picked = track.lastReviewedSeq > 0 ? visibleDelta.slice(0, 20) : visibleDelta.slice(-16);
+        const picked = track.lastReviewedSeq > 0 ? visibleDelta.slice(0, 40) : visibleDelta.slice(-20);
         remainingUnreadDelta = track.lastReviewedSeq > 0 ? Math.max(0, visibleDelta.length - picked.length) : 0;
         recentMessages = picked.map(m => ({
           id: m.id,
@@ -450,6 +530,12 @@ export class TensionSupervisorRuntime {
 
     const openWatches = supSvc?.listWatches?.(roomId, { status: 'open' }) || [];
     const openPredResult = queryRoomOpenPredictions(this.platform.store, roomId, 16);
+    const liveStopEpoch = this.platform.deliveries?.roomStopEpoch?.(roomId) ?? 0;
+    const blockingProposals = queryRoomBlockingProposals(this.platform.store, roomId, liveStopEpoch);
+    const failedSinceIso = rec?.last_review_at && (nowMs - Date.parse(rec.last_review_at)) < 30 * 60_000
+      ? rec.last_review_at
+      : new Date(nowMs - 30 * 60_000).toISOString();
+    const recentFailedCalls = queryRoomRecentFailedCalls(this.platform.store, roomId, failedSinceIso, 8);
     const hostProfileSnap = readHostProfile(this.platform.dataRoot);
     const lastSeenHpMtime = Number(rec?.ledger?.last_host_profile_mtime_ms) || 0;
     const hpChanged = Boolean(hostProfileSnap?.mtime_ms && lastSeenHpMtime && hostProfileSnap.mtime_ms > lastSeenHpMtime + 50);
@@ -489,6 +575,8 @@ export class TensionSupervisorRuntime {
       idle_members: idleMembers,
       exclusive_resources: exclusiveLocks,
       recent_operations: recentOps,
+      ...(blockingProposals.length ? { blocking_proposals: blockingProposals } : {}),
+      ...(recentFailedCalls.length ? { recent_failed_calls: recentFailedCalls } : {}),
       docs_status: { current_md: currentDoc, docs_count: docsListing.total, docs: docsListing.docs.slice(0, 12) },
       open_watches: openWatches.map(w => ({
         id: w.id,

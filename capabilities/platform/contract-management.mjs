@@ -150,6 +150,7 @@ function fieldSchema(makeObject) {
     subject: modelFacing ? { type: 'string', description: 'Unambiguous object anchor (e.g. "account:codex-work", "xai:tibo-reset", "room:<id>:<topic>").' } : text,
     summary: text,
     visibility: oneOf('domain_private', 'shared_signal'),
+    notify_scope: oneOf('room', 'global', 'shared_signal'),
     room_id: modelFacing ? text : roomOrId,
     origin_message_id: modelFacing ? text : eventOrId,
     public_message_id: modelFacing ? text : eventOrId,

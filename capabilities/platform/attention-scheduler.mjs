@@ -1,5 +1,5 @@
 import { ExperimentLifecycle } from './experiment-lifecycle.mjs';
-import { checkDailyAutonomousBudget, checkProblemBudget, structuralPreScreen, checkExternalQuotaAdmission, DEFAULT_FOREGROUND_RESERVE_PCT, DEFAULT_BATCH_CAPACITY } from './attention-admission.mjs';
+import { checkDailyAutonomousBudget, checkProblemBudget, structuralPreScreen, checkExternalQuotaAdmission, DEFAULT_FOREGROUND_RESERVE_PCT, SUPERVISOR_CRITICAL_RESERVE_PCT, DEFAULT_BATCH_CAPACITY } from './attention-admission.mjs';
 import { propagateSignalToDormantItems, pollDueSubscriptions, _handleSubscriptionChanges } from './attention-subscriptions.mjs';
 import { dispatchPendingActions } from './attention-dispatch.mjs';
 import { isRoomQuietForDream, isSystemQuietForPromote, scanCrossRoomPromotionTags, tickDreamTensions } from './attention-dreams.mjs';
@@ -96,7 +96,7 @@ export class AttentionScheduler {
     try {
       const reflModel = this.platform.runtime?.reflection?.resolveReflectionModel?.();
       if (!reflModel?.connection_id || !this.platform.models?.buildQuotaTanks || !this.platform.models?.catalog) {
-        return { quotaTight: false, sameReflTank: false };
+        return { quotaTight: false, quotaCritical: false, hasCredits: false, sameReflTank: false };
       }
       const tanks = this.platform.models.buildQuotaTanks(
         this.platform.models.catalog(),
@@ -104,10 +104,23 @@ export class AttentionScheduler {
       );
       const tank = tanks.find(t => Array.isArray(t.connectionIds) && t.connectionIds.includes(reflModel.connection_id));
       const sameReflTank = Boolean(tank_id && tank?.id === tank_id);
-      const quotaTight = Boolean(tank?.usage?.windows?.some(w => Number.isFinite(Number(w.remainingPercent)) && Number(w.remainingPercent) <= DEFAULT_FOREGROUND_RESERVE_PCT));
-      return { quotaTight, sameReflTank };
+      const hasCredits = Boolean(
+        Number(tank?.usage?.credits) > 0
+        || tank?.usage?.unlimited === true
+        || (Array.isArray(tank?.usage?.balances) && tank.usage.balances.some(b => Number(b?.amount) > 0)),
+      );
+      const quotaError = tank?.status === 'error';
+      const quotaCritical = Boolean(
+        quotaError
+        || (!hasCredits && tank?.usage?.windows?.some(w => Number.isFinite(Number(w.remainingPercent)) && Number(w.remainingPercent) <= SUPERVISOR_CRITICAL_RESERVE_PCT)),
+      );
+      const quotaTight = Boolean(
+        quotaError
+        || (!hasCredits && tank?.usage?.windows?.some(w => Number.isFinite(Number(w.remainingPercent)) && Number(w.remainingPercent) <= DEFAULT_FOREGROUND_RESERVE_PCT)),
+      );
+      return { quotaTight, quotaCritical, hasCredits, sameReflTank };
     } catch {
-      return { quotaTight: false, sameReflTank: false };
+      return { quotaTight: false, quotaCritical: false, hasCredits: false, sameReflTank: false };
     }
   }
 

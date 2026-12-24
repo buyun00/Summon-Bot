@@ -118,6 +118,9 @@ export class MessageWriter {
       prompt, promptRes, awaitingReply, content, attachments, refs,
       presentation, supersedes, correctionNote, directed, quiet, canvasDesign,
     } = draft;
+    const targetRoom = this.store.get('rooms', id);
+    const attachmentShareRefs = (attachments || []).map(att => att?.ref || (att?.id ? { kind: 'file', id: att.id } : null)).filter(Boolean);
+    this.access.commitShares([...(refs || []), ...attachmentShareRefs], targetRoom, actor);
     let { taskId } = draft;
     if (actor !== 'user' && actor !== 'system') {
       const resolvedTaskId = this.resolveTask(id, actor, {
@@ -234,6 +237,8 @@ export class MessageWriter {
     const openingRefs = references(rawOpening.references, '消息引用');
     for (const ref of openingRefs) this.access.assertShareable(ref, room, actor, included);
     const openingAttachments = this.access.resolveAttachments(rawOpening, actor, room, { members: included });
+    const openingAttachmentRefs = (openingAttachments || []).map(att => att?.ref || (att?.id ? { kind: 'file', id: att.id } : null)).filter(Boolean);
+    this.access.commitShares([...openingRefs, ...openingAttachmentRefs], room, actor, included);
     const senderName = actor === 'user' ? null : this.store.get('platform-bots', actor)?.name || null;
     const handoffSourceRoomId = sourceRoomId && sourceRoomId !== id ? sourceRoomId : null;
     const openId = randomUUID();

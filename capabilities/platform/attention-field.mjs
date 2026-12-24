@@ -47,41 +47,55 @@ export class AttentionField {
     return null;
   }
 
+  #canReadRoomBusiness(actor, roomId, platform = null) {
+    if (!roomId) return true;
+    if (platform?.canReadRoomHistory) {
+      return platform.canReadRoomHistory(actor, { kind: 'room', id: roomId });
+    }
+    const room = (platform?.store || this.store)?.get?.('rooms', roomId);
+    if (!room) return false;
+    if (actor.kind === 'user' || actor.kind === 'platform') return true;
+    if (room.members?.includes(actor.id)) return true;
+    return actor.kind === 'bot' && room.mode === 'group';
+  }
+
   canReadTension(tension, actor, platform = null) {
     if (!tension) return false;
     if (!actor || actor.kind === 'user' || actor.kind === 'platform') return true;
     // Isolate background Dream tensions strictly from all foreground Bots (including group-lead).
     if (isDreamTension(tension) && actor.kind === 'bot') return false;
-    if (tension.visibility === 'shared_signal') return true;
+    if (tension.private_to_user === true || tension.explicit_private === true || tension.result_access === 'revoked') {
+      return false;
+    }
     if (actor.kind !== 'bot') return false;
-    if (tension.owner_hint === actor.id || tension.delivery_owner === actor.id || tension.created_by?.id === actor.id) {
-      return true;
+    // Personal rhythm stays restricted unless explicitly shared or caller is a member of its room.
+    if (tension.domain === 'personal.rhythm') {
+      if (tension.visibility === 'shared_signal') return true;
+      if (tension.owner_hint === actor.id || tension.delivery_owner === actor.id || tension.created_by?.id === actor.id) return true;
+      return Boolean(tension.room_id && platform?.roomMembers?.(tension.room_id)?.includes(actor.id));
     }
-    if (Array.isArray(tension.contributions) && tension.contributions.some(c => c.owner_bot_id === actor.id)) {
-      return true;
+    if (tension.room_id) {
+      return this.#canReadRoomBusiness(actor, tension.room_id, platform);
     }
-    if (tension.room_id && platform?.roomMembers?.(tension.room_id)?.includes(actor.id)) {
-      return true;
-    }
-    const bot = platform?.store?.get('platform-bots', actor.id);
-    if (tension.domain === 'team.reflect' && (actor.id === botMaintenanceLeadId || bot?.built_in_role?.id === 'group-lead' || bot?.built_in_role?.id === eggbotRole)) return true;
-    if (['host.onboarding', 'capability'].includes(tension.domain) && actor.id === botMaintenanceLeadId) return true;
-    return false;
+    // Non-room business tensions (not dream, not personal.rhythm, not explicitly private) are readable as business views.
+    return true;
   }
 
   canReadIdea(idea, actor, platform = null) {
     if (!idea) return false;
-    if (!actor || actor.kind === 'user') return true;
-    if (idea.visibility === 'shared_signal') return true;
+    if (!actor || actor.kind === 'user' || actor.kind === 'platform') return true;
+    if (idea.private_to_user === true || idea.explicit_private === true || idea.result_access === 'revoked') {
+      return false;
+    }
     if (actor.kind !== 'bot') return false;
     if (idea.source_bot_id === actor.id) return true;
-    if (idea.room_id && platform?.roomMembers?.(idea.room_id)?.includes(actor.id)) {
-      return true;
+    if (idea.domain === 'personal.rhythm' && idea.visibility !== 'shared_signal') {
+      return Boolean(idea.room_id && platform?.roomMembers?.(idea.room_id)?.includes(actor.id));
     }
-    const bot = platform?.store?.get('platform-bots', actor.id);
-    if (idea.domain === 'team.reflect' && (actor.id === botMaintenanceLeadId || bot?.built_in_role?.id === 'group-lead' || bot?.built_in_role?.id === eggbotRole)) return true;
-    if (['host.onboarding', 'capability'].includes(idea.domain) && actor.id === botMaintenanceLeadId) return true;
-    return false;
+    if (idea.room_id) {
+      return this.#canReadRoomBusiness(actor, idea.room_id, platform);
+    }
+    return true;
   }
 
   projectTension(tension, nowMs = Date.now()) {

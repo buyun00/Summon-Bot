@@ -62,6 +62,12 @@ export function transferDelivery(field, id, revision, actor, toBotId) {
     }
     const targetBot = field.store.get('platform-bots', targetId);
     if (!targetBot || targetBot.archivedAt) reject('bot_not_found', `Target Bot not available: ${targetId}`, 404);
+    if (current.room_id) {
+      const targetRoom = field.store.get('rooms', current.room_id);
+      if (!targetRoom || targetRoom.archivedAt || !Array.isArray(targetRoom.members) || !targetRoom.members.includes(targetId)) {
+        reject('transfer_forbidden', `Target Bot "${targetId}" is not an active member of Room "${current.room_id}"`, 403);
+      }
+    }
     return field.store.save(tensionRecords, {
       id: current.id,
       delivery_owner: targetId,

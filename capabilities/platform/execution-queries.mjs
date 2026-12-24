@@ -61,6 +61,7 @@ export function activeRoomSessions(executions, botId, roomId) {
   return executions.platform.activeSessionRecords().filter(s =>
     !s.authority_revoked &&
     s.internal_deep_discuss !== true &&
+    s.delivery_mode !== 'silent' &&
     s.owner?.id === botId &&
     s.origin_room?.id === roomId &&
     s.origin_execution?.kind === 'conversation' &&
@@ -73,6 +74,7 @@ export function activeAllRoomSessions(executions, roomId) {
   return executions.platform.activeSessionRecords().filter(s =>
     !s.authority_revoked &&
     s.internal_deep_discuss !== true &&
+    s.delivery_mode !== 'silent' &&
     s.origin_room?.id === roomId &&
     s.origin_execution?.kind === 'conversation' &&
     s.control?.state === 'active' &&
@@ -243,9 +245,11 @@ export function retainUndelivered(executions, event, botId) {
   const target = event.target ?? executions.store.get(callRecords, event.call_id)?.target;
   const session = target?.kind === 'session' && executions.record(target);
   if (!session?.origin_room || session.origin_execution?.kind !== 'conversation' || session.owner?.id !== botId) return;
-  if (executions.platform.canReadSpace(session.owner, session.origin_room)) return;
+  if (executions.platform.canDeliverToOriginRoom(session.owner, session.origin_room)) return;
+  const roomRec = executions.store.get('rooms', session.origin_room.id);
   executions.platform.deliverResultToHost?.({
-    reason: 'origin_room_unavailable', session, callId: event.call_id, status: event.status, receipt: { kind: 'event', id: event.id },
+    reason: !roomRec ? 'origin_room_deleted' : (roomRec.archivedAt ? 'origin_room_archived' : 'origin_room_unavailable'),
+    session, callId: event.call_id, status: event.status, receipt: { kind: 'event', id: event.id },
   });
 }
 
@@ -284,7 +288,9 @@ export function list(executions, context, scope) {
 }
 
 export function baseView(executions, target, record, context, observation) {
-  const controlled = executions.permission(target, record, context);
+  const controlled = typeof executions.canMutate === 'function'
+    ? executions.canMutate(target, record, context)
+    : executions.permission(target, record, context);
   const { control: rawControl } = record;
   const control = rawControl?.affected_targets
     ? (({ affected_targets: _ignored, ...rest }) => rest)(rawControl)
@@ -308,18 +314,28 @@ export function baseView(executions, target, record, context, observation) {
       }))
     : [];
   const originRoomReadable = Boolean(!conversation && record.origin_room && executions.platform.canReadRoomHistory(context.actor, record.origin_room));
-  const originRoomName = originRoomReadable ? executions.store.get('rooms', record.origin_room.id)?.name || null : null;
+  const originRoomRec = originRoomReadable ? executions.store.get('rooms', record.origin_room.id) : null;
+  const originRoomName = originRoomRec?.name || null;
+  const isBusinessViewOnly = !conversation && !controlled;
   const convRoomName = conversation && record.space?.kind === 'room' && executions.platform.canReadSpace(context.actor, record.space, context)
     ? executions.store.get('rooms', record.space.id)?.name || null
     : null;
   const sessionMeta = !conversation ? {
-    ...(originRoomReadable ? { origin_room: record.origin_room } : {}),
+    ...(originRoomReadable ? {
+      origin_room: record.origin_room,
+      origin: {
+        room_id: record.origin_room.id,
+        ...(originRoomName ? { room_name: originRoomName } : {}),
+        archived: Boolean(originRoomRec?.archivedAt),
+      },
+    } : {}),
     ...(originRoomName ? { origin_room_name: originRoomName } : {}),
     ...(record.origin_message_id ? { origin_message_id: record.origin_message_id } : {}),
     ...(record.task_id ? { task_id: record.task_id } : {}),
     ...(record.access ? { access: record.access } : {}),
+    ...(record.delivery_mode === 'silent' ? { delivery_mode: 'silent' } : {}),
     ...(record.internal_deep_discuss === true ? { internal_deep_discuss: true } : {}),
-    ...(record.owner_conversation_id ? { owner_conversation_id: record.owner_conversation_id } : {}),
+    ...(!isBusinessViewOnly && record.owner_conversation_id ? { owner_conversation_id: record.owner_conversation_id } : {}),
     ...(record.work_summary ? { work_summary: record.work_summary } : {}),
     ...(record.waiting_reason ? { waiting_reason: record.waiting_reason } : {}),
     ...(record.requested_speed ? { requested_speed: record.requested_speed } : {}),
@@ -328,12 +344,15 @@ export function baseView(executions, target, record, context, observation) {
     ...(record.created_at || record.createdAt ? { created_at: record.created_at || record.createdAt } : {}),
     ...(record.updated_at || record.updatedAt ? { updated_at: record.updated_at || record.updatedAt } : {}),
     ...(record.host_fallback_delivered_at ? { host_fallback_delivered_at: record.host_fallback_delivered_at } : {}),
+    ...(isBusinessViewOnly ? { access_tier: 'view', use: 'reference' } : {}),
   } : {
     ...(convRoomName ? { room_name: convRoomName } : {}),
   };
   return {
-    kind: target.kind, id: record.id, execution_ref: target, bot_id: record.bot_id, space: record.space, engine: record.engine,
-    source_space: record.source_space && executions.platform.canReadSpace(context.actor, record.source_space, context) ? record.source_space : undefined,
+    kind: target.kind, id: record.id, execution_ref: target, bot_id: record.bot_id,
+    ...(!isBusinessViewOnly ? { space: record.space } : {}),
+    engine: record.engine,
+    source_space: !isBusinessViewOnly && record.source_space && executions.platform.canReadSpace(context.actor, record.source_space, context) ? record.source_space : undefined,
     model: record.model, execution_actor: record.execution_actor, submitted_by: record.submitted_by, latest_call_id: record.latest_call_id,
     status, ...(liveProgress ? { live_progress: liveProgress } : {}),
     ...(error?.message || error?.code ? { last_error: { code: error.code || 'execution_failed', message: error.message || '', ...(error.exit_code != null ? { exit_code: error.exit_code } : {}) } } : {}),
@@ -342,7 +361,8 @@ export function baseView(executions, target, record, context, observation) {
     can_steer: canSubmit && Boolean(observation?.can_steer ?? record.can_steer),
     ...(!conversation ? { steer_mode: record.engine === 'pi' ? 'live' : (observation?.steer_mode ?? record.steer_mode ?? (record.can_steer ? 'live' : 'none')) } : {}),
     can_continue: canSubmit && Boolean(observation?.can_continue ?? record.can_continue),
-    control, control_version: control.control_version, input_revision: record.input_revision,
+    ...(!isBusinessViewOnly ? { control, control_version: control.control_version } : {}),
+    input_revision: record.input_revision,
     can_stop: executions.canStop(target, record, context), can_submit: canSubmit,
   };
 }

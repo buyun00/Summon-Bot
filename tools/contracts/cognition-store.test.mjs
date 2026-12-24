@@ -66,7 +66,7 @@ test('claims merge unchanged evidence and reset changed propositions, including 
   assert.deepEqual(c.invalidateByEvidence('user_action', 'other'), { affected_claims: 1 });
   assert.equal(c.getClaim(first.id).status, 'revoked');
   assert.equal(c.listClaims().length, 0);
-  assert.equal(c.rebuildFtsIndex(), 0);
+  assert.deepEqual(c.rebuildFtsIndex(), { ok: true, indexed: 0, errors: 0, fts_available: true });
   assert.deepEqual(events.map(([, e]) => e.action), ['claim_upsert', 'claim_upsert', 'claim_upsert']);
 });
 

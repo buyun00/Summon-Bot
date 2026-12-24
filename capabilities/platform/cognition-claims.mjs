@@ -46,6 +46,24 @@ function updateClaim(cognition, input, existing, fields) {
   if (claimType === 'instruction' && !hasVerifiedUserEvidence && confidence > 0.65) {
     confidence = 0.65;
   }
+  const mergedSourceRefs = (() => {
+    const prev = Array.isArray(existing.source_refs) ? existing.source_refs : [];
+    const next = Array.isArray(input.source_refs) ? input.source_refs : [];
+    if (!next.length) return prev;
+    const byKey = new Map();
+    for (const ref of [...prev, ...next]) {
+      if (!ref || typeof ref !== 'object' || !ref.kind) continue;
+      const k = ref.kind === 'workspace_file' ? `wf:${ref.workspace_id}:${ref.path}` : `${ref.kind}:${ref.id || ''}`;
+      if (!byKey.has(k)) byKey.set(k, ref);
+    }
+    return [...byKey.values()];
+  })();
+  const nextExplicitPrivate = input.explicit_private !== undefined ? Boolean(input.explicit_private) : Boolean(existing.explicit_private);
+  const nextPrivateToUser = input.private_to_user !== undefined ? Boolean(input.private_to_user) : Boolean(existing.private_to_user);
+  const nextSourceRoomId = fields.sourceRoomId || existing.source_room_id || null;
+  const nextSrcRoom = nextSourceRoomId ? cognition.store.get('rooms', nextSourceRoomId) : null;
+  const nextIsPrivate = Boolean(nextExplicitPrivate || nextPrivateToUser || nextSrcRoom?.mode === 'direct');
+  const nextVisibility = nextIsPrivate ? 'domain_private' : (input.visibility || fields.visibility || existing.visibility || 'shared_signal');
   const rec = cognition.store.save(claimRecords, {
     id: existing.id,
     proposition,
@@ -56,7 +74,12 @@ function updateClaim(cognition, input, existing, fields) {
     ...(bayes ? { bayesian: bayes, sample_bias: bayes.sample_bias } : {}),
     ...(confidence !== undefined ? { confidence } : {}),
     ...(input.valid_until !== undefined ? { valid_until: input.valid_until } : {}),
-    ...(input.allowed_reuse !== undefined ? { allowed_reuse: Boolean(input.allowed_reuse) } : {}),
+    source_room_id: nextSourceRoomId,
+    visibility: nextVisibility,
+    explicit_private: nextExplicitPrivate,
+    private_to_user: nextPrivateToUser,
+    ...(mergedSourceRefs.length ? { source_refs: mergedSourceRefs } : {}),
+    allowed_reuse: nextIsPrivate ? false : (input.allowed_reuse !== undefined ? Boolean(input.allowed_reuse) : (existing.allowed_reuse !== false)),
     observed_at: observedAt > (existing.observed_at || '') ? observedAt : existing.observed_at,
     revision: (existing.revision || 1) + 1,
     updated_at: nowIso,
@@ -96,8 +119,11 @@ function createClaim(cognition, input, fields) {
     ...(bayes ? { bayesian: bayes, sample_bias: bayes.sample_bias, prior_p0: input.prior_p0 ?? 0.5, prior_kappa: input.prior_kappa ?? 2 } : {}),
     half_life_hours: input.half_life_hours ?? (claimType === 'preference' ? 336 : 168),
     visibility,
+    ...(input.explicit_private === true ? { explicit_private: true } : {}),
+    ...(input.private_to_user === true ? { private_to_user: true } : {}),
+    ...(Array.isArray(input.source_refs) && input.source_refs.length ? { source_refs: input.source_refs } : {}),
     source_room_id: sourceRoomId,
-    allowed_reuse: Boolean(input.allowed_reuse),
+    allowed_reuse: input.allowed_reuse !== undefined ? Boolean(input.allowed_reuse) : !(input.explicit_private === true || input.private_to_user === true),
     supersedes_ids: Array.isArray(input.supersedes_ids) ? input.supersedes_ids : [],
     superseded_by: null,
     valid_from: input.valid_from || observedAt,
@@ -125,8 +151,12 @@ export function upsertClaim(cognition, input = {}) {
     ? { kind: String(input.scope.kind || 'global'), id: input.scope.id ? String(input.scope.id) : null }
     : { kind: 'global', id: null };
   const scopeKey = `${scope.kind}:${scope.id || '*'}`;
-  const visibility = input.visibility === 'shared_signal' ? 'shared_signal' : 'domain_private';
   const sourceRoomId = input.source_room_id || (scope.kind === 'room' ? scope.id : null);
+  const srcRoomRec = sourceRoomId ? cognition.store.get('rooms', sourceRoomId) : null;
+  const isPrivateSource = Boolean(input.explicit_private === true || input.private_to_user === true || srcRoomRec?.mode === 'direct');
+  const visibility = input.visibility
+    ? (input.visibility === 'domain_private' && isPrivateSource ? 'domain_private' : (input.visibility === 'shared_signal' ? 'shared_signal' : (isPrivateSource ? 'domain_private' : 'shared_signal')))
+    : (isPrivateSource ? 'domain_private' : 'shared_signal');
   const posIn = normalizeIndependentEvidence(input.positive_evidence || input.evidence_refs || [], nowIso);
   const negIn = normalizeIndependentEvidence(input.negative_evidence || [], nowIso);
   const observedAt = input.observed_at || posIn[0]?.observed_at || negIn[0]?.observed_at || nowIso;

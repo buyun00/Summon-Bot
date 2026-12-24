@@ -1,4 +1,6 @@
-export const DEFAULT_FOREGROUND_RESERVE_PCT = 25;
+export const DEFAULT_FOREGROUND_RESERVE_PCT = 10;
+export const SUPERVISOR_CRITICAL_RESERVE_PCT = 5;
+export const EXTERNAL_EXPERIMENT_RESERVE_PCT = 25;
 export const DEFAULT_BATCH_CAPACITY = 6;
 const RUNAWAY_DAILY_AUTONOMOUS_CEILING = 240;
 const RUNAWAY_PROBLEM_CALL_CEILING = 40;
@@ -138,7 +140,7 @@ export function structuralPreScreen(cognitionStore, candidates = [], {
   return selected.sort((a, b) => (b.structural_score - a.structural_score) || String(a.id).localeCompare(String(b.id)));
 }
 
-export function checkExternalQuotaAdmission(platform, engineId, { reservePercent = DEFAULT_FOREGROUND_RESERVE_PCT, nowMs = Date.now(), requireKnown = true } = {}) {
+export function checkExternalQuotaAdmission(platform, engineId, { reservePercent = EXTERNAL_EXPERIMENT_RESERVE_PCT, nowMs = Date.now(), requireKnown = true } = {}) {
   if (!engineId) return { allowed: false, code: 'engine_required', reason: 'No engine specified' };
   const models = platform.models;
   if (!models?.buildQuotaTanks) {

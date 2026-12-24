@@ -256,7 +256,7 @@ export function queryLiveSessions(store, task, activeSessions) {
     const out = [];
     for (const s of activeSessions) {
       if (!s || seen.has(s.id)) continue;
-      if (s.internal_deep_discuss === true) continue;
+      if (s.internal_deep_discuss === true || s.delivery_mode === 'silent') continue;
       if (!LIVE_SESSION_STATUSES.has(s.status) || s.authority_revoked || s.control?.state !== 'active') continue;
       if (s.task_id !== task.id && !(linkedSet && linkedSet.has(s.id))) continue;
       seen.add(s.id);
@@ -268,6 +268,7 @@ export function queryLiveSessions(store, task, activeSessions) {
     AND json_extract(data,'$.status') IN (${[...LIVE_SESSION_STATUSES].map(() => '?').join(',')})
     AND NOT COALESCE(json_extract(data,'$.authority_revoked'),0)
     AND NOT COALESCE(json_extract(data,'$.internal_deep_discuss'),0)
+    AND COALESCE(json_extract(data,'$.delivery_mode'),'public') != 'silent'
     AND json_extract(data,'$.control.state')='active'
     AND (json_extract(data,'$.task_id')=? OR id IN (SELECT value FROM json_each(?)))`)
     .all(...LIVE_SESSION_STATUSES, task.id, JSON.stringify(linked));

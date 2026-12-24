@@ -3,6 +3,7 @@ import { mutateMemory, mutateRoomMemory } from '../memory/store.mjs';
 import { botRecords } from '../bot-management/service.mjs';
 import { claimRecords } from './cognition-evidence.mjs';
 import { idOf, reject } from './contract.mjs';
+import { workingRoomId } from './resource-visibility.mjs';
 
 export function canConfigureEngine(actor) {
   return actor?.kind === 'user' || (actor?.kind === 'bot' && actor.id === botMaintenanceLeadId);
@@ -56,8 +57,12 @@ export function recordMemory(platform, args, context) {
     }
     const room = platform.store.get('rooms', roomId);
     if (!room) reject('room_not_found', '找不到目标群聊', 404);
-    if (context.actor.kind === 'bot' && !platform.canReadSpace(context.actor, { kind: 'room', id: room.id }, context)) {
-      reject('room_forbidden', '仅当前群聊成员可写入该群的项目活规矩板。', 403);
+    if (room.archivedAt) reject('room_archived', '已归档群聊只读，不能写入项目活规矩板。', 409);
+    const canWrite = platform.canWriteSpace
+      ? platform.canWriteSpace(context.actor, { kind: 'room', id: room.id }, context)
+      : platform.canReadSpace(context.actor, { kind: 'room', id: room.id }, context);
+    if (context.actor.kind === 'bot' && !canWrite) {
+      reject('room_forbidden', '仅当前工作所在群的成员可写入该群的项目活规矩板。', 403);
     }
     const saved = mutateRoomMemory(platform.dataRoot, room.id, op, { strict: true });
     if (saved.changed) {
@@ -207,19 +212,58 @@ export function applyAutoGroupNaming(platform, roomId, botId, { roomTitle } = {}
   };
 }
 
-export function manageWebhooks({ store, webhooks }, args, context) {
-  if (context.session) reject('webhook_forbidden', '执行会话无权直接修改入站 Webhook', 403);
-  const defaultRoomId = context.conversation?.space?.kind === 'room' ? context.conversation.space.id : null;
+export function manageWebhooks({ store, webhooks, canReadRoomHistory = null, canParticipateInSpace = null }, args, context) {
+  const action = args.action;
+  const isReadAction = action === 'list' || action === 'logs';
+  if (context.session && !isReadAction) reject('webhook_forbidden', '执行会话无权直接修改入站 Webhook', 403);
+  const defaultRoomId = context.session?.origin_room?.kind === 'room'
+    ? context.session.origin_room.id
+    : (context.conversation?.space?.kind === 'room' ? context.conversation.space.id : null);
   const roomId = args.room !== undefined ? idOf(args.room, 'room') : defaultRoomId;
   if (!roomId) reject('invalid_arguments', '请指定目标群聊 room（在群内对话时可省略）');
   const room = store.get('rooms', roomId);
   if (!room) reject('room_not_found', '会话不存在', 404);
-  if (context.actor.kind !== 'user' && !room.members.includes(context.actor.id)) {
+  if (isReadAction) {
+    const canInspect = context.actor.kind === 'user'
+      || (canReadRoomHistory
+        ? canReadRoomHistory(context.actor, { kind: 'room', id: room.id })
+        : (room.members.includes(context.actor.id) || room.mode === 'group'));
+    if (!canInspect) {
+      reject('webhook_forbidden', '无权查看该群的入站 Webhook 诊断信息', 403);
+    }
+    if (action === 'list') {
+      return {
+        action: 'list',
+        room_id: room.id,
+        room_name: room.name || '',
+        archived: Boolean(room.archivedAt),
+        use: 'reference',
+        items: webhooks.listForRoom(room.id),
+      };
+    }
+    if (!args.webhook_id) reject('invalid_arguments', 'action "logs" 需要提供 webhook_id（支持 ID、短 ID 或唯一前缀）');
+    return {
+      action: 'logs',
+      room_id: room.id,
+      room_name: room.name || '',
+      archived: Boolean(room.archivedAt),
+      use: 'reference',
+      ...webhooks.listLogs(room.id, args.webhook_id, { limit: args.limit }),
+    };
+  }
+  if (room.archivedAt) reject('room_archived', '已归档群聊只读，无法修改入站 Webhook', 409);
+  const canMutate = context.actor.kind === 'user'
+    || (canParticipateInSpace
+      ? canParticipateInSpace(context.actor, { kind: 'room', id: room.id }, { requireUnarchived: true })
+      : room.members.includes(context.actor.id));
+  if (!canMutate) {
     reject('webhook_forbidden', '仅当前群聊成员可管理该群的入站 Webhook', 403);
   }
-  const action = args.action;
-  if (action === 'list') {
-    return { action: 'list', room_id: room.id, items: webhooks.listForRoom(room.id) };
+  if (context.actor.kind === 'bot') {
+    const activeRoom = workingRoomId(context);
+    if (activeRoom && activeRoom !== room.id) {
+      reject('webhook_forbidden', '当前对话绑定在另一个群，不能跨群修改该群的入站 Webhook', 403);
+    }
   }
   const exposeSecret = context.actor.kind === 'user';
   if (action === 'create') {

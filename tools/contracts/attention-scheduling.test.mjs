@@ -107,6 +107,7 @@ test('in-flight accounting is scoped and idempotent even after a duplicate compl
 
 test('posting, merging and dismissing a tension preserves its identity, visibility and independent evidence', t => {
   const base = memory(t);
+  base.store.save('rooms', { id: 'r', mode: 'direct', members: ['user', worker.id] });
   const field = new AttentionField({ ...base, dataRoot: '.' });
   const input = { domain: 'room.work', room_id: 'r', subject: 'work', summary: 'first' };
   const a = field.postTension(input);

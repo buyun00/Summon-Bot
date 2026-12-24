@@ -26,7 +26,7 @@ Summon 负责组织团队和协调交付。专员可以直接接手工作，也�
 | `group-lead` | 常驻主控 **Summon（SuperBot）** | 与用户直接沟通、区分讨论（`inquiry`）与执行授权（`execute`）、统筹多目标与交付；在独立的 `team_management` 工作对话中查团队目录、跨群复用已有专员或建立长期岗位，有权统一维护所有非系统专职 Bot 的指令、`public_duty`、`skills/` 与 `scripts/`，并负责全局活经验、用户画像与系统维护群的本机引擎体检。 |
 | `default` | 按需创建的长期专职成员 | 长期盯住一个专业领域，将稳定专业能力写入 `public_duty` 与个人指令，积累个人技能与经验并对承接的工作负责；拥有独立关注登记（`register_watch`）与绕过提案者直接提出异议（`object_decision`）的权利。 |
 
-不同群可以复用同一位专员，也可以各自配备专员；每位成员在各群的分身上下文按群隔离，但共享同一份长期专业身份、个人技能与工作会话视野。[角色定义](../capabilities/bot-management/roles.mjs) · [成员服务](../capabilities/bot-management/service.mjs) · [群生命周期](../capabilities/chatroom/room-lifecycle.mjs)
+不同群可以复用同一位专员，也可以各自配备专员；每位成员在各群的分身上下文按群隔离，但共享同一份长期专业身份、个人技能与跨群只读知识视野（普通群工作史、文件、会话、案例与经验含已归档普通群默认按需可查，发言、写入、唤醒与任务接管仍严格按当前活跃群的成员权限隔离）。[角色定义](../capabilities/bot-management/roles.mjs) · [成员服务](../capabilities/bot-management/service.mjs) · [群生命周期](../capabilities/chatroom/room-lifecycle.mjs)
 
 ### 2.2 什么时候需要新成员
 

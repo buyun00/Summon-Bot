@@ -107,6 +107,120 @@ function findLocalReadCall(inbox, runId, rawId) {
   return inRun.length === 1 ? inRun[0] : null;
 }
 
+function extractReadRefs(args, result) {
+  const refs = [];
+  const seen = new Set();
+  const push = ref => {
+    if (!ref || typeof ref !== 'object' || !ref.kind) return;
+    if (ref.kind === 'workspace_file' && ref.workspace_id && ref.path) {
+      const k = `wf:${ref.workspace_id}:${ref.path}`;
+      if (!seen.has(k)) { seen.add(k); refs.push({ kind: 'workspace_file', workspace_id: ref.workspace_id, path: ref.path }); }
+      return;
+    }
+    if (ref.kind === 'user' && ref.id === 'user' && typeof ref.path === 'string' && ref.path.trim()) {
+      const cleanPath = ref.path.trim();
+      const k = `user:user:${cleanPath}`;
+      if (!seen.has(k)) { seen.add(k); refs.push({ kind: 'user', id: 'user', path: cleanPath }); }
+      return;
+    }
+    if (ref.id) {
+      const k = `${ref.kind}:${ref.id}`;
+      if (!seen.has(k)) { seen.add(k); refs.push({ kind: ref.kind, id: ref.id }); }
+    }
+  };
+
+  const origRef = args?.ref;
+  let canonicalPrimaryPushed = false;
+  if (result && typeof result === 'object') {
+    if (result.execution_ref) { push(result.execution_ref); canonicalPrimaryPushed = true; }
+    if (result.ref && typeof result.ref === 'object') {
+      if (result.ref.kind === 'workspace' && result.ref.id && typeof (result.path || args?.path) === 'string' && String(result.path || args.path).trim()) {
+        push({ kind: 'workspace_file', workspace_id: result.ref.id, path: String(result.path || args.path).trim() });
+      } else if (result.ref.kind === 'user' && result.ref.id === 'user' && typeof (result.path || args?.path) === 'string' && String(result.path || args.path).trim()) {
+        push({ kind: 'user', id: 'user', path: String(result.path || args.path).trim() });
+      } else {
+        push(result.ref);
+      }
+      canonicalPrimaryPushed = true;
+    }
+    if (!canonicalPrimaryPushed && origRef?.kind === 'workspace') {
+      const wsId = result.workspace?.id || result.workspace_id || origRef.id;
+      const wsPath = typeof (result.path || args?.path) === 'string' ? String(result.path || args.path).trim() : '';
+      if (wsId && wsPath) {
+        push({ kind: 'workspace_file', workspace_id: wsId, path: wsPath });
+        canonicalPrimaryPushed = true;
+      }
+    }
+    if (!canonicalPrimaryPushed && origRef?.kind && typeof result.id === 'string' && result.id && origRef.kind !== 'workspace') {
+      push({ kind: origRef.kind, id: result.id });
+      canonicalPrimaryPushed = true;
+    }
+    if (Array.isArray(result.targets) && result.targets.length) {
+      for (const t of result.targets) push(t?.ref || t);
+      canonicalPrimaryPushed = true;
+    }
+    if (Array.isArray(result.source_refs)) {
+      for (const s of result.source_refs) push(s);
+    }
+    if (Array.isArray(result.visual_notes)) {
+      for (const note of result.visual_notes) {
+        if (Array.isArray(note?.target_refs)) {
+          for (const tr of note.target_refs) push(tr);
+        }
+      }
+    }
+    if (Array.isArray(result.items)) {
+      for (const item of result.items) {
+        if (!item || typeof item !== 'object') continue;
+        if (item.ref && typeof item.ref === 'object') push(item.ref);
+        else if (item.read_args?.ref && typeof item.read_args.ref === 'object') {
+          if (item.read_args.ref.kind === 'workspace' && item.read_args.path) {
+            push({ kind: 'workspace_file', workspace_id: item.read_args.ref.id, path: item.read_args.path });
+          } else {
+            push(item.read_args.ref);
+          }
+        }
+        if (Array.isArray(item.target_refs)) {
+          for (const tr of item.target_refs) push(tr);
+        }
+      }
+    }
+  }
+  if (!canonicalPrimaryPushed && origRef && typeof origRef === 'object') {
+    if (origRef.kind === 'workspace' && origRef.id && typeof args.path === 'string' && args.path.trim()) {
+      push({ kind: 'workspace_file', workspace_id: origRef.id, path: args.path.trim() });
+    } else if (origRef.kind === 'user' && origRef.id === 'user' && typeof args.path === 'string' && args.path.trim()) {
+      push({ kind: 'user', id: 'user', path: args.path.trim() });
+    } else {
+      push(origRef);
+    }
+  }
+  if (!canonicalPrimaryPushed && Array.isArray(args?.targets)) {
+    for (const t of args.targets) push(t?.ref || t);
+  }
+  return refs;
+}
+
+function resolveRefAccess(platform, inbox, job, context, ref) {
+  if (ref.kind === 'conversation' && ref.id) {
+    const cloneConv = inbox.conversation(ref.id);
+    if (cloneConv && cloneConv.bot_id === job.conversation.bot_id) {
+      if (!cloneConv.space || cloneConv.space.kind !== 'room') return 'original';
+      const canParticipate = platform.canParticipateInSpace
+        ? platform.canParticipateInSpace(context.actor, cloneConv.space)
+        : platform.canReadSpace(context.actor, cloneConv.space, context);
+      return canParticipate ? 'original' : 'unavailable';
+    }
+  }
+  if (typeof platform.resolveRead === 'function') {
+    return platform.resolveRead(ref, context).access;
+  }
+  if (typeof platform.canReadReference === 'function') {
+    return platform.canReadReference(ref, context) ? 'original' : 'unavailable';
+  }
+  return 'original';
+}
+
 function canRestoreLocalReadCall(platform, inbox, job, context, localCall, currentViewRevision) {
   if (!localCall || localCall.run_id !== job.runId) return false;
   if (localCall.view_revision != null && currentViewRevision != null &&
@@ -114,19 +228,15 @@ function canRestoreLocalReadCall(platform, inbox, job, context, localCall, curre
       !job.canRetainAuthorizationView(localCall.view_revision, currentViewRevision)) {
     return false;
   }
-  const origRef = localCall.args?.ref;
-  if (!origRef || typeof origRef !== 'object') return true;
-  const resolvedRef = localCall.result?.execution_ref
-    || localCall.result?.ref
-    || (origRef.kind && typeof localCall.result?.id === 'string' ? { kind: origRef.kind, id: localCall.result.id } : origRef);
-  if (resolvedRef?.kind === 'conversation' && resolvedRef.id) {
-    const cloneConv = inbox.conversation(resolvedRef.id);
-    if (cloneConv && cloneConv.bot_id === job.conversation.bot_id) {
-      return !cloneConv.space || cloneConv.space.kind !== 'room' || platform.canReadSpace(context.actor, cloneConv.space, context);
-    }
-  }
-  if (typeof platform.canReadReference === 'function' && resolvedRef?.kind && resolvedRef?.id) {
-    return platform.canReadReference(resolvedRef, context);
+  const refs = Array.isArray(localCall.resolved_refs) && localCall.resolved_refs.length
+    ? localCall.resolved_refs
+    : extractReadRefs(localCall.args, localCall.result);
+  if (!refs.length) return localCall.tool === 'find' && (!Array.isArray(localCall.result?.items) || localCall.result.items.length === 0);
+  for (const ref of refs) {
+    const access = resolveRefAccess(platform, inbox, job, context, ref);
+    if (access === 'unavailable') return false;
+    // Prevent restoring an original-tier result if caller access was downgraded to view-only!
+    if (localCall.access_tier === 'original' && access === 'view') return false;
   }
   return true;
 }
@@ -154,13 +264,30 @@ function localObservation(engine, job, args, model, context, persisted) {
   // goes straight through this Bot's own local inbox without crossing platform boundaries.
   const selfCloneConv = name === 'read' && args.ref?.kind === 'conversation' && inbox.conversation(args.ref.id);
   if (selfCloneConv && selfCloneConv.bot_id === job.conversation.bot_id && engine.platform.runtime?.inspectCloneInternal) {
-    const directResult = engine.clean(engine.platform.runtime.inspectCloneInternal(inbox, selfCloneConv, args));
-    inbox.store.putRecord(R.call, { ...persisted, state: 'completed', result: directResult, finished_at: now() });
-    return toolObservation(id, directResult, false, toolObservationLimitFor(model?.contextWindow));
+    const allowedClone = !selfCloneConv.space || selfCloneConv.space.kind !== 'room' || (
+      engine.platform.canParticipateInSpace
+        ? engine.platform.canParticipateInSpace(context.actor, selfCloneConv.space)
+        : engine.platform.canReadSpace(context.actor, selfCloneConv.space, context)
+    );
+    if (allowedClone) {
+      const directResult = engine.clean(engine.platform.runtime.inspectCloneInternal(inbox, selfCloneConv, args));
+      inbox.store.putRecord(R.call, {
+        ...persisted,
+        resolved_refs: [{ kind: 'conversation', id: selfCloneConv.id }],
+        local_call_rehydrated: true,
+        state: 'completed',
+        result: directResult,
+        finished_at: now(),
+      });
+      return toolObservation(id, directResult, false, toolObservationLimitFor(model?.contextWindow));
+    }
   }
   if (name === 'read' && args.ref?.kind === 'call' && typeof args.ref.id === 'string') {
     const localReadCall = findLocalReadCall(inbox, runId, args.ref.id);
     if (localReadCall && canRestoreLocalReadCall(engine.platform, inbox, job, context, localReadCall, currentViewRevision)) {
+      const inheritedRefs = Array.isArray(localReadCall.resolved_refs)
+        ? localReadCall.resolved_refs
+        : extractReadRefs(localReadCall.args, localReadCall.result);
       const directResult = engine.clean({
         kind: 'call',
         id: localReadCall.id,
@@ -169,7 +296,15 @@ function localObservation(engine, job, args, model, context, persisted) {
         ...(localReadCall.args ? { args: localReadCall.args } : {}),
         result: localReadCall.result,
       });
-      inbox.store.putRecord(R.call, { ...persisted, state: 'completed', result: directResult, finished_at: now() });
+      inbox.store.putRecord(R.call, {
+        ...persisted,
+        resolved_refs: inheritedRefs,
+        ...(localReadCall.access_tier ? { access_tier: localReadCall.access_tier } : {}),
+        local_call_rehydrated: true,
+        state: 'completed',
+        result: directResult,
+        finished_at: now(),
+      });
       return toolObservation(id, directResult, false, toolObservationLimitFor(model?.contextWindow));
     }
   }
@@ -300,7 +435,7 @@ function hasFreshUserOrWakeupInput(job) {
   return [...ids].sort().join('|');
 }
 
-function checkDuplicateRead(engine, job, args, model, persisted) {
+function checkDuplicateRead(engine, job, args, model, context, persisted) {
   if (persisted.tool !== 'read') return null;
   const sig = normalizeReadSignature(args);
   if (!sig) return null;
@@ -312,6 +447,15 @@ function checkDuplicateRead(engine, job, args, model, persisted) {
     // New user prompt / wakeup / inbound event arrived — allow fresh read cleanly.
     cache.delete(sig);
     return null;
+  }
+  // Live re-verification of read permission & tier BEFORE reusing cached read (even if file/task version is unchanged!).
+  const refs = extractReadRefs(args, entry.result);
+  for (const ref of refs) {
+    const liveAccess = resolveRefAccess(engine.platform, job.inbox, job, context, ref);
+    if (liveAccess === 'unavailable' || (entry.accessTier === 'original' && liveAccess === 'view')) {
+      cache.delete(sig);
+      return null;
+    }
   }
   const liveVer = liveReadVersion(engine.platform, args);
   // Only reuse a cached read when BOTH stored and live versions are trustworthy (non-null) and identical.
@@ -346,7 +490,7 @@ function checkDuplicateRead(engine, job, args, model, persisted) {
   return toolObservation(persisted.id, coalesced, false, toolObservationLimitFor(model?.contextWindow));
 }
 
-function recordCompletedRead(engine, job, args, callId, result, model, persisted) {
+function recordCompletedRead(engine, job, args, callId, result, model, context, persisted) {
   if (persisted.tool !== 'read') return null;
   const sig = normalizeReadSignature(args);
   if (!sig) return null;
@@ -354,9 +498,12 @@ function recordCompletedRead(engine, job, args, callId, result, model, persisted
   const cycleKey = hasFreshUserOrWakeupInput(job);
   const resVer = readResultVersion(args, result);
   const liveVer = liveReadVersion(engine.platform, args);
+  const primaryRefs = extractReadRefs(args, result);
+  const accessTier = primaryRefs.length ? resolveRefAccess(engine.platform, job.inbox, job, context, primaryRefs[0]) : 'original';
   const prev = cache.get(sig);
   if (prev && prev.cycleKey === cycleKey && resVer !== null && prev.resultVersion === resVer) {
     prev.repeatCount = (prev.repeatCount || 1) + 1;
+    prev.accessTier = accessTier;
     prev.lastAt = now();
     if (prev.repeatCount >= 3) {
       const reflected = (result && typeof result === 'object' && !Array.isArray(result))
@@ -375,6 +522,7 @@ function recordCompletedRead(engine, job, args, callId, result, model, persisted
       cycleKey,
       liveVersion: liveVer,
       resultVersion: resVer,
+      accessTier,
       repeatCount: 1,
       result,
       lastAt: now(),
@@ -408,7 +556,7 @@ export async function invokeTool(engine, job, name, modelCallId, args, signal, m
     recordToolProgress(engine, job, name, args);
     const local = localObservation(engine, job, args, model, context, persisted);
     if (local) return local;
-    const dedupRead = checkDuplicateRead(engine, job, args, model, persisted);
+    const dedupRead = checkDuplicateRead(engine, job, args, model, context, persisted);
     if (dedupRead) return dedupRead;
     const result = engine.clean(await engine.platform.invoke(name, args, {
       ...context,
@@ -425,11 +573,20 @@ export async function invokeTool(engine, job, name, modelCallId, args, signal, m
     const returnWaits = !readTools.has(name) && result?.call_id === id
       ? (result.wait_refs ?? []).filter(wait => ['waiting', 'pending_delivery', 'received'].includes(wait.status)) : [];
     const storedResult = slimLocalCallResult(name, id, result);
+    const completedRefs = readTools.has(name) ? extractReadRefs(args, result) : [];
+    const accessTier = completedRefs.length ? resolveRefAccess(engine.platform, inbox, job, context, completedRefs[0]) : undefined;
     inbox.store.transaction(() => {
-      inbox.store.putRecord(R.call, { ...persisted, state: returnWaits.length ? 'submitted' : 'completed', result: storedResult, finished_at: now() });
+      inbox.store.putRecord(R.call, {
+        ...persisted,
+        ...(accessTier ? { access_tier: accessTier } : {}),
+        ...(completedRefs.length ? { resolved_refs: completedRefs } : {}),
+        state: returnWaits.length ? 'submitted' : 'completed',
+        result: storedResult,
+        finished_at: now(),
+      });
       inbox.attachReturnWaits(context.origin.conversation_id, runId, returnWaits);
     });
-    const loopBroken = recordCompletedRead(engine, job, args, id, result, model, persisted);
+    const loopBroken = recordCompletedRead(engine, job, args, id, result, model, context, persisted);
     if (loopBroken) return loopBroken;
     return modelObservation(id, name, result, model);
   } catch (error) {

@@ -40,7 +40,10 @@ export function createFastReadGuard({ reader, bot, roomId, batch, controller }) 
     const currentBot = reader.platform.getBot(bot.id);
     if (!currentBot.enabled || currentBot.control?.control_version !== botVersion)
       throw runtimeFailure('bot_paused', 'The Bot is paused', 409);
-    if (!reader.platform.canReadSpace(actor, space, { actor }))
+    const canJoin = reader.platform.canParticipateInSpace
+    ? reader.platform.canParticipateInSpace(actor, space, { requireUnarchived: true })
+    : reader.platform.canReadSpace(actor, space);
+  if (!canJoin)
       throw runtimeFailure('access_revoked', 'Room access was revoked', 403);
     reader.platform.assertRunAllowed(context());
   };

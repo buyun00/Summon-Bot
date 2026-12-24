@@ -1392,8 +1392,9 @@ export class TensionSupervisorService {
     if (budget && !budget.allowed) return { allowed: false, reason: budget.code || 'daily_budget_exhausted' };
     const activeRuns = this.platform.runtime?.activeRuns?.() || [];
     const reflQuota = scheduler._reflectionQuotaState?.();
-    if (reflQuota?.quotaTight && activeRuns.length > 0) {
-      return { allowed: false, reason: 'foreground_quota_tight' };
+    // Active-project supervision only pauses during foreground contention when the shared tank is critically depleted (<=5% with no credits) or errored.
+    if (reflQuota?.quotaCritical && activeRuns.length > 0) {
+      return { allowed: false, reason: 'foreground_quota_critical' };
     }
     return { allowed: true };
   }
@@ -1426,7 +1427,7 @@ export class TensionSupervisorService {
       const readyAt = this.debounceReadyAt.get(roomId) || 0;
       if (!bypassGap && readyAt > nowMs) return false;
       const lastMs = parseIsoMs(rec.last_review_at);
-      const hasUrgent = readyAuto.some(t => t?.urgent);
+      const hasUrgent = readyAuto.some(t => t?.urgent || t?.kind === 'unread_messages_continuation' || t?.kind === 'correction_recheck');
       if (!bypassGap && !hasUrgent && lastMs > 0 && (nowMs - lastMs) < REVIEW_MIN_GAP_MS) return false;
       const admission = this.canDispatchAutonomous(nowMs, { reserveTokens: 8000 });
       if (!admission.allowed) return false;

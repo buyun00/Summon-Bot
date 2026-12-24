@@ -76,7 +76,9 @@ export class RunFailures {
     const latestRun = inbox.run(run.id);
     const { transportRetry, transientRetry, retry, retryAt } = retrySchedule(inbox, run, controller, error, code, latestRun);
     const roomRevoked = code === 'execution_not_found' && conversation.kind === 'room' &&
-      !this.platform.canReadSpace(botRef(bot.id), conversation.space);
+      (this.platform.canParticipateInSpace
+        ? !this.platform.canParticipateInSpace(botRef(bot.id), conversation.space, { requireUnarchived: true })
+        : !this.platform.canReadSpace(botRef(bot.id), conversation.space));
     const explicitInterrupt = controller.signal.aborted && controller.signal.reason?.code === 'execution_interrupted';
     const suppressReceipt = Boolean(controller.signal.reason?.suppressReceipt);
     const controlStopped = controller.signal.aborted && ['execution_paused', 'bot_paused', 'execution_interrupted'].includes(controller.signal.reason?.code);

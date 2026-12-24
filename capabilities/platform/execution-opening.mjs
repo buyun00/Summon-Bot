@@ -151,7 +151,17 @@ export function withSessionResources(executions, prepared, matBatch, context) {
         handoffLines.push(`- 尚未确定的选择：${packet.unsettled_choices.map(u => `${u.choice}[${u.status}]`).join('；')}`);
       }
       if (Array.isArray(packet.rejected_approaches) && packet.rejected_approaches.length) {
-        handoffLines.push(`- 已被否决/撤销的做法（避免重复，如与上游建议冲突以用户原话与否定记录为准）：${packet.rejected_approaches.map(r => `${r.choice || r.summary}${r.reason ? `(${r.reason})` : ''}`).join('；')}`);
+        handoffLines.push(`- 本目标/本群已否决或撤销的做法（请勿沿用，如与上游建议冲突以用户原话与否定记录为准）：${packet.rejected_approaches.map(r => `${r.choice || r.summary}${r.reason ? `(${r.reason})` : ''}`).join('；')}`);
+      }
+      const refCases = (Array.isArray(packet.related_cases) ? packet.related_cases : [])
+        .filter(rc => !(rc.room_id && rc.room_id === packet.room_id && packet.goal_id && rc.goal_id === packet.goal_id));
+      const refCounters = Array.isArray(packet.counterexamples) ? packet.counterexamples : [];
+      if (refCases.length || refCounters.length) {
+        const refSummary = [
+          ...refCounters.slice(0, 3).map(c => `[反例参考 ${c.origin?.room_name || c.origin?.room_id || '全局'}] ${c.subject}: ${c.proposition}`),
+          ...refCases.slice(0, 3).map(rc => `[历史案例参考 ${rc.origin?.room_name || rc.room_id || '跨群'}#${String(rc.id || '').slice(0, 8)}] ${rc.title}（${rc.terminal_status || rc.usability_status || 'ref'}${rc.rejected_versions?.length ? `，含 ${rc.rejected_versions.length} 条历史否决记录` : ''}）`),
+        ];
+        handoffLines.push(`- 可查阅的历史案例与反例参考（use:"reference"，非本目标自动禁令，须结合本群环境与版本独立判断，详情见快照或认知查询通道）：${refSummary.join('；')}`);
       }
       if (snap?.path) {
         handoffLines.push(`- 完整无截断一手原话与上下文快照：${snap.path}`);
@@ -199,13 +209,17 @@ export function piInput(executions, session, context, execInput) {
       goalRevision: session.goal_revision || linkedTask?.goal_revision || 1,
     });
     const snap = executions.platform.cognitionResolver.writeSessionSnapshotFile(session, packet);
-    if (packet.user_originals.length || packet.active_constraints.length || packet.unavailable_refs.length) {
+    if (packet.user_originals.length || packet.active_constraints.length || packet.rejected_approaches?.length || packet.unavailable_refs.length) {
       const origLines = packet.user_originals.map(u => `- [${u.message_id?.slice(0, 8)}] ${u.text}`);
-      const conLines = packet.active_constraints.map(c => `- ${c.text}`);
+      const conLines = packet.active_constraints.map(c => `- [${c.scope?.kind || 'task'}${c.origin?.room_name ? ` · 出处:${c.origin.room_name}` : ''}] ${c.text || c}`);
+      const rejLines = (packet.rejected_approaches || []).map(r => `- ${r.choice || r.summary}${r.reason ? `（${r.reason}）` : ''}`);
+      const refCount = (packet.related_cases?.length || 0) + (packet.counterexamples?.length || 0);
       const rawNote = [
         '[平台一手需求与生效约束]',
         ...(origLines.length ? ['用户原话：', ...origLines] : []),
-        ...(conLines.length ? ['当前生效约束：', ...conLines] : []),
+        ...(conLines.length ? ['当前生效约束（use:"effective"）：', ...conLines] : []),
+        ...(rejLines.length ? ['本目标已否决做法（请勿沿用）：', ...rejLines] : []),
+        ...(refCount ? [`历史参考目录（use:"reference"，非当前禁令，按需 read 查原件）：相关案例 ${packet.related_cases?.length || 0} 条、反例 ${packet.counterexamples?.length || 0} 条。`] : []),
         ...(packet.attachments.has_more ? [`附件分页：共 ${packet.attachments.total} 项（当前批次 ${packet.attachments.items.length} 项），剩余项可按需查阅，勿跳过后宣称已核对。`] : []),
         ...(packet.unavailable_refs.length ? [`不可读材料：${packet.unavailable_refs.map(u => `${u.kind}:${u.id || u.path}(${u.reason})`).join('、')}`] : []),
         ...(snap?.path ? [`完整一手原话快照文件：${snap.path}`] : []),

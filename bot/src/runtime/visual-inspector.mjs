@@ -133,6 +133,9 @@ function pickInspectionThinking(model) {
 function makeVisualCanReadRef(platform, context) {
   return ref => {
     if (!ref || typeof ref !== 'object') return false;
+    if (typeof platform.canReadReference === 'function') {
+      return Boolean(platform.canReadReference(ref, context));
+    }
     if (ref.kind === 'file' && ref.id) return Boolean(platform.files?.canRead?.(ref.id, context));
     if (ref.kind === 'workspace_file' && ref.workspace_id) {
       try { return Boolean(platform.projects?.fileAccess?.({ kind: 'workspace', id: ref.workspace_id }, context, false)); }
@@ -142,11 +145,22 @@ function makeVisualCanReadRef(platform, context) {
   };
 }
 
+function makeVisualCanReadRoom(platform, context) {
+  return rid => {
+    if (!rid) return true;
+    if (typeof platform.canReadRoomHistory === 'function') {
+      return Boolean(platform.canReadRoomHistory(context.actor, { kind: 'room', id: rid }));
+    }
+    return Boolean(platform.canReadSpace?.(context.actor, { kind: 'room', id: rid }, context));
+  };
+}
+
 async function loadTargetForInspection(platform, rawTarget, context, resizeOpts) {
   const files = platform.files;
   if (!files) reject('files_unavailable', 'File service is unavailable', 503);
   const label = typeof rawTarget?.label === 'string' && rawTarget.label.trim() ? rawTarget.label.trim() : null;
   const canReadRef = makeVisualCanReadRef(platform, context);
+  const canReadRoom = makeVisualCanReadRoom(platform, context);
 
   if (rawTarget?.kind === 'workspace_file' || (rawTarget?.kind === 'workspace' && typeof rawTarget?.path === 'string')) {
     const wsId = rawTarget.workspace_id || rawTarget.id;
@@ -181,9 +195,10 @@ async function loadTargetForInspection(platform, rawTarget, context, resizeOpts)
       const priorNotes = getVisualShelfSummary(platform.store, assetKey, {
         currentMtimeMs: mtimeMs,
         currentRevision: collected.revision,
-        limit: 2,
+        limit: 3,
         roomId: callerRoomId,
         canReadRef,
+        canReadRoom,
       });
       return {
         ok: true,
@@ -234,9 +249,10 @@ async function loadTargetForInspection(platform, rawTarget, context, resizeOpts)
       const priorNotes = getVisualShelfSummary(platform.store, assetKey, {
         currentMtimeMs: mtimeMs,
         currentRevision: projection.revision || 1,
-        limit: 2,
+        limit: 3,
         roomId: callerRoomId,
         canReadRef,
+        canReadRoom,
       });
       return {
         ok: true,
@@ -455,6 +471,10 @@ export async function inspectVisual(runtime, args, context) {
       comparedWith,
       targetRefs: allTargetRefs,
     });
+    try {
+      const savedShelf = platform.store.get(visualShelfRecords, item.assetKey);
+      if (savedShelf) platform.cognitionStore?.indexVisualNote?.(savedShelf);
+    } catch {}
   }
 
   return {

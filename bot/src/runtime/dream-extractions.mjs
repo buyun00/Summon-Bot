@@ -75,6 +75,8 @@ export function applyPromptAndIdeaClosures(dream, roomId, parsed, openPrompts, o
 export function applyCognitionExtractions(dream, roomId, parsed, candidates, throughMessage, { roomStopped = false } = {}) {
   if (!dream.platform.cognitionStore || !parsed) return;
   const resolveBatchMessage = createMessageResolver(dream, roomId, candidates);
+  const roomRec = roomId ? dream.platform.store?.get?.('rooms', roomId) : null;
+  const isPrivateDirectRoom = Boolean(roomRec && roomRec.mode === 'direct');
 
   if (Array.isArray(parsed.cognition_claims)) {
     for (const item of parsed.cognition_claims) {
@@ -85,6 +87,7 @@ export function applyCognitionExtractions(dream, roomId, parsed, candidates, thr
         const isUserSender = Boolean(verifiedMsg && verifiedMsg.roomId === roomId && verifiedMsg.senderId === 'user');
         const isDelegatedUserMsg = Boolean(isUserSender && verifiedMsg.delegatedBy);
         const isDirectUserMsg = Boolean(isUserSender && !isDelegatedUserMsg);
+        const isPrivateSource = isPrivateDirectRoom || Boolean(verifiedMsg?.card?.private_to_user);
         const evRef = [{
           source_kind: isDirectUserMsg ? 'user_message' : (isDelegatedUserMsg ? 'delegated_user_message' : 'external_event'),
           source_id: isUserSender ? verifiedMsg.id : `dream:${roomId}:${throughMessage.id}`,
@@ -95,16 +98,19 @@ export function applyCognitionExtractions(dream, roomId, parsed, candidates, thr
         const rawClaimType = item.claim_type || 'fact';
         const effectiveClaimType = (rawClaimType === 'instruction' && !isDirectUserMsg) ? 'hypothesis' : rawClaimType;
         const isNeg = item.polarity === 'negative' || effectiveClaimType === 'counterexample';
-        const effectiveScope = (item.scope === 'global' && isDirectUserMsg) ? { kind: 'global', id: null } : { kind: 'room', id: roomId };
-        const effectiveVisibility = (item.scope === 'global' && isDirectUserMsg) ? 'shared_signal' : 'domain_private';
+        // Keep applicability scope strictly separate from cross-room readability!
+        const effectiveScope = (item.scope === 'global' && isDirectUserMsg && !isPrivateSource)
+          ? { kind: 'global', id: null }
+          : { kind: 'room', id: roomId };
         dream.platform.cognitionStore.upsertClaim({
           claim_type: effectiveClaimType,
           subject: item.subject,
           proposition: item.proposition,
           scope: effectiveScope,
           source_room_id: roomId,
-          visibility: effectiveVisibility,
-          allowed_reuse: item.scope === 'global' && isDirectUserMsg,
+          visibility: isPrivateSource ? 'domain_private' : 'shared_signal',
+          ...(isPrivateSource ? { explicit_private: true } : {}),
+          allowed_reuse: !isPrivateSource,
           capability_tags: Array.isArray(item.capability_tags) ? item.capability_tags : [],
           ...(isNeg ? { negative_evidence: evRef } : { positive_evidence: evRef }),
         });
@@ -112,6 +118,7 @@ export function applyCognitionExtractions(dream, roomId, parsed, candidates, thr
           signal_type: isNeg ? 'counterexample_claim' : 'cognition_claim',
           source_id: `claim:${roomId}:${item.subject}`,
           room_id: roomId,
+          visibility: isPrivateSource ? 'domain_private' : 'shared_signal',
           summary: `${item.subject}: ${item.proposition}`,
           capability_tags: Array.isArray(item.capability_tags) ? item.capability_tags : [],
         });
@@ -126,11 +133,13 @@ export function applyCognitionExtractions(dream, roomId, parsed, candidates, thr
         const qMsg = resolveBatchMessage(q.source_message_id);
         const hasNewIndependentEvidence = Boolean(qMsg && qMsg.roomId === roomId);
         const isDirectUserCorrection = Boolean(hasNewIndependentEvidence && qMsg.senderId === 'user' && !qMsg.delegatedBy);
+        const isPrivateQuestion = isPrivateDirectRoom || Boolean(qMsg?.card?.private_to_user);
         const savedQ = dream.platform.cognitionStore.upsertOpenQuestion({
           decision_impact: q.decision_impact,
           unresolved_reason: q.unresolved_reason || '',
           room_id: roomId,
-          visibility: 'domain_private',
+          visibility: isPrivateQuestion ? 'domain_private' : 'shared_signal',
+          ...(isPrivateQuestion ? { explicit_private: true } : {}),
           capability_tags: Array.isArray(q.capability_tags) ? q.capability_tags : [],
           explicit_correction: Boolean(q.explicit_correction && isDirectUserCorrection),
           bump_evidence: hasNewIndependentEvidence,
@@ -140,6 +149,7 @@ export function applyCognitionExtractions(dream, roomId, parsed, candidates, thr
             signal_type: 'open_question',
             source_id: `oq:${savedQ.id}:v${savedQ.evidence_version || 1}`,
             room_id: roomId,
+            visibility: isPrivateQuestion ? 'domain_private' : 'shared_signal',
             summary: q.decision_impact,
             capability_tags: Array.isArray(q.capability_tags) ? q.capability_tags : [],
           });

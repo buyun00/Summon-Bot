@@ -87,16 +87,24 @@ export function scanCrossRoomPromotionTags(scheduler, nowMs = Date.now()) {
   };
 
   try {
+    const isPrivateSource = (rec, roomId) => {
+      if (rec?.private_to_user === true || rec?.explicit_private === true || rec?.result_access === 'revoked') return true;
+      if (roomId) {
+        const room = scheduler.platform.store?.get?.('rooms', roomId);
+        if (room && room.mode === 'direct') return true;
+      }
+      return false;
+    };
     const claims = scheduler.cognitionStore.listClaims?.({ status: 'active' }) || [];
     for (const c of claims) {
       const isCounter = c.claim_type === 'counterexample' || (Array.isArray(c.negative_evidence) && c.negative_evidence.length > 0);
       if (!isCounter || !Array.isArray(c.capability_tags) || !c.capability_tags.length) continue;
       const ts = Date.parse(c.updated_at || c.created_at || 0) || 0;
       const roomId = c.source_room_id || (c.scope?.kind === 'room' ? c.scope.id : null);
-      const reusable = c.allowed_reuse === true || c.visibility === 'shared_signal';
+      if (isPrivateSource(c, roomId)) continue;
       const caseKey = roomId ? `room_claims:${roomId}` : `claim:${c.id}`;
       for (const tag of c.capability_tags) {
-        addHit(tag, roomId, caseKey, reusable ? c.proposition : null, ts);
+        addHit(tag, roomId, caseKey, c.proposition, ts);
       }
     }
     const cases = scheduler.cognitionStore.listWorkCases?.({ limit: 80 }) || [];
@@ -104,10 +112,10 @@ export function scanCrossRoomPromotionTags(scheduler, nowMs = Date.now()) {
       const hasSignal = (Number(wc.repair_count) || 0) >= 2
         || (Array.isArray(wc.user_feedback) && wc.user_feedback.some(f => f?.polarity === 'correction' || f?.polarity === 'negative'));
       if (!hasSignal || !Array.isArray(wc.capability_tags) || !wc.capability_tags.length) continue;
+      if (isPrivateSource(wc, wc.room_id)) continue;
       const ts = Date.parse(wc.updated_at || wc.created_at || 0) || 0;
-      const reusable = wc.visibility === 'shared_signal';
       for (const tag of wc.capability_tags) {
-        addHit(tag, wc.room_id || null, `case:${wc.id}`, reusable ? wc.title : null, ts);
+        addHit(tag, wc.room_id || null, `case:${wc.id}`, wc.title, ts);
       }
     }
   } catch {

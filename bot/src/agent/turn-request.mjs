@@ -106,6 +106,81 @@ export async function prepareRequest(turn, request, compress) {
   } catch (error) { turn.failure = error; throw error; }
 }
 
+function isTranscriptReadRevoked(job, call) {
+  if (!call || !['read', 'inspect_visual', 'find'].includes(call.tool) || typeof job?.canReadReference !== 'function') return false;
+  const refs = [];
+  if (Array.isArray(call.resolved_refs)) {
+    for (const r of call.resolved_refs) {
+      if (r && typeof r === 'object' && r.kind && r.kind !== 'conversation') refs.push(r);
+    }
+    if (!refs.length && call.local_call_rehydrated === true) return false;
+  } else if (call.local_call_rehydrated === true) {
+    return false;
+  } else {
+    let hasCanonical = false;
+    const res = call.result;
+    const origRef = call.args?.ref;
+    if (res && typeof res === 'object') {
+      if (res.execution_ref && res.execution_ref.kind !== 'conversation') { refs.push(res.execution_ref); hasCanonical = true; }
+      if (res.ref && typeof res.ref === 'object' && res.ref.kind !== 'conversation') {
+        if (res.ref.kind === 'workspace' && res.ref.id && (res.path || call.args?.path)) {
+          refs.push({ kind: 'workspace_file', workspace_id: res.ref.id, path: String(res.path || call.args.path).trim() });
+        } else if (res.ref.kind === 'user' && res.ref.id === 'user' && (res.path || call.args?.path)) {
+          refs.push({ kind: 'user', id: 'user', path: String(res.path || call.args.path).trim() });
+        } else {
+          refs.push(res.ref);
+        }
+        hasCanonical = true;
+      }
+      if (!hasCanonical && origRef?.kind && typeof res.id === 'string' && res.id && origRef.kind !== 'workspace' && origRef.kind !== 'conversation') {
+        refs.push({ kind: origRef.kind, id: res.id });
+        hasCanonical = true;
+      }
+      if (Array.isArray(res.targets) && res.targets.length) {
+        for (const t of res.targets) {
+          const inner = t?.ref || t;
+          if (inner && typeof inner === 'object' && inner.kind) refs.push(inner);
+        }
+        hasCanonical = true;
+      }
+      if (Array.isArray(res.source_refs)) {
+        for (const s of res.source_refs) refs.push(s);
+      }
+      if (Array.isArray(res.items)) {
+        for (const item of res.items) {
+          if (item?.ref && typeof item.ref === 'object' && item.ref.kind !== 'conversation') refs.push(item.ref);
+          if (Array.isArray(item?.target_refs)) {
+            for (const tr of item.target_refs) refs.push(tr);
+          }
+        }
+      }
+    }
+    if (!hasCanonical && origRef && typeof origRef === 'object') {
+      if (origRef.kind === 'workspace' && origRef.id && typeof call.args?.path === 'string' && call.args.path.trim()) {
+        refs.push({ kind: 'workspace_file', workspace_id: origRef.id, path: call.args.path.trim() });
+      } else if (origRef.kind === 'user' && origRef.id === 'user' && typeof call.args?.path === 'string' && call.args.path.trim()) {
+        refs.push({ kind: 'user', id: 'user', path: call.args.path.trim() });
+      } else if (origRef.kind && origRef.id && origRef.kind !== 'conversation') {
+        refs.push(origRef);
+      }
+    }
+    if (!hasCanonical && Array.isArray(call.args?.targets)) {
+      for (const t of call.args.targets) {
+        const inner = t?.ref || t;
+        if (inner && typeof inner === 'object' && inner.kind) refs.push(inner);
+      }
+    }
+  }
+  for (const ref of refs) {
+    try {
+      if (!job.canReadReference(ref)) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
 function collectRequestInputs(turn) {
   const { inbox, runId, job, conversation, engine, refreshToolProgress } = turn;
   const rawTranscript = inbox.transcript(runId);
@@ -123,7 +198,17 @@ function collectRequestInputs(turn) {
       message.origin_event_ids?.every(id => isPublicEvent(inbox.event(id)))));
   const runCalls = inbox.calls(runId);
   const callByModelId = new Map(runCalls.map(call => [call.model_call_id, call]));
-  const sameRun = repairRun(localMessages, runCalls);
+  const repairedRun = repairRun(localMessages, runCalls);
+  // Live revocation sweep on retained toolResult messages (even when view_revision did not change!):
+  const sameRun = repairedRun.map(msg => {
+    if (msg?.role !== 'toolResult' || !msg.toolCallId) return msg;
+    const matchedCall = callByModelId.get(msg.toolCallId);
+    if (!isTranscriptReadRevoked(job, matchedCall)) return msg;
+    return {
+      ...msg,
+      content: [{ type: 'text', text: JSON.stringify({ result_access: 'revoked', note: '此资源读权已撤回，原内容不再提供。' }) }],
+    };
+  });
   const seen = new Set(sameRun.flatMap(message => message.origin_event_ids || []));
   const sentForkPublicIds = new Set(sameRun.filter(message => message.fork_public_event).map(message => message.public_event_id));
   const sameRunToolCallIds = new Set(sameRun.filter(message => message.role === 'toolResult').map(message => message.toolCallId));

@@ -1,16 +1,15 @@
 import { reject } from './contract.mjs';
 import { isDreamTension } from './attention-signals.mjs';
-import { resolveRoomId, resolveBotId } from './field-scope.mjs';
+import { resolveRoomId, resolveBotId, assertRoomActionAuthority, assertTensionMutationAuthority } from './field-scope.mjs';
 import { proposeDecision, objectDecision, decisionFeedback } from './field-decisions.mjs';
 import { registerWatch, clearWatch, setTemporaryFocus, clearTemporaryFocus, setRoomHorizon } from './field-focus.mjs';
 import { draftMandate, listMandates, prepareExperiment, completeExperiment } from './field-experiments.mjs';
 import { registerSubscription, cancelSubscription, setWaitCondition } from './field-subscriptions.mjs';
 
-function postTension(platform, args, actor) {
+function postTension(platform, args, context) {
+  const actor = context.actor;
   const roomId = resolveRoomId(args.room_id);
-  if (roomId && actor.kind === 'bot' && !platform.roomMembers(roomId).includes(actor.id)) {
-    reject('field_forbidden', 'Cannot post a room-scoped tension to a Room you are not a member of', 403);
-  }
+  if (roomId) assertRoomActionAuthority(platform, roomId, context);
   const originMsgId = args.origin_message_id ? (typeof args.origin_message_id === 'string' ? args.origin_message_id : args.origin_message_id.id) : null;
   return platform.field.postTension({
     domain: args.domain,
@@ -37,11 +36,10 @@ function postTension(platform, args, actor) {
   }, actor);
 }
 
-function recordIdea(platform, args, actor) {
+function recordIdea(platform, args, context) {
+  const actor = context.actor;
   const ideaRoomId = resolveRoomId(args.room_id);
-  if (ideaRoomId && actor.kind === 'bot' && !platform.roomMembers(ideaRoomId).includes(actor.id)) {
-    reject('field_forbidden', 'Cannot record a room-scoped idea to a Room you are not a member of', 403);
-  }
+  if (ideaRoomId) assertRoomActionAuthority(platform, ideaRoomId, context);
   const saved = platform.field.recordIdea({
     domain: args.domain || 'team.reflect',
     room_id: ideaRoomId,
@@ -62,8 +60,8 @@ function recordIdea(platform, args, actor) {
 export function manageField(platform, args, context) {
   const action = args.action;
   const actor = context.actor;
-  if (action === 'post') return postTension(platform, args, actor);
-  if (action === 'record_idea') return recordIdea(platform, args, actor);
+  if (action === 'post') return postTension(platform, args, context);
+  if (action === 'record_idea') return recordIdea(platform, args, context);
   if (action === 'signal') {
     return platform.field.updateRecentPulse({
       tag: args.tag || args.subject,
@@ -82,10 +80,10 @@ export function manageField(platform, args, context) {
   if (action === 'draft_mandate') return draftMandate({ platform, args, context, actor });
   if (action === 'list_mandates') return listMandates({ platform, args, context, actor });
   if (action === 'prepare_experiment') return prepareExperiment({ platform, args, context, actor });
-  if (action === 'complete_experiment') return completeExperiment(platform, args, actor);
+  if (action === 'complete_experiment') return completeExperiment(platform, args, context);
   if (action === 'register_subscription') return registerSubscription({ platform, args, context, actor });
   if (action === 'cancel_subscription') return cancelSubscription({ platform, args, context, actor });
-  if (action === 'set_wait_condition') return setWaitCondition(args, platform, actor);
+  if (action === 'set_wait_condition') return setWaitCondition(args, platform, context);
   if (action === 'instruct_supervisor') {
     const targetRoomId = resolveRoomId(args.room_id);
     return platform.tensionSupervisor.instructSupervisor({
@@ -97,19 +95,24 @@ export function manageField(platform, args, context) {
       sourceMessageId: args.origin_message_id || args.message_id || null,
     });
   }
-  return manageTension({ args, action, platform, actor });
+  return manageTension({ args, action, platform, context, actor });
 }
 
-function manageTension({ args, action, platform, actor }) {
+function manageTension({ args, action, platform, context, actor }) {
   const targetId = args.id || args.tension_id;
   if (!targetId) reject('invalid_arguments', `action "${action}" requires tension id`);
   const target = platform.field.getTension(targetId);
-  if (!target || !platform.field.canReadTension(target, actor, platform)) {
+  if (!target) {
     reject('tension_not_found', `Tension not found: ${targetId}`, 404);
   }
   if (isDreamTension(target) && actor?.kind !== 'platform') {
     reject('dream_tension_forbidden', 'Background Dream tensions are managed exclusively by the platform RoomDreamer and cannot be claimed, resolved, or dismissed by foreground actors.', 403);
   }
+  const requiresActiveRoom = ['claim_delivery', 'transfer_delivery', 'claim_step', 'contribute_step'].includes(action);
+  assertTensionMutationAuthority(platform, target, context, {
+    requireUnarchived: true,
+    requireNotStopped: requiresActiveRoom,
+  });
   if (action === 'claim_delivery') return platform.field.claimDelivery(target.id, args.revision, actor);
   if (action === 'release_delivery') return platform.field.releaseDelivery(target.id, args.revision, actor);
   if (action === 'transfer_delivery') {

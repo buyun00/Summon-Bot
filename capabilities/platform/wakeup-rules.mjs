@@ -1,8 +1,12 @@
 import { assertRevision, idOf, identity, reject, sameIdentity, sameRef } from './contract.mjs';
 import { wakeupRecords, roomBaseId, roomMembers, platformAuthor, publicWakeup, dedupeKeyFor } from './delivery-records.mjs';
 
+const ROOM_SCOPED_EVENT_TYPES = new Set(['message', 'work.tool', 'file.revised', 'call.receipt']);
+
 function ruleUsable(store, rule, botId) {
-  return (!rule.room || roomMembers(store, rule.room).includes(botId));
+  if (rule.room && !roomMembers(store, rule.room).includes(botId)) return false;
+  if (rule.scope?.kind === 'room' && !roomMembers(store, rule.scope.id).includes(botId)) return false;
+  return true;
 }
 
 function matchesEventRef(store, ref, event) {
@@ -30,9 +34,23 @@ function validateWakeup(store, canReadReference, args, context, botId, current) 
   }
   if (rule.room) {
     rule.room = idOf(rule.room, 'room');
-    if (!roomMembers(store, rule.room).includes(context.actor.id) || !ruleUsable(store, rule, botId)) {
+    const targetRoom = store.get('rooms', rule.room);
+    if (!targetRoom) reject('wakeup_forbidden', 'Room is unavailable for this Wakeup', 403);
+    if (targetRoom.archivedAt) reject('room_archived', 'Cannot configure a Wakeup on an archived Room', 409);
+    if ((context.actor.kind !== 'user' && !roomMembers(store, rule.room).includes(context.actor.id)) || !ruleUsable(store, rule, botId)) {
       reject('wakeup_forbidden', 'Room membership is required for this Wakeup', 403);
     }
+  }
+  if (rule.scope?.kind === 'room') {
+    const scopeRoom = store.get('rooms', rule.scope.id);
+    if (!scopeRoom) reject('wakeup_forbidden', 'Scope Room is unavailable for this Wakeup', 403);
+    if (scopeRoom.archivedAt) reject('room_archived', 'Cannot configure a Wakeup scoped to an archived Room', 409);
+    if ((context.actor.kind !== 'user' && !roomMembers(store, rule.scope.id).includes(context.actor.id)) || !ruleUsable(store, rule, botId)) {
+      reject('wakeup_forbidden', 'Room membership is required for this Wakeup scope', 403);
+    }
+  }
+  if (rule.kind === 'event' && ROOM_SCOPED_EVENT_TYPES.has(rule.type) && !rule.room && !rule.scope && !rule.ref) {
+    reject('invalid_wakeup', 'Room-scoped event Wakeups require an explicit room, scope, or target ref binding');
   }
   if (rule.author) rule.author = rule.author === 'platform' || sameIdentity(rule.author, platformAuthor) ? platformAuthor : identity(rule.author);
   if (current && (current.rule.kind !== rule.kind || rule.kind === 'room_base' && current.rule.room !== rule.room)) {
@@ -179,7 +197,22 @@ export class WakeupRules {
       }
       return rule.mode === 'all' || event.mentions?.includes(bot_id) || event.replyAuthorId === bot_id;
     }
-    return rule.type === event.type && (!rule.room || event.roomId === rule.room || sameRef(event.space, { kind: 'room', id: rule.room })) &&
-      (!rule.author || sameIdentity(event.author, rule.author)) && (!rule.ref || matchesEventRef(this.store, rule.ref, event));
+    if (rule.type !== event.type) return false;
+    if (rule.author && !sameIdentity(event.author, rule.author)) return false;
+    const eventRoomId = event.roomId || (event.space?.kind === 'room' ? event.space.id : null);
+    if (eventRoomId && this.store.get('rooms', eventRoomId)?.archivedAt) return false;
+    if (rule.room) {
+      if (eventRoomId !== rule.room) return false;
+    } else if (rule.scope) {
+      if (rule.scope.kind === 'room') {
+        if (eventRoomId !== rule.scope.id || !roomMembers(this.store, rule.scope.id).includes(bot_id)) return false;
+      } else if (!sameRef(rule.scope, event.space) && !sameRef(rule.scope, event.target) && !sameRef(rule.scope, event.ref)) {
+        return false;
+      }
+    } else if (!rule.ref) {
+      // An empty room on a non-room_base event rule NEVER acts as a global wildcard across rooms.
+      if (eventRoomId || ROOM_SCOPED_EVENT_TYPES.has(event.type)) return false;
+    }
+    return !rule.ref || matchesEventRef(this.store, rule.ref, event);
   }
 }

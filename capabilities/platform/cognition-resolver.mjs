@@ -1,5 +1,5 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { claimRecords, cleanShort } from './cognition-store.mjs';
 import { reject } from './contract.mjs';
@@ -35,32 +35,73 @@ export class CognitionResolver {
     return Array.isArray(room.members) && room.members.includes(actor.id);
   }
 
-  canAccessClaim(claim, { actor, roomId = null, allowCrossRoom = true } = {}) {
-    if (!claim || claim.status !== 'active') return false;
-    const srcRoom = claim.source_room_id || (claim.scope?.kind === 'room' ? claim.scope.id : null);
-    if (srcRoom && !this.canActorReadRoom(actor, srcRoom)) return false;
-    if (srcRoom && roomId && srcRoom !== roomId) {
-      if (!allowCrossRoom) return false;
-      if (claim.visibility !== 'shared_signal' && !claim.allowed_reuse) return false;
+  canActorReadRoomHistory(actor, roomId) {
+    if (!roomId) return true;
+    if (!actor || actor.kind === 'user' || actor.kind === 'platform') return true;
+    if (this.platform.canReadRoomHistory) {
+      return this.platform.canReadRoomHistory(actor, { kind: 'room', id: roomId });
     }
-    return true;
+    const room = this.platform.store.get('rooms', roomId);
+    if (!room) return false;
+    if (Array.isArray(room.members) && room.members.includes(actor.id)) return true;
+    return actor.kind === 'bot' && room.mode === 'group';
   }
 
-  canAccessWorkCase(wc, { actor, roomId = null, allowCrossRoom = true } = {}) {
-    if (!wc || wc.deleted) return false;
-    if (wc.room_id && !this.canActorReadRoom(actor, wc.room_id)) {
-      return wc.visibility === 'shared_signal' && allowCrossRoom;
+  isRoomPrivateDirect(roomId) {
+    if (!roomId) return false;
+    const room = this.platform.store.get('rooms', roomId);
+    return Boolean(room && room.mode === 'direct');
+  }
+
+  roomOriginMeta(roomId, actor = null) {
+    if (!roomId) return null;
+    const room = this.platform.store.get('rooms', roomId);
+    if (!room) return { room_id: roomId, archived: false };
+    if (actor && !this.canActorReadRoomHistory(actor, roomId)) return null;
+    return {
+      room_id: room.id,
+      ...(room.name ? { room_name: room.name } : {}),
+      archived: Boolean(room.archivedAt),
+    };
+  }
+
+  #isRestrictedClaimForActor(claim, actor) {
+    if (!claim) return true;
+    if (actor?.kind === 'user' || actor?.kind === 'platform') return false;
+    if (claim.private_to_user === true || claim.explicit_private === true || claim.result_access === 'revoked') return true;
+    const srcRoom = claim.source_room_id || (claim.scope?.kind === 'room' ? claim.scope.id : null);
+    if (srcRoom && !this.canActorReadRoomHistory(actor, srcRoom)) return true;
+    // Enforce per-dependency revocation for multi-image / derived claims!
+    if (Array.isArray(claim.source_refs) && claim.source_refs.length && this.platform.canReadReference) {
+      for (const depRef of claim.source_refs) {
+        if (!this.platform.canReadReference(depRef, { actor })) return true;
+      }
     }
-    if (wc.room_id && roomId && wc.room_id !== roomId) {
-      // Being a member of both rooms does NOT allow leaking private room work cases across rooms!
-      return allowCrossRoom && (wc.visibility === 'shared_signal' || wc.allowed_reuse === true);
+    return false;
+  }
+
+  canAccessClaim(claim, { actor } = {}) {
+    if (!claim || claim.status !== 'active') return false;
+    return !this.#isRestrictedClaimForActor(claim, actor);
+  }
+
+  canAccessWorkCase(wc, { actor } = {}) {
+    if (!wc || wc.deleted) return false;
+    if (actor?.kind !== 'user' && actor?.kind !== 'platform') {
+      if (wc.private_to_user === true || wc.explicit_private === true || wc.result_access === 'revoked') return false;
+      if (wc.private_work === true && wc.owner_bot_id !== actor?.id) return false;
+      if (!wc.task_id && Array.isArray(wc.session_ids) && wc.session_ids.length === 1) {
+        const s = this.platform.store.get('platform-sessions', wc.session_ids[0]);
+        if (s?.private_work === true && s.owner?.id !== actor?.id && s.execution_actor?.id !== actor?.id) return false;
+      }
+      if (wc.room_id && !this.canActorReadRoomHistory(actor, wc.room_id)) return false;
     }
     return true;
   }
 
   // ==================== Instructions, Facts & Preferences (Section 5.1) ====================
 
-  resolveEffectiveInstructions({ actor = { kind: 'user', id: 'user' }, roomId = null, goalId = null, asOf = null } = {}) {
+  resolveEffectiveInstructions({ actor = { kind: 'user', id: 'user' }, roomId = null, goalId = null, projectId = null, asOf = null } = {}) {
     const asOfMs = asOf ? Date.parse(asOf) : null;
     const nowMs = asOfMs ?? Date.now();
     const all = this.cognitionStore.store.list(claimRecords).filter(c => {
@@ -68,30 +109,63 @@ export class CognitionResolver {
       if (!beforeCutoff(c.learned_at || c.created_at, asOfMs)) return false;
       if (c.valid_until && Date.parse(c.valid_until) <= nowMs) return false;
       if (c.valid_from && Date.parse(c.valid_from) > nowMs) return false;
-      if (!this.canAccessClaim(c, { actor, roomId })) return false;
-      // Scope applicability: global, matching room, or matching goal
+      // Rule applicability is decided by explicit scope, evidence, and validity — NOT by whether
+      // the source room is archived or joined. Only genuinely private/DM/revoked claims are restricted.
+      if (this.#isRestrictedClaimForActor(c, actor)) return false;
       if (c.scope?.kind === 'global') return true;
-      if (c.scope?.kind === 'room') return roomId && c.scope.id === roomId;
-      if (c.scope?.kind === 'goal') return goalId && c.scope.id === goalId;
+      if (c.scope?.kind === 'room') return Boolean(roomId && c.scope.id === roomId);
+      if (c.scope?.kind === 'goal') return Boolean(goalId && c.scope.id === goalId);
+      if (c.scope?.kind === 'project') return Boolean(projectId && c.scope.id === projectId);
       return false;
     });
 
-    // Specificity resolution: goal > room > global (local exception overrides same-subject global WITHOUT mutating global!)
-    const rankOf = c => (c.scope?.kind === 'goal' ? 3 : c.scope?.kind === 'room' ? 2 : 1);
+    const hasDirectUserEvidence = c => (c.positive_evidence || []).some(e =>
+      e && (e.source_kind === 'user_message' || e.source_kind === 'user_action'));
+    const rankOf = c => (c.scope?.kind === 'goal' ? 4 : c.scope?.kind === 'room' ? 3 : c.scope?.kind === 'project' ? 2 : 1);
+    // Evaluate broadest -> narrowest (and oldest -> newest within the same rank) so conflict resolution
+    // is strictly order-independent and a locked or user-bound broad rule can never be waived by iteration order.
+    const ordered = [...all].sort((a, b) =>
+      (rankOf(a) - rankOf(b))
+      || String(a.observed_at || a.updated_at || '').localeCompare(String(b.observed_at || b.updated_at || ''))
+      || String(a.id || '').localeCompare(String(b.id || '')));
     const bySubject = new Map();
-    for (const c of all) {
+    for (const c of ordered) {
       const subj = c.subject.toLowerCase();
       const prev = bySubject.get(subj);
-      if (!prev
-        || rankOf(c) > rankOf(prev)
-        || (rankOf(c) === rankOf(prev) && String(c.observed_at || c.updated_at || '') > String(prev.observed_at || prev.updated_at || ''))) {
+      if (!prev) {
+        bySubject.set(subj, c);
+        continue;
+      }
+      const prevRank = rankOf(prev);
+      const nextRank = rankOf(c);
+      const prevLocked = prev.overridable === false || prev.non_overridable === true;
+      const prevUserBound = hasDirectUserEvidence(prev);
+      const nextUserBound = hasDirectUserEvidence(c);
+      if (nextRank > prevRank) {
+        // Local exception overrides broader rule ONLY when broader rule allows override and
+        // an assistant-inferred narrower claim cannot silently waive a direct user hard rule.
+        if (prevLocked || (prevUserBound && !nextUserBound)) continue;
+        bySubject.set(subj, c);
+      } else if (nextRank === prevRank) {
+        if (prevUserBound && !nextUserBound) continue;
         bySubject.set(subj, c);
       }
     }
-    return [...bySubject.values()].sort((a, b) => rankOf(b) - rankOf(a));
+    return [...bySubject.values()]
+      .sort((a, b) => rankOf(b) - rankOf(a))
+      .map(c => {
+        const origin = this.roomOriginMeta(c.source_room_id || (c.scope?.kind === 'room' ? c.scope.id : null), actor);
+        return {
+          ...c,
+          ...(origin ? { origin } : {}),
+          use: 'effective',
+          ref: { kind: 'claim', id: c.id },
+          read_args: { ref: { kind: 'claim', id: c.id } },
+        };
+      });
   }
 
-  resolvePreferences({ actor = { kind: 'user', id: 'user' }, roomId = null, asOf = null } = {}) {
+  resolvePreferences({ actor = { kind: 'user', id: 'user' }, roomId = null, goalId = null, projectId = null, asOf = null } = {}) {
     const asOfMs = asOf ? Date.parse(asOf) : null;
     const nowMs = asOfMs ?? Date.now();
     return this.cognitionStore.store.list(claimRecords)
@@ -99,23 +173,38 @@ export class CognitionResolver {
         if (c.status !== 'active' || c.claim_type !== 'preference') return false;
         if (!beforeCutoff(c.learned_at || c.created_at, asOfMs)) return false;
         if (c.valid_until && Date.parse(c.valid_until) <= nowMs) return false;
-        return this.canAccessClaim(c, { actor, roomId });
+        if (c.valid_from && Date.parse(c.valid_from) > nowMs) return false;
+        return !this.#isRestrictedClaimForActor(c, actor);
       })
-      .map(c => ({
-        id: c.id,
-        subject: c.subject,
-        scope: c.scope,
-        visibility: c.visibility || (c.source_room_id ? 'domain_private' : 'shared_signal'),
-        allowed_reuse: c.allowed_reuse === true,
-        proposition: c.proposition,
-        estimate: c.bayesian?.unknown ? null : (c.bayesian?.estimate ?? c.confidence ?? null),
-        unknown: Boolean(c.bayesian?.unknown || c.confidence == null),
-        auto_apply_paused: Boolean(c.auto_apply_paused),
-        sample_bias: c.sample_bias || c.bayesian?.sample_bias || null,
-        positive_count: (c.positive_evidence || []).filter(e => e.independent !== false).length,
-        negative_count: (c.negative_evidence || []).filter(e => e.independent !== false).length,
-        consecutive_misses: c.consecutive_misses || 0,
-      }));
+      .map(c => {
+        const appliesToCurrent = c.scope?.kind === 'global'
+          || (c.scope?.kind === 'room' && Boolean(roomId && c.scope.id === roomId))
+          || (c.scope?.kind === 'goal' && Boolean(goalId && c.scope.id === goalId))
+          || (c.scope?.kind === 'project' && Boolean(projectId && c.scope.id === projectId));
+        const originRoomId = c.source_room_id || (c.scope?.kind === 'room' ? c.scope.id : null);
+        const origin = this.roomOriginMeta(originRoomId, actor);
+        return {
+          id: c.id,
+          revision: c.revision || 1,
+          subject: c.subject,
+          scope: c.scope,
+          ...(origin ? { origin } : {}),
+          applies_to_current: appliesToCurrent,
+          use: appliesToCurrent ? 'effective' : 'reference',
+          ref: { kind: 'claim', id: c.id },
+          read_args: { ref: { kind: 'claim', id: c.id } },
+          visibility: c.visibility || 'shared_signal',
+          allowed_reuse: c.allowed_reuse !== false,
+          proposition: c.proposition,
+          estimate: c.bayesian?.unknown ? null : (c.bayesian?.estimate ?? c.confidence ?? null),
+          unknown: Boolean(c.bayesian?.unknown || c.confidence == null),
+          auto_apply_paused: Boolean(c.auto_apply_paused),
+          sample_bias: c.sample_bias || c.bayesian?.sample_bias || null,
+          positive_count: (c.positive_evidence || []).filter(e => e.independent !== false).length,
+          negative_count: (c.negative_evidence || []).filter(e => e.independent !== false).length,
+          consecutive_misses: c.consecutive_misses || 0,
+        };
+      });
   }
 
   // ==================== Task-Scoped Retrieval A_task(m, q) (Section 5.2) ====================
@@ -149,10 +238,72 @@ export class CognitionResolver {
       const jsonPath = join(dir, `primary-source-packet-g${rev}.json`);
       const { _all_user_originals: _omit, ...serializable } = packet;
       writeFileSync(jsonPath, JSON.stringify(serializable, null, 2) + '\n', 'utf8');
-      return { path: jsonPath, goal_revision: rev };
+      // Persist snapshot_refs on session so continuations can detect mid-session revocation even if goal_revision didn't change!
+      const refs = [];
+      const seen = new Set();
+      const pushRef = r => {
+        if (!r || typeof r !== 'object' || !r.kind) return;
+        const k = r.kind === 'workspace_file' ? `wf:${r.workspace_id}:${r.path}` : (r.id ? `${r.kind}:${r.id}` : '');
+        if (!k || seen.has(k)) return;
+        seen.add(k);
+        refs.push(r.kind === 'workspace_file' ? { kind: 'workspace_file', workspace_id: r.workspace_id, path: r.path } : { kind: r.kind, id: r.id });
+      };
+      for (const r of (session.resource_refs || [])) pushRef(r);
+      for (const att of (packet.attachments?.items || [])) {
+        if (!att?.readable) continue;
+        pushRef(att.kind === 'workspace_file' ? { kind: 'workspace_file', workspace_id: att.workspace_id, path: att.path } : { kind: 'file', id: att.id });
+      }
+      for (const u of (packet.user_originals || [])) {
+        if (u?.message_id) pushRef({ kind: 'event', id: u.message_id });
+      }
+      for (const c of (packet.counterexamples || [])) pushRef(c?.ref);
+      for (const rc of (packet.related_cases || [])) pushRef(rc?.ref);
+      for (const bl of (packet.resource_backlinks || [])) {
+        pushRef(bl?.ref);
+        for (const tr of (bl?.target_refs || [])) pushRef(tr);
+      }
+      try {
+        this.platform.store?.save?.('platform-sessions', {
+          id: session.id,
+          snapshot_path: jsonPath,
+          snapshot_refs: refs,
+        });
+      } catch {}
+      return { path: jsonPath, goal_revision: rev, snapshot_refs: refs };
     } catch {
       return null;
     }
+  }
+
+  auditSessionSnapshotAccess(session, actor) {
+    if (!session || !this.platform.canReadReference) return { ok: true, revoked_refs: [] };
+    const allRefs = [];
+    const seen = new Set();
+    for (const r of [...(session.snapshot_refs || []), ...(session.resource_refs || [])]) {
+      if (!r || typeof r !== 'object' || !r.kind) continue;
+      const k = r.kind === 'workspace_file' ? `wf:${r.workspace_id}:${r.path}` : (r.id ? `${r.kind}:${r.id}` : '');
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      allRefs.push(r);
+    }
+    const revoked = [];
+    for (const ref of allRefs) {
+      let readable = false;
+      try { readable = Boolean(this.platform.canReadReference(ref, { actor, session })); } catch { readable = false; }
+      if (!readable) revoked.push(ref);
+    }
+    return { ok: revoked.length === 0, revoked_refs: revoked };
+  }
+
+  invalidateSessionSnapshotFile(session) {
+    if (!session?.snapshot_path) return;
+    try { unlinkSync(session.snapshot_path); } catch {}
+    try {
+      this.platform.store?.save?.('platform-sessions', {
+        id: session.id,
+        snapshot_path: null,
+      });
+    } catch {}
   }
 
   // ==================== Session-Scoped Read-Only Cognition Query Token (Section 3.4 / R02) ====================
@@ -236,9 +387,14 @@ export class CognitionResolver {
       reject('cognition_session_inactive', 'Session is no longer active or has been revoked', 403);
     }
     if (matched.room_id) {
-      if (!this.canActorReadRoom(matched.actor, matched.room_id)) {
+      // Session tokens verify LIVE participation/execution authority in the originating work room —
+      // NEVER weaken this check to read-only history visibility!
+      const canOperateOrigin = this.platform.canParticipateInSpace
+        ? this.platform.canParticipateInSpace(matched.actor, { kind: 'room', id: matched.room_id }, { requireUnarchived: true })
+        : this.canActorReadRoom(matched.actor, matched.room_id);
+      if (!canOperateOrigin) {
         this.revokeSessionQueryTokens(matched.session_id);
-        reject('cognition_access_revoked', 'Caller no longer has read access to this Room', 403);
+        reject('cognition_access_revoked', 'Caller no longer has active execution authority in this Room', 403);
       }
       const liveStopEpoch = this.platform.deliveries?.roomStopEpoch?.(matched.room_id) ?? 0;
       if (liveStopEpoch > matched.stop_epoch) {
@@ -324,9 +480,33 @@ export class CognitionResolver {
         query: q,
         capabilityTags: Array.isArray(body.tags) ? body.tags : [],
         limit: Math.max(1, Math.min(20, Number(body.limit) || 10)),
-        allowCrossRoom: session.source_kind !== 'autonomous',
       });
       return { ok: true, op, goal_revision: binding.goal_revision, ...res };
+    }
+    if (op === 'find') {
+      if (!this.platform.queries?.find) reject('unavailable', 'Unified find query service is unavailable', 503);
+      const q = typeof body.query === 'string' ? cleanShort(body.query, 240) : '';
+      const result = await this.platform.queries.find({
+        ...(body.kind ? { kind: String(body.kind) } : {}),
+        ...(body.scope && typeof body.scope === 'object' ? { scope: body.scope } : {}),
+        ...(q ? { query: q } : {}),
+        ...(typeof body.cursor === 'string' && body.cursor ? { cursor: body.cursor } : {}),
+      }, { actor: binding.actor, session });
+      return { ok: true, op, goal_revision: binding.goal_revision, ...result };
+    }
+    if (op === 'read') {
+      if (!this.platform.queries?.read) reject('unavailable', 'Unified read query service is unavailable', 503);
+      if (!body.ref || typeof body.ref !== 'object') reject('invalid_arguments', 'ref object is required for read op');
+      const result = await this.platform.queries.read({
+        ref: body.ref,
+        ...(typeof body.path === 'string' ? { path: body.path } : {}),
+        ...(typeof body.directory === 'string' ? { directory: body.directory } : {}),
+        ...(typeof body.cursor === 'string' && body.cursor ? { cursor: body.cursor } : {}),
+        ...(Number.isSafeInteger(Number(body.limit)) && Number(body.limit) > 0 ? { limit: Number(body.limit) } : {}),
+        ...(Number.isSafeInteger(Number(body.lines)) && Number(body.lines) > 0 ? { lines: Number(body.lines) } : {}),
+        ...(Number.isSafeInteger(Number(body.revision)) && Number(body.revision) > 0 ? { revision: Number(body.revision) } : {}),
+      }, { actor: binding.actor, session });
+      return { ok: true, op, goal_revision: binding.goal_revision, result };
     }
     reject('invalid_arguments', `Unsupported cognition query op: ${op}`);
   }

@@ -371,11 +371,15 @@ function prepareFirstTurn({ runner, roomId, batch, botWithInstructions, room, ha
 }
 
 function openResearchSession({ runner, hasWorkspace, target, execContext, linkedTask, linkedGoalRev, prompt, resourceRefs, call }) {
+  const originSpace = execContext?.origin?.space || execContext?.conversation?.space || null;
+  const originRoomRec = originSpace?.kind === 'room' ? runner.platform.store?.get?.('rooms', originSpace.id) : null;
+  const isPrivateSpace = Boolean(execContext?.session?.private_work || originRoomRec?.mode === 'direct');
   return runner.platform.executions.open({
     engine: target.engine_id,
     tier: 'deep',
     access: 'read',
-    private_work: true,
+    delivery_mode: 'silent',
+    ...(isPrivateSpace ? { private_work: true } : {}),
     internal_deep_discuss: true,
     ...(linkedTask ? { task_id: linkedTask.id, goal_revision: linkedGoalRev } : {}),
     work_summary: hasWorkspace ? '只读源码深度研究' : '专项深度研究',

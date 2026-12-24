@@ -16,16 +16,18 @@ export function shelfAssetKey(target) {
 
 /**
  * Return externalized inspection notes for an asset with:
- * - Strict cross-room privacy isolation (entries scoped to room A NEVER leak into room B, even on shared workspaces;
- *   multi-image entries additionally require read access to every compared target ref when `canReadRef` is supplied).
- * - Objective timestamp/revision facts ONLY — NEVER programmatically invalidates or hides old conclusions when a file changes!
+ * - Cross-room readability for ordinary same-user group rooms (keeping DMs strictly restricted to participants),
+ * - Mandatory per-ref read verification on EVERY ref in `target_refs` (multi-image comparisons fail closed if ANY compared image is unreadable or revoked!),
+ * - Full origin provenance (`origin: { room_id, room_name, archived }`) and objective timestamp/revision facts ONLY.
  */
 export function getVisualShelfSummary(store, target, {
   currentMtimeMs = null,
   currentRevision = null,
   limit = 3,
+  offset = 0,
   roomId = null,
   canReadRef = null,
+  canReadRoom = null,
 } = {}) {
   if (!store || !target) return [];
   const key = typeof target === 'string' ? target : shelfAssetKey(target);
@@ -35,16 +37,30 @@ export function getVisualShelfSummary(store, target, {
 
   const visible = rec.inspections.filter(entry => {
     if (!entry) return false;
-    // Strict cross-room isolation: room-scoped inspections stay strictly inside their originating room.
     if (entry.room_id) {
-      if (!roomId || entry.room_id !== roomId) return false;
-    }
-    if (typeof canReadRef === 'function' && Array.isArray(entry.target_refs) && entry.target_refs.length) {
-      for (const ref of entry.target_refs) {
-        try {
-          if (!canReadRef(ref)) return false;
-        } catch {
+      const originRoom = store.get('rooms', entry.room_id);
+      if (originRoom?.mode === 'direct') {
+        if (typeof canReadRoom === 'function') {
+          try { if (!canReadRoom(entry.room_id)) return false; } catch { return false; }
+        } else if (!roomId || entry.room_id !== roomId) {
           return false;
+        }
+      } else if (typeof canReadRoom === 'function') {
+        try { if (!canReadRoom(entry.room_id)) return false; } catch { return false; }
+      }
+    }
+    const targetRefs = Array.isArray(entry.target_refs) ? entry.target_refs : [];
+    if (targetRefs.length > 0) {
+      if (typeof canReadRef !== 'function') {
+        // Fail closed for multi-image conclusions when caller did not supply per-ref read verification!
+        if (targetRefs.length > 1) return false;
+      } else {
+        for (const ref of targetRefs) {
+          try {
+            if (!canReadRef(ref)) return false;
+          } catch {
+            return false;
+          }
         }
       }
     }
@@ -52,19 +68,34 @@ export function getVisualShelfSummary(store, target, {
   });
   if (!visible.length) return [];
 
-  const recent = visible.slice(-Math.max(1, limit));
-  return recent.map(entry => {
+  const safeLimit = Math.max(1, Number(limit) || 3);
+  const safeOffset = Math.max(0, Number(offset) || 0);
+  // Latest-first pagination when offset > 0; default returns latest `limit` entries in chronological order.
+  const slice = safeOffset > 0
+    ? [...visible].reverse().slice(safeOffset, safeOffset + safeLimit).reverse()
+    : visible.slice(-safeLimit);
+  const totalVisible = visible.length;
+  return slice.map(entry => {
     let fileModifiedSince = null;
     if (Number.isFinite(currentMtimeMs) && Number.isFinite(entry.file_mtime_ms)) {
       fileModifiedSince = currentMtimeMs > (entry.file_mtime_ms + 50);
     } else if (currentRevision != null && entry.file_revision != null) {
       fileModifiedSince = String(currentRevision) !== String(entry.file_revision);
     }
+    const originRoom = entry.room_id ? store.get('rooms', entry.room_id) : null;
+    const origin = entry.room_id
+      ? {
+          room_id: entry.room_id,
+          ...(originRoom?.name ? { room_name: originRoom.name } : {}),
+          archived: Boolean(originRoom?.archivedAt),
+        }
+      : null;
     return {
       inspection_id: entry.inspection_id,
       inspected_at: entry.inspected_at,
       inspector: entry.inspector || null,
       model_id: entry.model_id || null,
+      ...(origin ? { origin } : {}),
       ...(entry.question ? { question: entry.question } : {}),
       verdict: entry.verdict,
       ...(Number.isFinite(entry.file_mtime_ms) ? { inspected_file_updated_at: new Date(entry.file_mtime_ms).toISOString() } : {}),
@@ -72,6 +103,8 @@ export function getVisualShelfSummary(store, target, {
       ...(fileModifiedSince !== null ? { file_modified_since_inspection: fileModifiedSince } : {}),
       ...(Array.isArray(entry.compared_with) && entry.compared_with.length ? { compared_with: entry.compared_with } : {}),
       ...(Array.isArray(entry.target_refs) && entry.target_refs.length > 1 ? { target_refs: entry.target_refs } : {}),
+      ...(totalVisible > slice.length ? { total_inspections: totalVisible } : {}),
+      use: 'reference',
     };
   });
 }

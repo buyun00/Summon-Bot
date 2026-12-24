@@ -4,7 +4,7 @@ import { contextRoomId, assertRoomAccess, resolveBotId, canLeadRoom } from './fi
 
 export function registerWatch({ args, context, platform, actor }) {
   const roomId = contextRoomId(args, context);
-  assertRoomAccess(platform, roomId, actor);
+  assertRoomAccess(platform, roomId, actor, context);
   const targetBotId = resolveBotId(args.target_bot_id || args.to_bot_id) || (actor.kind === 'bot' ? actor.id : null);
   if (!targetBotId) reject('invalid_arguments', 'target_bot_id is required');
   if (actor.kind === 'bot' && targetBotId !== actor.id && !canLeadRoom(platform, roomId, actor)) {
@@ -25,7 +25,7 @@ export function registerWatch({ args, context, platform, actor }) {
 
 export function clearWatch({ args, context, platform, actor }) {
   const roomId = contextRoomId(args, context);
-  assertRoomAccess(platform, roomId, actor);
+  assertRoomAccess(platform, roomId, actor, context);
   const targetBotId = resolveBotId(args.target_bot_id || args.to_bot_id) || (actor.kind === 'bot' ? actor.id : null);
   if (!targetBotId) reject('invalid_arguments', 'target_bot_id is required');
   const cleared = clearMemberWatch(platform.store, {
@@ -40,7 +40,7 @@ export function clearWatch({ args, context, platform, actor }) {
 
 export function setTemporaryFocus({ args, context, platform, actor }) {
   const roomId = contextRoomId(args, context);
-  assertRoomAccess(platform, roomId, actor);
+  assertRoomAccess(platform, roomId, actor, context);
   const targetBotId = resolveBotId(args.target_bot_id || args.to_bot_id);
   if (!targetBotId) reject('invalid_arguments', 'target_bot_id is required');
   if (!canLeadRoom(platform, roomId, actor) && actor.id !== targetBotId) {
@@ -61,7 +61,7 @@ export function setTemporaryFocus({ args, context, platform, actor }) {
 
 export function clearTemporaryFocus({ args, context, platform, actor }) {
   const roomId = contextRoomId(args, context);
-  assertRoomAccess(platform, roomId, actor);
+  assertRoomAccess(platform, roomId, actor, context);
   const targetBotId = resolveBotId(args.target_bot_id || args.to_bot_id);
   if (!targetBotId) reject('invalid_arguments', 'target_bot_id is required');
   if (!canLeadRoom(platform, roomId, actor) && actor.id !== targetBotId) {
@@ -77,7 +77,7 @@ export function clearTemporaryFocus({ args, context, platform, actor }) {
 
 export function setRoomHorizon({ args, context, platform, actor }) {
   const roomId = contextRoomId(args, context);
-  assertRoomAccess(platform, roomId, actor);
+  assertRoomAccess(platform, roomId, actor, context);
   if (!canLeadRoom(platform, roomId, actor)) {
     reject('field_forbidden', 'Only the Room Lead (Summon) or user may configure a Room’s temporal resurface horizon', 403);
   }

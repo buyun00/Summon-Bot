@@ -113,6 +113,7 @@ test('reflection keeps private evidence in its room and preserves concurrent sig
     store: {
       transaction(fn) { events.push('start'); fn(); events.push('commit'); },
       get(table, id) {
+        if (table === 'rooms' && id === 'private') return { id: 'private', mode: 'direct' };
         if (table === 'messages' && id === 'm') return { roomId: 'private' };
         if (table === 'open-questions') return { id, evidence_version: 4, pending_reactivation_signals: ['new'] };
       },

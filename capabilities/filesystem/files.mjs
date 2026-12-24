@@ -29,8 +29,8 @@ function filePath(value) {
 }
 
 export class Files {
-  constructor({ store, room, attachments, dataRoot = null, canReadSpace, canWriteSpace, canReadReference, projectFileAccess = null, projectFileDirectories = null, assertShareable, notify }) {
-    Object.assign(this, { store, room, attachments, dataRoot, canReadSpace, canWriteSpace, canReadReference, projectFileAccess, projectFileDirectories, assertShareable, notify });
+  constructor({ store, room, attachments, dataRoot = null, canReadSpace, canReadRoomHistory = null, canWriteSpace, canReadReference, projectFileAccess = null, projectFileDirectories = null, assertShareable, notify }) {
+    Object.assign(this, { store, room, attachments, dataRoot, canReadSpace, canReadRoomHistory, canWriteSpace, canReadReference, projectFileAccess, projectFileDirectories, assertShareable, notify });
     this.modelImgCacheDir = dataRoot
       ? join(resolve(dataRoot), 'capabilities', 'chatroom', 'model-img-cache')
       : (attachments?.root ? join(dirname(attachments.root), 'model-img-cache') : join(tmpdir(), 'summon-model-img-cache'));
@@ -198,6 +198,7 @@ export class Files {
         : (context?.session?.origin_room?.id || context?.project_room?.id || (context?.origin?.space?.kind === 'room' ? context.origin.space.id : null));
       const canReadVisualRef = ref => {
         if (!ref || typeof ref !== 'object') return false;
+        if (typeof this.canReadReference === 'function') return Boolean(this.canReadReference(ref, context));
         if (ref.kind === 'file' && ref.id) return this.canRead(ref.id, context);
         if (ref.kind === 'workspace_file' && ref.workspace_id) {
           if (!this.projectFileAccess) return false;
@@ -206,12 +207,18 @@ export class Files {
         }
         return false;
       };
+      const canReadVisualRoom = rid => (
+        this.canReadRoomHistory
+          ? this.canReadRoomHistory(context.actor, { kind: 'room', id: rid })
+          : this.canReadSpace(context.actor, { kind: 'room', id: rid })
+      );
       const visualNotes = getVisualShelfSummary(this.store, canonicalRef, {
         currentMtimeMs: mtimeMs,
         currentRevision: file.revision,
         limit: 3,
         roomId: callerRoomId,
         canReadRef: canReadVisualRef,
+        canReadRoom: canReadVisualRoom,
       });
       if (args.cursor != null) reject('file_text_unavailable', 'Images do not have a text cursor', 409);
       return {
@@ -408,8 +415,13 @@ export class Files {
   canReadStored(file, context) {
     if (context.actor?.kind === 'user' && file.space?.kind === 'room' && !this.store.get('rooms', file.space.id) &&
         this.store.get('deleted-rooms', file.space.id)) return true;
+    if (file.space?.kind === 'room' && this.canReadRoomHistory?.(context.actor, file.space)) return true;
     if (this.canReadSpace(context.actor, file.space)) return true;
-    return Boolean(file.shared_rooms?.some(roomId => this.canReadSpace(context.actor, { kind: 'room', id: roomId })));
+    return Boolean(file.shared_rooms?.some(roomId => {
+      if (context.actor?.kind === 'user') return true;
+      const sharedRoom = this.store.get('rooms', roomId);
+      return Boolean(sharedRoom && context.actor?.id && sharedRoom.members?.includes(context.actor.id));
+    }));
   }
 
   canRead(id, context) {
@@ -508,6 +520,7 @@ export class Files {
         : (context?.session?.origin_room?.id || context?.project_room?.id || (context?.origin?.space?.kind === 'room' ? context.origin.space.id : null));
       const canReadVisualRef = ref => {
         if (!ref || typeof ref !== 'object') return false;
+        if (typeof this.canReadReference === 'function') return Boolean(this.canReadReference(ref, context));
         if (ref.kind === 'file' && ref.id) return this.canRead(ref.id, context);
         if (ref.kind === 'workspace_file' && ref.workspace_id) {
           if (!this.projectFileAccess) return false;
@@ -516,12 +529,18 @@ export class Files {
         }
         return false;
       };
+      const canReadVisualRoom = rid => (
+        this.canReadRoomHistory
+          ? this.canReadRoomHistory(context.actor, { kind: 'room', id: rid })
+          : this.canReadSpace(context.actor, { kind: 'room', id: rid })
+      );
       const visualNotes = getVisualShelfSummary(this.store, canonicalRef, {
         currentMtimeMs: mtimeMs,
         currentRevision: projection.revision || 1,
         limit: 3,
         roomId: callerRoomId,
         canReadRef: canReadVisualRef,
+        canReadRoom: canReadVisualRoom,
       });
       return {
         ...projection,

@@ -131,7 +131,7 @@ export function pendingTaskDelivery(query, roomId, task, platform = null) {
     const targetSessionId = item.target?.kind === 'session' ? item.target.id : (item.session_id || null);
     if (targetSessionId) {
       const sess = platform?.store?.get?.('platform-sessions', targetSessionId);
-      if (sess?.internal_deep_discuss === true) continue;
+      if (sess?.internal_deep_discuss === true || sess?.delivery_mode === 'silent') continue;
     }
     if (item.task_id === task.id || item.parent_task_id === task.id) return true;
     if (item.target?.kind === 'session' && sessionSet.has(item.target.id)) return true;

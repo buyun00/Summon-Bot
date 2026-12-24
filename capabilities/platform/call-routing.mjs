@@ -5,7 +5,7 @@ import { Deliveries } from './delivery.mjs';
 // Execution, chat and runtime callbacks become available after the queues are constructed.
 export function createCallRouting({
   store, manager, emit, getRoom, getRuntime, record, retainUndelivered,
-  canReadEvent, canReadWait, canReadReference, canReadTarget,
+  canReadEvent, canReadWait, canReadReference, canReadTarget, canReadRoomHistory = null, canReadSession = null,
 }) {
   let flushScheduled = false;
   function scheduleFlush() {
@@ -33,7 +33,9 @@ export function createCallRouting({
       deliveries.queueEvent(event, waits, matchWakeups);
     },
     canReadTarget: (actor, ref, context, call) => canReadTarget(call, ref, { ...context, actor }),
-    inSharedRoom: (actor, rooms) => rooms.some(id => deliveries.roomMembers(id).includes(actor.id)),
+    inSharedRoom: (actor, rooms) => actor?.kind === 'user' || rooms.some(id => deliveries.roomMembers(id).includes(actor.id)),
+    canReadRoomHistory,
+    canReadSession,
     resolveTargetOwner(target) {
       if (target?.kind === 'session') return record(target)?.execution_actor?.id ?? null;
       if (target?.kind === 'conversation') return record(target)?.bot_id ?? null;

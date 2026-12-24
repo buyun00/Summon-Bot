@@ -142,13 +142,20 @@ function discoverWorkCases({ resolver, roomId, sinceIso, caseCursorAt, caseCurso
   const casesCursorAt = lastCase ? tsOf(lastCase) : null;
   const casesCursorId = lastCase ? lastCase.id : null;
   const workCasesCatalog = selectedCases.map(wc => {
-    const canSeeRoom = resolver.canActorReadRoom(actor, wc.room_id);
+    const canSeeRoom = resolver.canActorReadRoomHistory(actor, wc.room_id);
     const roomRec = canSeeRoom && wc.room_id ? resolver.platform.store.get('rooms', wc.room_id) : null;
     return {
       id: wc.id,
       goal_id: wc.goal_id,
-      ...(canSeeRoom && wc.room_id ? { room_id: wc.room_id, room_name: roomRec?.name || wc.room_id.slice(0, 8) } : {}),
-      visibility: wc.visibility || (wc.room_id ? 'domain_private' : 'shared_signal'),
+      ...(canSeeRoom && wc.room_id ? {
+        room_id: wc.room_id,
+        room_name: roomRec?.name || wc.room_id.slice(0, 8),
+        origin: { room_id: wc.room_id, room_name: roomRec?.name || '', archived: Boolean(roomRec?.archivedAt) },
+      } : {}),
+      ref: { kind: 'work_case', id: wc.id },
+      read_args: { ref: { kind: 'work_case', id: wc.id } },
+      use: 'reference',
+      visibility: wc.visibility || 'shared_signal',
       title: wc.title,
       terminal_status: wc.terminal_status || 'active',
       usability_status: wc.usability_status || 'unknown',
@@ -316,25 +323,27 @@ function discoverMandates(resolver, roomId) {
   return activeMandates;
 }
 
-function discoverMemoryHandles({ resolver, roomId, canReadRoom, roomVisible }) {
+function discoverMemoryHandles({ resolver, roomId, canReadRoom }) {
   const hostProfileSnap = resolver.platform.dataRoot ? readHostProfile(resolver.platform.dataRoot) : null;
   const hostExpCatalog = resolver.platform.dataRoot ? summarizeMemoryCatalog(resolver.platform.dataRoot, 'host_experience') : null;
   const roomPlaybookHandles = [];
   if (resolver.platform.dataRoot && resolver.platform.store) {
     const candidateRooms = roomId
       ? [resolver.platform.store.get('rooms', roomId)].filter(Boolean)
-      : (resolver.platform.store.list('rooms') || []).filter(r => r && !r.archivedAt && canReadRoom(r.id));
-    for (const r of candidateRooms.slice(0, 20)) {
-      if (!roomVisible(r.id, 'domain_private', false) && roomId && r.id !== roomId) continue;
+      : (resolver.platform.store.list('rooms') || []).filter(r => r && canReadRoom(r.id));
+    for (const r of candidateRooms.slice(0, 30)) {
+      if (!canReadRoom(r.id)) continue;
       const cat = summarizeMemoryCatalog(resolver.platform.dataRoot, 'room', { roomId: r.id });
       if (cat?.exists) {
         roomPlaybookHandles.push({
           room_id: r.id,
           room_name: r.name || r.id.slice(0, 8),
+          archived: Boolean(r.archivedAt),
           read_handle: { ref: { kind: 'room', id: r.id }, path: 'playbook.md' },
           file_path: cat.file_path,
           entry_count: cat.entry_count,
           sections: cat.sections,
+          use: 'reference',
         });
       }
     }
@@ -342,15 +351,10 @@ function discoverMemoryHandles({ resolver, roomId, canReadRoom, roomVisible }) {
   return { hostProfileSnap, hostExpCatalog, roomPlaybookHandles };
 }
 
-function directoryAccess({ resolver, actor, roomId, allowCrossRoom }) {
-  const canReadRoom = rid => (!rid ? true : resolver.canActorReadRoom(actor, rid));
-  const roomVisible = (rid, vis, allowedReuse = false) => {
-    if (!rid) return true;
-    if (!canReadRoom(rid)) return false;
-    if (roomId && rid !== roomId) {
-      return allowCrossRoom && (vis === 'shared_signal' || allowedReuse === true);
-    }
-    return true;
-  };
+function directoryAccess({ resolver, actor }) {
+  // Reading cross-room ordinary evidence (including archived ordinary groups) is decoupled from
+  // action authority; active follow-up queues still filter out stopped rooms & check mandates separately.
+  const canReadRoom = rid => (!rid ? true : resolver.canActorReadRoomHistory(actor, rid));
+  const roomVisible = rid => canReadRoom(rid);
   return { roomVisible, canReadRoom };
 }

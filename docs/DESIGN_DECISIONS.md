@@ -28,7 +28,9 @@ The same division applies to tools. Repeated reads can indicate a loop or a care
 
 Carrying every discussion into the next turn crowds out evidence. A summary alone can carry a misunderstanding all the way to delivery. The user profile and recent room summary help resume work. Project rules, experience and room documents have indexes and paths to originals. Reading a source again costs a step but gives the worker a way to challenge the summary.
 
-Scope matters too. A project that exports by season tells us little about how the user wants unrelated reports. Specialists can reuse techniques while paths, exceptions and project rules remain in their own rooms. [Context, workspaces and records](ARCHITECTURE.md)
+**Keep attention local to each room and share knowledge across rooms.** Users organize work into rooms to track goals, progress and pending items separately. Requiring specialists to join a source room just to consult its records forces them to keep joining rooms and makes users repeat solutions they already found.
+
+For example, one room documents how to deploy to a server. A specialist troubleshooting in another room can open the original, check the environment and version, and reuse the diagnostic steps. Tonight's release task, its owner and the approval to publish stay in the first room. Any deployment in the second room requires authority for that work. [Context, workspaces and records](ARCHITECTURE.md)
 
 ## Why separate investigation, action and interruption?
 

@@ -273,7 +273,7 @@ test('active group history is broader than room membership, bot spaces and archi
   const eventRef = { kind: 'event', id: 'e' };
   assert.equal(visibility.canReadEvent({ id: 'e', space: room }, { actor: lead, resource_refs: [eventRef] }), false);
   store.save('rooms', { id: room.id, archivedAt: at });
-  assert.equal(visibility.canReadEvent(message, { actor: lead }), false);
+  assert.equal(visibility.canReadEvent(message, { actor: lead }), true);
   assert.equal(visibility.canReadRoomHistory(worker, room), true);
   store.save('rooms', { id: room.id, archivedAt: null, mode: 'direct' });
   assert.equal(visibility.canReadRoomHistory(lead, room), false);
@@ -296,7 +296,7 @@ test('reference kinds keep their own lookup rules and workspace files reject uns
   store.save(botRecords, { id: lead.id, archivedAt: at });
   assert.equal(read(lead), false);
   assert.equal(read({ kind: 'session', id: 'session' }), true);
-  assert.equal(read({ kind: 'session', id: 'session' }, lead), false);
+  assert.equal(read({ kind: 'session', id: 'session' }, lead), true);
   assert.equal(read({ kind: 'conversation', id: 'thread' }), true);
   store.save(callRecords, { id: 'call', origin_bot: worker.id });
   assert.equal(read({ kind: 'call', id: 'call' }), true);
@@ -388,18 +388,22 @@ test('call results enforce linked wait permissions for the matching run and a se
 test('file and call sharing preserve ownership restrictions, pre-save views and unique room grants', t => {
   const { visibility, host, store } = fixture(t);
   const share = (ref, actor) => visibility.assertShareable(ref, { actor, room });
+  const commit = (ref, actor) => visibility.commitExplicitShare(ref, { actor, room });
   const privateFile = store.save('platform-files', { id: file.id, space: worker, shared_rooms: ['old'] });
   host.files = { get: id => store.get('platform-files', id), view: item => ({ ...item, projected: true }) };
   assert.throws(() => share(file, lead), { code: 'share_forbidden', status: 403 });
   assert.deepEqual(store.get('platform-files', file.id), privateFile);
   assert.deepEqual(share(file, worker.id), { ...privateFile, projected: true });
-  assert.deepEqual(share(file, user).shared_rooms, ['old', 'r']);
+  // assertShareable is pure (no mutation until commitExplicitShare runs inside the commit transaction)
+  assert.deepEqual(store.get('platform-files', file.id).shared_rooms, ['old']);
+  commit(file, user);
   assert.deepEqual(store.get('platform-files', file.id).shared_rooms, ['old', 'r']);
   const call = { kind: 'call', id: 'call' };
   assert.deepEqual(share(call, worker), call);
   const saved = store.save(callRecords, { id: call.id, origin_bot: worker.id });
   assert.deepEqual(share(call, worker), saved);
-  share(call, worker);
+  commit(call, worker);
+  commit(call, worker);
   assert.deepEqual(store.get(callRecords, call.id).shared_rooms, ['r']);
 });
 
@@ -407,17 +411,22 @@ test('message shares prefer the message record, enforce access and avoid grantin
   const { visibility, host, store } = fixture(t);
   const ref = { kind: 'event', id: 'item' };
   const share = (actor, room) => visibility.assertShareable(ref, { actor, room });
+  const commit = (actor, room) => visibility.commitExplicitShare(ref, { actor, room });
   const other = { kind: 'room', id: 'other' };
   const event = store.save('platform-events', { id: ref.id, bot_id: lead.id });
   const message = store.save('messages', { id: ref.id, kind: 'message', roomId: room.id });
   assert.deepEqual(share(worker, room), message);
+  commit(worker, room);
   assert.equal(store.get('messages', ref.id).shared_rooms, undefined);
   assert.deepEqual(share(worker, other), message);
-  assert.deepEqual(store.get('messages', ref.id).shared_rooms, [other.id]);
+  // Ordinary group messages are cross-room readable without redundant shared_rooms grants
+  commit(worker, other);
+  assert.equal(store.get('messages', ref.id).shared_rooms, undefined);
   assert.deepEqual(store.get('platform-events', ref.id), event);
   store.remove('messages', ref.id);
   assert.throws(() => share(worker, other), { code: 'share_forbidden' });
   share(user, other);
+  commit(user, other);
   assert.deepEqual(store.get('platform-events', ref.id).shared_rooms, [other.id]);
   const unknown = { kind: 'unknown', id: 'loose' };
   assert.equal(visibility.assertShareable(unknown, { actor: worker }), unknown);

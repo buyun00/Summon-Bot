@@ -3,6 +3,7 @@ import { readHostExperience, readHostProfile } from '../memory/store.mjs';
 import { compactEnginesSnapshot, compactModelsSettingsSnapshot, modelEngineSettingActions } from './model-engine-settings.mjs';
 import { localWebBridge, manageHub } from './hub-settings.mjs';
 import { reject } from './contract.mjs';
+import { workingRoomId } from './resource-visibility.mjs';
 import { readUserProfile, writeUserProfile } from './user-profile.mjs';
 import { detectAvailableTools, quickPreview, readProjectDeep } from './local-history-scanner.mjs';
 
@@ -10,6 +11,7 @@ export class HostSettings {
   constructor({
     store, dataRoot, models, emit, engines, deliveries, capabilityProfile, nerves, selfUpdate,
     startup, knowledge = null, inferenceSpeed = null, getRuntime, getSecrets, workspaceRecords, revokeSessions,
+    canReadRoomHistory = null, canParticipateInSpace = null,
   }) {
     this.store = store;
     this.dataRoot = dataRoot;
@@ -25,6 +27,8 @@ export class HostSettings {
     this.inferenceSpeed = inferenceSpeed;
     this.getSecrets = getSecrets;
     this.workspaceRecords = workspaceRecords;
+    this.canReadRoomHistory = canReadRoomHistory;
+    this.canParticipateInSpace = canParticipateInSpace;
     this.modelActions = {
       models, engines, emit, capabilityProfile, nerves, getRuntime, revokeSessions,
       initializeDefaults: () => startup.initializeDefaults(),
@@ -360,13 +364,15 @@ export class HostSettings {
       const roomId = typeof rawRoomArg === 'string' && rawRoomArg.trim()
         ? rawRoomArg.trim()
         : (rawRoomArg?.kind === 'room' && rawRoomArg.id ? rawRoomArg.id : (context?.conversation?.space?.kind === 'room' ? context.conversation.space.id : null));
-      if (context?.actor?.kind === 'bot' && roomId) {
-        const room = this.store.get('rooms', roomId);
-        if (!room || !Array.isArray(room.members) || !room.members.includes(context.actor.id)) {
-          reject('forbidden', '只能查看或管理自己所在群聊的加速设置', 403);
-        }
-      }
       if (action === 'get_inference_speed') {
+        if (context?.actor?.kind === 'bot' && roomId) {
+          const canInspect = this.canReadRoomHistory
+            ? this.canReadRoomHistory(context.actor, { kind: 'room', id: roomId })
+            : Boolean(this.store.get('rooms', roomId)?.mode === 'group' || this.store.get('rooms', roomId)?.members?.includes(context.actor.id));
+          if (!canInspect) {
+            reject('forbidden', '无权查看该群聊的加速与额度诊断信息', 403);
+          }
+        }
         if (args.fresh === true) {
           try { await this.models?.refreshUsage?.(true); } catch {}
         }
@@ -375,11 +381,37 @@ export class HostSettings {
           engineId: args.engine_id || null,
           modelId: args.model || null,
         });
+        const rawRoomSpeed = roomId ? this.inferenceSpeed.roomSpeedSummary(roomId, { includePanel: true }) : null;
+        const activeRoom = workingRoomId(context);
+        const isCrossRoomQuery = Boolean(context?.actor?.kind === 'bot' && roomId && activeRoom && activeRoom !== roomId);
+        const sanitizedRoomSpeed = rawRoomSpeed && isCrossRoomQuery
+          ? {
+              ...rawRoomSpeed,
+              // Never convert user-private cards or cross-room advice headlines into shared summaries.
+              advice: undefined,
+              open_advice: undefined,
+              access_tier: 'view',
+              use: 'reference',
+            }
+          : rawRoomSpeed;
         return {
           action,
           ...caps,
-          room_speed: roomId ? this.inferenceSpeed.roomSpeedSummary(roomId, { includePanel: true }) : null,
+          room_speed: sanitizedRoomSpeed,
         };
+      }
+      if (context?.actor?.kind === 'bot' && roomId) {
+        const room = this.store.get('rooms', roomId);
+        const canAct = this.canParticipateInSpace
+          ? this.canParticipateInSpace(context.actor, { kind: 'room', id: roomId }, { requireUnarchived: true })
+          : Boolean(room && !room.archivedAt && Array.isArray(room.members) && room.members.includes(context.actor.id));
+        if (!canAct) {
+          reject('forbidden', '只能调整自己所在活跃群聊的加速设置', 403);
+        }
+        const activeRoom = workingRoomId(context);
+        if (activeRoom && activeRoom !== roomId) {
+          reject('forbidden', '当前对话绑定在另一个群，不能跨群修改该群的加速设置', 403);
+        }
       }
       if (action === 'set_inference_speed') {
         const res = await this.inferenceSpeed.setSpeed({ ...args, ...(roomId ? { room_id: roomId } : {}) }, context);

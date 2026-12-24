@@ -8,11 +8,13 @@ export function upsertOpenQuestion(cognition, input = {}) {
   if (!decisionImpact) reject('invalid_question', 'decision_impact is required');
   const nowIso = new Date().toISOString();
   const saved = cognition.store.transaction(() => {
+    const incomingGoalId = input.goal_id !== undefined ? (input.goal_id || null) : null;
     const existing = input.id
       ? cognition.store.get(openQuestionRecords, input.id)
       : cognition.store.list(openQuestionRecords).find(q =>
           ['open', 'waiting'].includes(q.status)
           && (q.room_id || null) === (input.room_id || null)
+          && (q.goal_id || null) === incomingGoalId
           && q.decision_impact.toLowerCase() === decisionImpact.toLowerCase());
     const relatedCases = [...new Set([...(existing?.related_case_ids || []), ...(input.related_case_ids || [])])];
     const counterexamples = [...new Set([...(existing?.counterexample_ids || []), ...(input.counterexample_ids || [])])];
@@ -55,7 +57,10 @@ export function upsertOpenQuestion(cognition, input = {}) {
       target_session_id: input.target_session_id ?? existing?.target_session_id ?? null,
       last_decision_id: input.last_decision_id ?? existing?.last_decision_id ?? null,
       room_id: input.room_id ?? existing?.room_id ?? null,
-      visibility: input.visibility || existing?.visibility || 'domain_private',
+      goal_id: input.goal_id !== undefined ? (input.goal_id || null) : (existing?.goal_id ?? null),
+      visibility: input.visibility || existing?.visibility || (cognition.store.get('rooms', input.room_id ?? existing?.room_id ?? '')?.mode === 'direct' ? 'domain_private' : 'shared_signal'),
+      ...(input.explicit_private === true || existing?.explicit_private === true ? { explicit_private: true } : {}),
+      ...(input.private_to_user === true || existing?.private_to_user === true ? { private_to_user: true } : {}),
       explicit_correction: Boolean(input.explicit_correction || existing?.explicit_correction),
       rework_count: Math.max(existing?.rework_count || 0, Number(input.rework_count) || 0),
       status: input.status || existing?.status || 'open',

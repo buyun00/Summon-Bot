@@ -375,16 +375,16 @@ export function receipt(executions, sessionId, callId, facts) {
     };
     const session = advances && target?.kind === 'session' ? executions.saveFacts(target.id, callId, effectiveFacts) : null;
     const event = executions.calls.recordReceipt(callId, effectiveFacts, target);
+    try { executions.platform.cognitionStore?.indexReceiptEvent?.(event); } catch {}
     if (!advances) return event;
     if (session?.origin_room) executions.platform.deliveries.noteRoomActivity(session.origin_room.id, 'tool_progress');
     if (session && terminal.has(facts.status) && facts.status !== 'unknown' && session.origin_room && session.owner?.kind === 'bot') {
       const ownerBot = executions.platform.store.get('platform-bots', session.owner.id);
-      const roomExists = Boolean(executions.platform.store.get('rooms', session.origin_room.id));
-      const canReachOrigin = roomExists && ownerBot?.enabled && !ownerBot.archivedAt &&
-        executions.platform.canReadSpace(session.owner, session.origin_room);
+      const roomRec = executions.platform.store.get('rooms', session.origin_room.id);
+      const canReachOrigin = executions.platform.canDeliverToOriginRoom(session.owner, session.origin_room);
       if (!canReachOrigin) {
         executions.platform.deliverResultToHost?.({
-          reason: !roomExists ? 'origin_room_deleted' : (!ownerBot?.enabled || ownerBot.archivedAt ? 'owner_bot_paused' : 'origin_room_unavailable'),
+          reason: !roomRec ? 'origin_room_deleted' : (roomRec.archivedAt ? 'origin_room_archived' : (!ownerBot?.enabled || ownerBot.archivedAt ? 'owner_bot_paused' : 'origin_room_unavailable')),
           session, callId, status: facts.status, receipt: { kind: 'event', id: event.id },
         });
       }

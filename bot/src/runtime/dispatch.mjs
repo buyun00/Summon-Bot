@@ -264,7 +264,10 @@ export class DeliveryDispatcher {
         this.ledger.discard(inbox, routes, 'cancelled');
         continue;
       }
-      if (!this.platform.canReadSpace(botRef(bot.id), { kind: 'room', id: roomId }, { actor: botRef(bot.id) })) {
+      const canJoin = this.platform.canParticipateInSpace
+        ? this.platform.canParticipateInSpace(botRef(bot.id), { kind: 'room', id: roomId }, { requireUnarchived: true })
+        : this.platform.canReadSpace(botRef(bot.id), { kind: 'room', id: roomId });
+      if (!canJoin) {
         this.ledger.discard(inbox, routes, 'access_revoked');
         continue;
       }
@@ -298,7 +301,10 @@ export class DeliveryDispatcher {
         this.ledger.discard(inbox, routes, 'cancelled');
         continue;
       }
-      if (!this.platform.canReadSpace(botRef(bot.id), { kind: 'room', id: roomId }, { actor: botRef(bot.id) })) {
+      const canJoin = this.platform.canParticipateInSpace
+        ? this.platform.canParticipateInSpace(botRef(bot.id), { kind: 'room', id: roomId }, { requireUnarchived: true })
+        : this.platform.canReadSpace(botRef(bot.id), { kind: 'room', id: roomId });
+      if (!canJoin) {
         this.ledger.discard(inbox, routes, 'access_revoked');
         continue;
       }
@@ -311,7 +317,9 @@ export class DeliveryDispatcher {
       this.ledger.discard(inbox, routes, 'cancelled');
       return;
     }
-    if (space.kind === 'room' && !this.platform.canReadSpace(botRef(bot.id), space, { actor: botRef(bot.id) })) {
+    if (space.kind === 'room' && !(this.platform.canParticipateInSpace
+        ? this.platform.canParticipateInSpace(botRef(bot.id), space, { requireUnarchived: true })
+        : this.platform.canReadSpace(botRef(bot.id), space))) {
       this.ledger.discard(inbox, routes, 'access_revoked');
       return;
     }
@@ -422,7 +430,9 @@ export class DeliveryDispatcher {
         continue;
       }
       if (runs.length && conversation.kind === 'room' && conversation.space?.kind === 'room' &&
-          !this.platform.canReadSpace(botRef(bot.id), conversation.space)) {
+          !(this.platform.canParticipateInSpace
+            ? this.platform.canParticipateInSpace(botRef(bot.id), conversation.space, { requireUnarchived: true })
+            : this.platform.canReadSpace(botRef(bot.id), conversation.space))) {
         for (const run of runs) {
           inbox.putRun({ id: run.id, state: 'access_revoked' });
           this.ledger.discard(inbox, inbox.pending().filter(route => route.run_id === run.id), 'access_revoked');

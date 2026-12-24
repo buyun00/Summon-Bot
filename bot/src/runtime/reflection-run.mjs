@@ -31,7 +31,6 @@ function buildReflectionPacket({ reflection, problemId, kind, roomId, record, st
     roomId,
     query: queryText,
     capabilityTags: record?.capability_tags || record?.meta?.capability_tags || [],
-    allowCrossRoom: !roomId || record?.visibility === 'shared_signal',
   }) || { instructions: [], claims: [], counterexamples: [], related_cases: [] };
 
   const activeMandates = (reflection.platform.cognitionStore?.listMandates?.({ status: 'active', room_id: roomId || null }) || []).map(m => ({

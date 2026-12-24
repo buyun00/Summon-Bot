@@ -394,7 +394,8 @@ export function noteDiscoverySignal(cognition, {
   if (existing && (version == null || existing.version === version)) {
     return existing;
   }
-  const resolvedVis = visibility || (cleanRoomId ? 'domain_private' : 'shared_signal');
+  const isDirectRoom = Boolean(cleanRoomId && cognition.store.get('rooms', cleanRoomId)?.mode === 'direct');
+  const resolvedVis = visibility || (isDirectRoom ? 'domain_private' : 'shared_signal');
   const saved = cognition.store.save(discoverySignalRecords, {
     id,
     source_kind,
@@ -426,7 +427,10 @@ export function listDiscoverySignals(cognition, { sinceIso = null, afterId = nul
   const list = cognition.store.list(discoverySignalRecords)
     .filter(s => {
       if (!s) return false;
-      if (roomId && s.room_id && s.room_id !== roomId && s.visibility !== 'shared_signal') return false;
+      if (roomId && s.room_id && s.room_id !== roomId && s.visibility !== 'shared_signal') {
+        const srcRoom = cognition.store.get('rooms', s.room_id);
+        if (!srcRoom || srcRoom.mode === 'direct' || s.private_to_user === true || s.explicit_private === true) return false;
+      }
       if (cleanSince) {
         const ts = String(s.updated_at || s.observed_at || '');
         const cmp = ts.localeCompare(cleanSince);

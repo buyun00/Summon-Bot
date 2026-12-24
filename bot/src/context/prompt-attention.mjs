@@ -270,15 +270,19 @@ function appendCognition({ platform, job, authorizedView, conversation, facts, r
         limit: 24,
         budgetChars: 16000,
       });
-      const activePrefs = (platform.cognitionResolver.resolvePreferences({
+      const allPrefs = (platform.cognitionResolver.resolvePreferences({
         actor: { kind: 'bot', id: conversation.bot_id },
         roomId,
+        goalId: primaryTask?.id || null,
       }) || []).filter(p => !p.unknown && !p.auto_apply_paused);
-      const hasCog = cog.instructions.length || activePrefs.length || cog.counterexamples.length || cog.related_cases.length;
+      // Keep foreground attention focused: only inject preferences that apply to current room/global scope;
+      // other rooms' preferences remain discoverable on demand via summon_find without bloating current context.
+      const effectivePrefs = allPrefs.filter(p => p.applies_to_current !== false);
+      const hasCog = cog.instructions.length || effectivePrefs.length || cog.counterexamples.length || cog.related_cases.length;
       if (hasCog) {
         const cogSig = JSON.stringify([
           cog.instructions.map(i => `${i.id}:${i.revision}`),
-          activePrefs.map(p => `${p.id}:${p.estimate}`),
+          effectivePrefs.map(p => `${p.id}:${p.estimate}`),
           cog.counterexamples.map(c => c.id),
           cog.related_cases.map(rc => `${rc.id}:${rc.rejected_versions?.length || 0}`),
         ]);
@@ -287,22 +291,47 @@ function appendCognition({ platform, job, authorizedView, conversation, facts, r
           facts.push({
             ...textMessage({
               type: 'cognition_context',
-              note: '按当前权限、项目关联与当前问题召回的生效指令、偏好、反例、历史案例与被否决版本（反例与被否决理由不可忽略；跨群结论须先核实当前环境）。',
-              instructions: cog.instructions.map(i => ({ scope: i.scope, subject: i.subject, proposition: i.proposition })),
-              ...(activePrefs.length ? {
-                preferences: activePrefs.map(p => ({
+              note: '已分开列出：instructions 与 preferences（use:"effective"）为明确适用于当前工作范围的约束/偏好；counterexamples 与 related_cases（use:"reference"，附 origin/revision/read_args）为跨案例或跨群参考经验，须结合本群环境独立判断，不得直接当作当前禁令或执行授权。',
+              instructions: cog.instructions.map(i => ({
+                id: i.id,
+                scope: i.scope,
+                ...(i.origin ? { origin: i.origin } : {}),
+                revision: i.revision || 1,
+                use: 'effective',
+                subject: i.subject,
+                proposition: i.proposition,
+              })),
+              ...(effectivePrefs.length ? {
+                preferences: effectivePrefs.map(p => ({
+                  id: p.id,
+                  scope: p.scope,
+                  ...(p.origin ? { origin: p.origin } : {}),
+                  use: 'effective',
                   subject: p.subject,
                   proposition: p.proposition,
                   estimate: p.estimate,
                   sample_bias: p.sample_bias,
                 })),
               } : {}),
-              counterexamples: cog.counterexamples.map(c => ({ subject: c.subject, proposition: c.proposition })),
+              counterexamples: cog.counterexamples.map(c => ({
+                id: c.id,
+                subject: c.subject,
+                proposition: c.proposition,
+                ...(c.origin ? { origin: c.origin } : {}),
+                revision: c.revision || 1,
+                use: 'reference',
+                read_args: c.read_args || { ref: { kind: 'claim', id: c.id } },
+              })),
               related_cases: cog.related_cases.map(rc => ({
+                id: rc.id,
                 title: rc.title,
                 status: rc.terminal_status,
                 usability: rc.usability_status,
                 repair_count: rc.repair_count,
+                ...(rc.origin ? { origin: rc.origin } : {}),
+                revision: rc.revision || rc.goal_revision || 1,
+                use: 'reference',
+                read_args: rc.read_args || { ref: { kind: 'work_case', id: rc.id } },
                 ...(rc.rejected_versions?.length ? { rejected_versions: rc.rejected_versions } : {}),
                 feedback: rc.feedback_summary,
               })),

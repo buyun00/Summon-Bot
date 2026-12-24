@@ -68,6 +68,7 @@ export class ChatroomService {
       deletedName: id => manager.deletedName(id),
       platformFile: id => platform.files.get(id),
       checkShare: (ref, options) => platform.assertShareable(ref, options),
+      commitShare: (ref, options) => platform.commitExplicitShare?.(ref, options),
     });
     this.#prompts = new RoomPrompts({
       store, messageRow,
@@ -82,7 +83,10 @@ export class ChatroomService {
       resolveTask: (id, actor, draft) => platform.tasks?.resolveMessageTask
         ? platform.tasks.resolveMessageTask(id, actor, draft)
         : null,
-      recordActivity: message => platform.recordRoomMessageActivity?.(message),
+      recordActivity: message => {
+        platform.recordRoomMessageActivity?.(message);
+        try { platform.cognitionStore?.indexMessage?.(message); } catch {}
+      },
       queueMessage: message => platform.queueMessage(message),
       deliveries: id => platform.messageDeliveries(id),
     });
@@ -91,13 +95,16 @@ export class ChatroomService {
       getBot: id => manager.get(id),
       ensureLead: () => manager.ensureSummonLead(),
       eggBot: () => manager.eggBot(),
-      canReadSpace: (actor, ref) => platform.canReadSpace(actor, ref),
+      canReadSpace: (actor, ref) => (platform.canReadRoomHistory
+        ? platform.canReadRoomHistory(actor, ref)
+        : platform.canReadSpace(actor, ref)),
       bindAttachedWorkspaces: (values, actor, mode) => platform.bindAttachedWorkspaces(values, actor, mode),
       ensureRoomWorkspace: room => platform.ensureRoomWorkspace(room),
       ensureBase: (member, id) => platform.ensureRoomBase(member, id),
       removeBase: (member, id) => platform.removeRoomBase(member, id),
       retainResults: id => platform.executions.retainRoomResults(id),
       assertShareable: this.#access.assertShareable.bind(this.#access),
+      commitShares: this.#access.commitShares.bind(this.#access),
     });
   }
 
@@ -108,7 +115,9 @@ export class ChatroomService {
     if (!room)
       fail('会话不存在', 404);
     if (!room.members.includes(actor)) {
-      if (!(allowCrossRoomGroup && actor !== 'user' && room.mode === 'group' && !room.archivedAt)) {
+      // Ordinary group rooms (including archived) are readable read-only across rooms for Bots;
+      // direct messages (mode === 'direct') stay strictly restricted to participants.
+      if (!(allowCrossRoomGroup && actor !== 'user' && room.mode === 'group')) {
         fail('无权访问这个会话', 403);
       }
     }
@@ -198,8 +207,8 @@ export class ChatroomService {
     actor = identity(actor).id;
     const userName = this.currentUserName();
     return this.store.list('rooms')
-      .filter(room => room.members.includes(actor) || (includeCrossRoomGroups && actor !== 'user' && room.mode === 'group' && !room.archivedAt))
-      .map(room => ({ ...this.projectRoom(room, userName), joined: room.members.includes(actor) }));
+      .filter(room => room.members.includes(actor) || (includeCrossRoomGroups && actor !== 'user' && room.mode === 'group'))
+      .map(room => ({ ...this.projectRoom(room, userName), joined: room.members.includes(actor), archived: Boolean(room.archivedAt) }));
   }
 
   messages(id, actor, options = {}) {

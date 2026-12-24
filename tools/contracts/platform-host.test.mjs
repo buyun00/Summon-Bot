@@ -119,11 +119,11 @@ test('startup preserves default transactions, model search visibility and late r
   attached.room = { ...attached.room, ensureMaintenanceRoom: options => log.push(['late-room', options]) };
   attached.secrets = { listVaultCatalog: () => ({ items: ['catalog'] }) };
   startup.initializeDefaults();
-  assert.deepEqual(names(), ['engines', 'capabilities', 'root', 'begin', 'commit', 'late-room', 'hub',
+  assert.deepEqual(names(), ['engines', 'capabilities', 'root', 'begin', 'commit', 'begin', 'save', 'commit', 'late-room', 'hub',
     'begin', 'memberships', 'commit', 'probe', 'watch', 'index', 'emit']);
-  assert.deepEqual(log[5][1], { defaultWorkspaceId: 'project' });
-  assert.deepEqual(log[12][1].vaultItems, ['catalog']);
-  assert.deepEqual(log[12][1].searchConnections, [{ id: 'm', name: 'Model', web_search: true, x_search: false }]);
+  assert.deepEqual(log[8][1], { defaultWorkspaceId: 'project' });
+  assert.deepEqual(log[15][1].vaultItems, ['catalog']);
+  assert.deepEqual(log[15][1].searchConnections, [{ id: 'm', name: 'Model', web_search: true, x_search: false }]);
 });
 
 test('catalog and watcher failures degrade locally without aborting remaining startup work', () => {

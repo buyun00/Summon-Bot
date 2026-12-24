@@ -154,7 +154,7 @@ test('FIFO review keeps a continuation until the last unread message and then sl
   platform.room.lastSavedMessage.set('r', rows.at(-1));
   platform.room.history = { range: (_, after, end) => rows.filter(m => m.sequence > after && m.sequence <= end) };
   service.enqueueTrigger('r', { kind: 'regular' });
-  for (const last of [21, 41, 44]) {
+  for (const last of [41, 44]) {
     await review();
     assert.equal(track.lastReviewedSeq, last);
     const rec = service.getRecord('r');

@@ -2,7 +2,7 @@ import { roleIds } from '../bot-management/roles.mjs';
 import { sendPlatformArgs } from './contract-arguments.mjs';
 import {
   array, eventOrId, flag, integer, kinds, mObj, mRef, nullableText, object, oneOf,
-  principal, ref, refOrId, roomOrId, text, typedRef,
+  principal, readRef, ref, refOrId, roomOrId, text, typedRef,
 } from './contract-schema.mjs';
 
 // Build independent prompt trees for the model and runtime from the same field order.
@@ -211,12 +211,12 @@ const mModel = mObj({
 });
 
 export const roomTools = [
-  ['find', 'Find accessible objects (bot, room, event, file, session, wakeup, conversation, call, wait, workspace, engine, capability, knowledge, vault, tension, idea). Passing query with kind:"capability" performs unified goal-driven discovery across all tools, native capabilities, CLIs, MCPs, SKILL.md bodies, host living experience, and current room playbook. Omit scope on kind:"event" for cross-room search.',
-    mObj({ kind: oneOf(...kinds), scope: mRef, query: text, cursor: text }, ['kind']),
-    object({ kind: oneOf(...kinds), scope: ref, query: text, cursor: text }, ['kind'])],
-  ['read', 'Read an object, history/output (session defaults to latest tail without cursor; pass `lines` for tail line count or `limit` for bytes/items), file/attachment (supports viewing images directly), workspace file/dir (supports viewing PNG/JPEG/WebP/GIF images directly; put path/directory at top level, not inside ref), knowledge, capability, Bot folder, Room playbook ({kind:"room",id?}, path:"playbook.md"), host profile/experience ({kind:"user",id:"user"}, path:"host-profile.md"|"host-experience.md"), or engine file. Supports 8-char short ids and #seq.',
+  ['find', 'Find accessible objects across rooms and sources. Omit `kind` when providing `query` to run unified cross-room search across authorized business materials (messages, files, knowledge, room playbooks, work_cases, claims/counterexamples, open_questions, visual notes, authorized receipts) — results include origin, revision, use:"reference", coverage, and ready-to-use read_args. Pass explicit `kind` (bot, room, event, file, session, wakeup, conversation, call, wait, workspace, engine, capability, knowledge, vault, tension, idea) and optional `scope` for targeted lookup. Passing query with kind:"capability" performs unified goal-driven discovery across tools, CLIs, MCPs, skills, and playbooks.',
+    mObj({ kind: oneOf(...kinds), scope: mRef, query: text, cursor: text }),
+    object({ kind: oneOf(...kinds), scope: ref, query: text, cursor: text })],
+  ['read', 'Read an object, history/output (session defaults to latest tail without cursor; pass `lines` for tail line count or `limit` for bytes/items), file/attachment (supports viewing images directly), workspace file/dir (supports viewing PNG/JPEG/WebP/GIF images directly; put path/directory at top level, not inside ref), knowledge, capability, Bot folder, Room playbook ({kind:"room",id?}, path:"playbook.md"), host profile/experience ({kind:"user",id:"user"}, path:"host-profile.md"|"host-experience.md"), work_case/claim/open_question reference records, point-in-time read-only task snapshot ({kind:"task",id}), or engine file. Supports 8-char short ids and #seq.',
     mObj({ ref: mReadRef, path: text, directory: text, revision: { type: 'integer', minimum: 1 }, cursor: text, limit: { type: 'integer', minimum: 1, maximum: 262144 }, lines: { type: 'integer', minimum: 1, maximum: 5000 } }, ['ref']),
-    object({ ref, path: text, directory: text, revision: { type: 'integer', minimum: 1 }, cursor: text, limit: { type: 'integer', minimum: 1, maximum: 262144 }, lines: { type: 'integer', minimum: 1, maximum: 5000 } }, ['ref'])],
+    object({ ref: readRef, path: text, directory: text, revision: { type: 'integer', minimum: 1 }, cursor: text, limit: { type: 'integer', minimum: 1, maximum: 262144 }, lines: { type: 'integer', minimum: 1, maximum: 5000 } }, ['ref'])],
   ['send', 'Publish a non-empty Room message (`message:{text?,details?,...}`). Omit `to` to send to current Room. Put user-facing conclusions, key trade-offs, and disagreements directly in `text` (keep routine progress crisp); `details` is COLLAPSED by default for technical/peer handoffs (omit `text` for silent peer handoffs; NEVER hide user decisions/questions inside `details`). Before sending `prompt` (`secret`/`confirm`/`permission`) or asking the user for credentials/entries/manual steps, exhaust local tools, vault/capability lookup, local history/memory, and main-chat native tools first, and state what was checked concisely. When genuinely waiting on the user to confirm/choose/approve, attach `prompt` (`confirm`/`permission`/`question`/`secret`) WITH non-empty `text`; for genuine blocking open-text questions set `awaiting_reply:true` WITH non-empty `text` (never on polite closing remarks). Use `close_prompts` when earlier open prompts in this Room are already answered in prose or superseded. In non-Summon rooms, pass `surface_to_summon:true` (or a concise summary) for milestone deliveries, external event reports, or alerts while the user is away (pass `false` to suppress; blocking prompts/awaiting_reply surface automatically as live bubbles). Set `end_turn:true` when done with tools this turn.',
     mObj({ message: mSendMessage }, ['message']),
     object({ to: roomOrId, ...roomMessageFields }),

@@ -40,6 +40,8 @@ export function buildRoomStateSummary(platform, roomId, { actor = null, maxMatte
   const liveSessions = (platform.executions?.activeAllRoomSessions?.(roomId) || [])
     .filter(s => {
       if (!s || s.authority_revoked || !LIVE_SESSION_STATUSES.has(s.status)) return false;
+      // Silent background research sessions stay out of foreground room state summaries while remaining readable on demand.
+      if (s.delivery_mode === 'silent' || s.internal_deep_discuss === true) return false;
       // #03: Enforce private_work / session readability per caller so private sessions never leak into room summaries!
       if (s.private_work && actor?.kind === 'bot') {
         const ownerId = s.owner?.id || s.bot_id || s.execution_actor?.id || null;

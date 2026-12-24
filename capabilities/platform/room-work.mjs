@@ -8,7 +8,7 @@ export class RoomWork {
   scope(args, context, sharing, space) {
     if (args.private_work && (args.work_room || args.work_source))
       reject('invalid_room_work', 'Private work cannot also publish observations to a Room');
-    if (args.private_work) return null;
+    if (args.private_work || args.delivery_mode === 'silent' || args.internal_deep_discuss === true) return null;
     const publicReader = sharing?.readers.some(item => item.kind === 'room_members' && item.id === space.id);
     if (sharing && !publicReader && args.work_room)
       reject('invalid_room_work', 'This execution has a specific audience');
@@ -24,8 +24,11 @@ export class RoomWork {
     }
     const submitter = { actor: identity(context.submitted_by ?? context.actor) };
     const inherited = sameRef(context.session?.project_room, room);
-    if (!(inherited ? platform.roomMembers(room.id).includes(context.actor.id) : platform.canReadSpace(context.actor, room, context)) ||
-        !platform.canReadSpace(submitter.actor, room, submitter) ||
+    const canJoin = (who, ctx) => (platform.canParticipateInSpace
+      ? platform.canParticipateInSpace(who, room, { requireUnarchived: true })
+      : platform.canReadSpace(who, room, ctx));
+    if (!(inherited ? platform.roomMembers(room.id).includes(context.actor.id) : canJoin(context.actor, context)) ||
+        !canJoin(submitter.actor, submitter) ||
         sharing && !sameRef(room, space))
       reject('room_work_forbidden', 'Work observations require the actual Room and membership', 403);
     const source = args.work_source ? idOf(args.work_source, 'event') : null;
@@ -89,8 +92,12 @@ export class RoomWork {
   readable(event, context) {
     const { platform } = this;
     const session = platform.store.get(executionRecords, event.execution?.id);
-    const work = session?.group_work;
-    return Boolean(work && sameRef(work.room, event.space) && platform.canReadSpace(context.actor, work.room, context));
+    if (!session || session.private_work) return false;
+    const work = session.group_work;
+    if (!work || !sameRef(work.room, event.space)) return false;
+    return platform.canReadRoomHistory
+      ? platform.canReadRoomHistory(context.actor, work.room)
+      : platform.canReadSpace(context.actor, work.room, context);
   }
 
   canPublish(session) {
@@ -117,5 +124,6 @@ export class RoomWork {
       time: new Date().toISOString(), ...fact,
     });
     platform.deliveries.queueEvent(event, [], true, session.execution_actor?.id);
+    try { platform.cognitionStore?.indexReceiptEvent?.(event); } catch {}
   }
 }

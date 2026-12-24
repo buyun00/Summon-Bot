@@ -39,6 +39,7 @@ const openSessionInput = object({
   work_summary: text,
   exclusive_resource: text,
   private_work: flag,
+  delivery_mode: oneOf('public', 'silent'),
   end_turn: flag,
 }, ['engine', 'input']);
 const publicOpenSessionInput = { ...openSessionInput, properties: { ...openSessionInput.properties, workspace: { anyOf: [ref, text] } } };

@@ -185,7 +185,6 @@ export async function _runDiscovery(reflection, {
     caseCursorAt,
     caseCursorId,
     includeLowEnergy: true,
-    allowCrossRoom: !roomId,
     nowMs,
   });
   if (!directory) return null;
