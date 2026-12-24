@@ -300,6 +300,7 @@ export async function read(platform, args, context) {
       if (event) {
         if (resolution.access === 'view') {
           const res = event.result && typeof event.result === 'object' ? event.result : null;
+          const includeReceiptOrigin = event.type === 'call.receipt' && context.actor.kind === 'user';
           const status = event.status || res?.status || undefined;
           const summary = event.summary || res?.summary || undefined;
           const output = event.output !== undefined ? event.output : (res?.output !== undefined ? res.output : undefined);
@@ -318,6 +319,8 @@ export async function read(platform, args, context) {
             ...(status ? { status } : {}),
             ...(event.call_id ? { call_id: event.call_id } : {}),
             ...(event.target ? { target: event.target } : {}),
+            ...(includeReceiptOrigin && event.origin_room ? { origin_room: event.origin_room } : {}),
+            ...(includeReceiptOrigin && event.origin_message_id ? { origin_message_id: event.origin_message_id } : {}),
             ...(event.type === 'work.tool' && event.execution ? { execution: event.execution } : {}),
             ...(event.type === 'work.tool' && event.fact ? { fact: event.fact } : {}),
             ...(summary ? { summary } : {}),
