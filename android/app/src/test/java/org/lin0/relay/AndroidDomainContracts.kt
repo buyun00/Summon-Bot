@@ -151,12 +151,6 @@ object AndroidDomainContracts {
         expect("done", summary("completed"))
         expect("a b", rule("cleanSummaryLine", " a\n  b ", "fallback"))
         expect("x".repeat(98) + "…", rule("cleanSummaryLine", "x".repeat(101), "fallback"))
-        val pending = fields("request_id" to "r", "text" to "q")
-        val options = SummonInputOption.options(fields(
-            "pending_requests" to array(pending), "can_steer" to true, "can_continue" to true,
-        ))
-        expect(listOf("reply", "steer", "next"), options.map { it.kind })
-        expect("r", options.first().requestId)
     }
 
     private fun memories() {

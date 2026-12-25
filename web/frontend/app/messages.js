@@ -150,7 +150,12 @@ export function renderChatMessage(message, timeline, grouped, isGroup, previous 
         <div class="quiet-op-body">${formattedContent ? `<div class="message-content">${formattedContent}</div>` : ''}${detailsHtml}${renderMessageImageGallery(images)}${renderMessageAttachments(fileAttachments)}${nonImageRefs.length ? `<div class="reference-list">${nonImageRefs.map(ref => renderReference(ref)).join('')}</div>` : ''}</div>
       </details></div>${renderDelivery(message)}</div></article>`;
   }
-  return `<article data-message-id="${esc(message.id)}" data-motion-key="message:${esc(message.clientId || message.id)}"
+  const msgResultMeta = message.delivery_meta?.result_id ? message.delivery_meta : null;
+  const msgResultItems = Array.isArray(message.delivery_metas) && message.delivery_metas.length
+    ? message.delivery_metas.filter(m => m?.result_id)
+    : null;
+  const resultAttrs = `${msgResultMeta ? ` data-result-id="${esc(msgResultMeta.result_id)}" data-result-revision="${esc(msgResultMeta.result_revision || 1)}"` : ''}${msgResultItems ? ` data-result-items="${esc(JSON.stringify(msgResultItems))}"` : ''}`;
+  return `<article data-message-id="${esc(message.id)}" data-motion-key="message:${esc(message.clientId || message.id)}"${resultAttrs}
       class="chat-message ${own ? 'outgoing' : 'incoming'} ${isGroup ? 'in-group' : 'direct-message'} ${grouped ? 'continuation' : ''} ${platform ? 'system-message' : ''} ${isArticle ? 'is-article' : ''} ${supersededInfo ? 'is-superseded' : ''}"
       style="--member-color:${own || platform ? 'var(--accent)' : esc(botAvatar(sender).color)}">
     ${avatarSlot}

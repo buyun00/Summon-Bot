@@ -198,6 +198,13 @@ export class MessageWriter {
       const card = normalizeCard({ ...existing.card, ...cardPatch });
       const patch = { card };
       if (typeof content === 'string') patch.content = content.slice(0, 16000);
+      // Keep top-level delivery_meta / delivery_metas synced when folding updates card delivery metadata!
+      if (cardPatch && Object.hasOwn(cardPatch, 'delivery_meta')) {
+        patch.delivery_meta = cardPatch.delivery_meta || null;
+      }
+      if (cardPatch && Object.hasOwn(cardPatch, 'delivery_metas')) {
+        patch.delivery_metas = Array.isArray(cardPatch.delivery_metas) ? cardPatch.delivery_metas : [];
+      }
       return patch;
     }, userName);
   }

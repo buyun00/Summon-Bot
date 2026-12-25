@@ -9,12 +9,14 @@ export function taskView(task, { sessionIds, sessions, liveness, steps, done, to
     task.gate?.locked
     || has_prompt
     || task.status === 'awaiting_user'
+    || (task.status === 'waiting' && task.waiting_on === 'user')
     || steps.some(s => s?.status === 'awaiting_user'),
   );
   return {
     ...task,
     kind: 'task',
     gate: task.gate ?? null,
+    waiting_on: task.waiting_on ?? null,
     intent: normalizeIntent(task.intent),
     status_label,
     has_prompt,

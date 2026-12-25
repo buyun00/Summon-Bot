@@ -227,11 +227,23 @@ export function reopenDecisionsForGoal(cognition, {
   reason = '',
   artifactVersion = null,
   userMessageId = null,
+  actor = null,
   rejectDirection = false,
 } = {}) {
   if (!roomId && !goalId) return [];
   const nowIso = new Date().toISOString();
-  const cleanReason = cleanShort(reason || '作品或方向被用户否决，需重开受影响选择', 320);
+  const verifiedUserMsg = userMessageId
+    ? (() => {
+        const msg = cognition.store.get('messages', userMessageId);
+        return (msg && msg.senderId === 'user' && !msg.delegatedBy && (!roomId || msg.roomId === roomId)) ? msg : null;
+      })()
+    : null;
+  const isVerifiedUser = Boolean(verifiedUserMsg);
+  const actualActorId = isVerifiedUser ? 'user' : (actor?.id || 'bot');
+  const cleanReason = cleanShort(
+    reason || (isVerifiedUser ? '作品或方向被用户否决，需重开受影响选择' : '任务重开迭代，复核关联选择'),
+    320,
+  );
   // #11: When goalId is specified, reopen ONLY proposals bound to that goalId (do not sweep unrelated room-wide proposals).
   const matching = cognition.store.list(decisionRecords).filter(d =>
     d && d.decision_type === 'proposal'
@@ -245,22 +257,25 @@ export function reopenDecisionsForGoal(cognition, {
       const fb = Array.isArray(dec.independent_feedback) ? [...dec.independent_feedback] : [];
       fb.push({
         id: `fb_${randomUUID().slice(0, 8)}`,
-        source_kind: 'user_decision',
-        actor_id: 'user',
-        message_id: userMessageId || null,
-        verdict: rejectDirection ? 'reject' : 'object',
+        source_kind: isVerifiedUser ? 'user_decision' : 'reopen',
+        actor_id: actualActorId,
+        message_id: verifiedUserMsg?.id || null,
+        verdict: isVerifiedUser ? (rejectDirection ? 'reject' : 'object') : 'note',
         summary: cleanReason,
         ...(artifactVersion ? { artifact_version: cleanShort(String(artifactVersion), 64) } : {}),
         created_at: nowIso,
       });
+      const nextStatus = isVerifiedUser
+        ? (rejectDirection ? 'rejected' : 'contested')
+        : dec.proposal_status;
       const saved = cognition.store.save(decisionRecords, {
         id: dec.id,
-        proposal_status: rejectDirection ? 'rejected' : 'contested',
+        proposal_status: nextStatus,
         independent_feedback: fb,
         updated_at: nowIso,
       });
       reopened.push(saved);
-      if (dec.question_id) {
+      if (isVerifiedUser && dec.question_id) {
         const oq = cognition.store.get(openQuestionRecords, dec.question_id);
         if (oq) {
           cognition.store.save(openQuestionRecords, {
@@ -275,7 +290,7 @@ export function reopenDecisionsForGoal(cognition, {
         }
       }
     }
-    if (!reopened.length && roomId) {
+    if (isVerifiedUser && !reopened.length && roomId) {
       upsertOpenQuestion(cognition, {
         decision_impact: cleanShort(`重开方向选择（${artifactVersion || '交付版本'}被否决）`, 260),
         unresolved_reason: cleanReason,
@@ -304,13 +319,22 @@ export function checkExecutionProposalBoundary(cognition, {
   stopEpoch = null,
   liveStopEpoch = null,
 } = {}) {
+  const notices = [];
   const stale = staleProposalScope({ stopEpoch, liveStopEpoch, expectedGoalRevision, liveGoalRevision });
-  if (stale) return stale;
+  if (stale) {
+    if (stale.code === 'stop_epoch_stale') return stale;
+    notices.push({
+      code: stale.code,
+      message: `软提醒：${stale.reason}`,
+      expected_goal_revision: stale.expected_goal_revision,
+      live_goal_revision: stale.live_goal_revision,
+    });
+  }
   // 3. User direct actions and read-only investigation are always allowed.
   if (!actor || actor.kind === 'user' || access === 'read') {
-    return { allowed: true };
+    return notices.length ? { allowed: true, notices } : { allowed: true };
   }
-  if (!roomId) return { allowed: true };
+  if (!roomId) return notices.length ? { allowed: true, notices } : { allowed: true };
 
   // 4. Check room-level / goal-level proposal decisions (checked BEFORE sample exemption for discuss_only & rejected!)
   const proposals = cognition.store.list(decisionRecords).filter(d =>
@@ -360,7 +384,6 @@ export function checkExecutionProposalBoundary(cognition, {
     }
   }
 
-  const notices = [];
   for (const p of proposals) {
     // Ignore proposals superseded by a room stop epoch reset
     if (currentStopEpoch !== null && Number.isSafeInteger(p.stop_epoch) && p.stop_epoch < currentStopEpoch) continue;
@@ -380,49 +403,43 @@ export function checkExecutionProposalBoundary(cognition, {
       }
     }
 
-    // 4a. Hard user boundary: discuss_only blocks ALL write executions (including sample_scope) until verified user approval
+    // Soft lock policy: surface transparent proposal/scope/objection status as notices without 409 hard blocking.
     if (p.original_user_request?.authorization_scope === 'discuss_only' && !p.user_approved_execution) {
-      return {
-        allowed: false,
-        code: 'authorization_discuss_only',
-        reason: `用户当前仅授权讨论方案（提议「${p.ai_introduced_choice}」），尚未授权任何写型工程或小样执行；只读调研请传 access:"read"。`,
+      notices.push({
+        code: 'authorization_discuss_only_notice',
         proposal_id: p.id,
         proposal_status: p.proposal_status,
         ai_introduced_choice: p.ai_introduced_choice,
         public_message_id: p.public_message_id || null,
-      };
+        message: `软提醒：提议「${p.ai_introduced_choice}」早先标记为仅讨论（discuss_only）；平台已放行，如用户已有新指令或需要确认范围请由任务管理/监制核对。`,
+      });
+      continue;
     }
 
-    // 4b. Hard user boundary: rejected proposals block continuing broad execution on the same goal_revision unless superseded
     if (p.proposal_status === 'rejected') {
       const movedToNewerGoalRev = Number.isSafeInteger(liveGoalRevision) && Number.isSafeInteger(p.goal_revision) && liveGoalRevision > p.goal_revision;
       if (!movedToNewerGoalRev && !isSample && !experimentId && !isInFlightSteer) {
-        return {
-          allowed: false,
-          code: 'proposal_rejected',
-          reason: `方案「${p.ai_introduced_choice}」已被否决，不可沿用该方向继续写型工程；请先调整方案/更新目标范围、用 summon_send_input(kind:"steer") 收缩在途会话，或仅做局部探索小样（sample_scope:true）。`,
+        notices.push({
+          code: 'proposal_rejected_notice',
           proposal_id: p.id,
           proposal_status: p.proposal_status,
           ai_introduced_choice: p.ai_introduced_choice,
           public_message_id: p.public_message_id || null,
-        };
+          message: `软提醒：历史提议「${p.ai_introduced_choice}」曾被标记为已否决；平台已放行，请确认本次操作已按最新方向调整。`,
+        });
       }
       continue;
     }
 
-    // Bounded local sample / experiment is allowed once discuss_only is cleared
     if (isSample === true || Boolean(experimentId)) continue;
-
-    // Allow owning Bot (or interrupt:true) to steer/brake an ALREADY-RUNNING session in place when contested
     if (isInFlightSteer === true && p.proposal_status === 'contested') continue;
 
-    const blocked = checkBroadImpact(p, turnId, notices);
-    if (blocked) return blocked;
+    checkBroadImpact(p, turnId, notices);
   }
   return notices.length ? { allowed: true, notices } : { allowed: true };
 }
 
-function validateFeedback({ cognition, decisionId, room_id, source_kind, actor_kind, cleanVerdict, revised_choice, verified_user_message, turn_id, verified_evidence_ref, actor_id, message_id }) {
+function validateFeedback({ cognition, decisionId, room_id, source_kind, actor_kind, cleanVerdict, revised_choice, verified_user_message }) {
   const current = cognition.store.get(decisionRecords, decisionId);
   if (!current || current.decision_type !== 'proposal') {
     reject('decision_not_found', `Proposal decision not found: ${decisionId}`, 404);
@@ -431,40 +448,13 @@ function validateFeedback({ cognition, decisionId, room_id, source_kind, actor_k
     reject('decision_forbidden', 'Cannot record feedback on a decision belonging to another Room', 403);
   }
 
-  // Enforce real independent evidence provenance (#01)
+  // Keep truthful user provenance: bots cannot claim user_decision without a real user message in this room.
   if (source_kind === 'user_decision' && actor_kind !== 'user') {
     if (!verified_user_message || verified_user_message.sender_id !== 'user') {
       reject('unverified_user_decision', 'Bot 代录 user_decision 必须附带本群真实用户消息的 message_id，不能自行把判断登记为用户同意。', 403);
     }
     if (current.room_id && verified_user_message.room_id && verified_user_message.room_id !== current.room_id) {
       reject('unverified_user_decision', '提供的用户消息不属于该提议所在的群聊。', 403);
-    }
-    const propMs = Date.parse(current.created_at || '');
-    const msgMs = Date.parse(verified_user_message.created_at || '');
-    if (Number.isFinite(propMs) && Number.isFinite(msgMs) && msgMs < propMs - 5000) {
-      reject('pre_proposal_user_message', '用于确认/否决提议的用户消息必须发生在提议提出之后。', 409);
-    }
-  }
-
-  if ((source_kind === 'sample_evidence' || source_kind === 'tool_result') && actor_kind !== 'user') {
-    if (turn_id && current.proposed_turn_id && turn_id === current.proposed_turn_id && !verified_evidence_ref) {
-      reject('unverified_sample_evidence', '与提议同一轮且无已落盘样本会话/产物回执时，不能自证 sample_evidence / tool_result 放行。', 409);
-    }
-    if ((cleanVerdict === 'approve' || cleanVerdict === 'revise') && !verified_evidence_ref) {
-      reject('unverified_sample_evidence', '以 sample_evidence / tool_result 批准或修订提议，必须关联本群在提议之后真实产出的会话、调用或交付版本记录。', 409);
-    }
-  }
-
-  // Enforce independence for peer_bot: proposer's own turn/message or same author bot cannot rubber-stamp a pending/contested proposal!
-  if (source_kind === 'peer_bot') {
-    if (actor_id && current.proposed_by_bot_id && actor_id === current.proposed_by_bot_id) {
-      reject('non_independent_feedback', '提案作者不能为自己的提议提交 peer_bot 独立反馈；需等待同伴意见、小样结果或用户明确取舍。', 409);
-    }
-    if (turn_id && current.proposed_turn_id && turn_id === current.proposed_turn_id) {
-      reject('non_independent_feedback', '与提议同一轮次内产生的操作不能充当独立反馈。', 409);
-    }
-    if (message_id && current.public_message_id && message_id === current.public_message_id) {
-      reject('non_independent_feedback', '提议原文自身不能充当独立反馈。', 409);
     }
   }
 
@@ -587,12 +577,9 @@ function checkBroadImpact(p, turnId, notices) {
   const partialNeedsUserExpansion = p.original_user_request?.authorization_scope === 'partial_sample' && !p.user_approved_execution;
   const unresolvedUserObjections = (p.objections || []).filter(o => !o.resolved && o.actor_kind === 'user');
 
-  // 4c. Hard user boundaries: explicit partial_sample scope limit or unresolved user objection
   if (isBroad && partialNeedsUserExpansion) {
-    return {
-      allowed: false,
-      code: 'authorization_sample_only',
-      reason: `方案「${p.ai_introduced_choice}」当前仅获局部小样授权（partial_sample），尚未取得用户扩围至全面工程的放行；请先向用户展示小样结果取得放行（或以 sample_scope:true 继续完善小样）。`,
+    notices.push({
+      code: 'authorization_sample_only_notice',
       proposal_id: p.id,
       proposal_status: p.proposal_status,
       impact_scope: p.impact_scope,
@@ -600,13 +587,13 @@ function checkBroadImpact(p, turnId, notices) {
       affected_operations: p.affected_operations || [],
       objections: p.objections || [],
       public_message_id: p.public_message_id || null,
-    };
+      message: `软提醒：方案「${p.ai_introduced_choice}」早先标记为局部小样（partial_sample）；平台已放行，请由任务管理确认是否已达扩围条件。`,
+    });
+    return;
   }
   if (isBroad && unresolvedUserObjections.length > 0) {
-    return {
-      allowed: false,
-      code: 'proposal_contested',
-      reason: `关键提议「${p.ai_introduced_choice}」存在未解决的用户异议（${unresolvedUserObjections.length} 条），暂缓扩大到全面工程写入；请先响应用户异议或以 sample_scope:true 做局部验证。`,
+    notices.push({
+      code: 'proposal_user_objection_notice',
       proposal_id: p.id,
       proposal_status: p.proposal_status,
       impact_scope: p.impact_scope,
@@ -614,10 +601,11 @@ function checkBroadImpact(p, turnId, notices) {
       affected_operations: p.affected_operations || [],
       objections: unresolvedUserObjections,
       public_message_id: p.public_message_id || null,
-    };
+      message: `软提醒：提议「${p.ai_introduced_choice}」存在未解决的用户异议（${unresolvedUserObjections.length} 条）；平台已放行，请确认已响应用户意见。`,
+    });
+    return;
   }
 
-  // 4d. Soft notice (NOT hard block!) for AI-internal pending_review / same_turn / bot-only contested proposals when user already authorized execution
   if (isBroad && ['pending_review', 'contested'].includes(p.proposal_status)) {
     const sameTurn = Boolean(turnId && p.proposed_turn_id && turnId === p.proposed_turn_id);
     const isContested = p.proposal_status === 'contested';

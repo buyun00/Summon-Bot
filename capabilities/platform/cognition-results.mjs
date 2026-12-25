@@ -144,8 +144,11 @@ export function recordClientVisibilitySnapshot(cognition, { user_id = 'user', de
           });
           updated.push(saved);
         }
-        // When a Hub digest card is displayed, propagate displayed_at to each bundled result revision!
-        if (Array.isArray(existing.bundled_results) && existing.bundled_results.length) {
+        // Propagate displayed_at ONLY for dedicated digest wrapper cards (return_digest:* / digest*) — never infer
+        // cross-artifact display from an individual artifact/task result_id (which could belong to an older standalone message)!
+        const ridStr = String(existing.result_id || '');
+        if ((ridStr.startsWith('return_digest:') || ridStr === 'digest' || ridStr.startsWith('digest:'))
+          && Array.isArray(existing.bundled_results) && existing.bundled_results.length) {
           for (const sub of existing.bundled_results) {
             const subKey = cognition.deliveryKey(user_id, sub.result_id, sub.result_revision || 1);
             const subRec = cognition.store.get(deliveryResultRecords, subKey);
@@ -178,6 +181,8 @@ export function markResultConfirmed(cognition, {
   chosen_direction = null,
   follow_up_change = null,
   user_message_id = null,
+  confirmed_by_user = true,
+  actor_id = null,
 } = {}) {
   if (!result_id) return null;
   const id = cognition.deliveryKey(user_id, result_id, result_revision);
@@ -187,6 +192,24 @@ export function markResultConfirmed(cognition, {
   const cleanState = ['adopted', 'rejected', 'needs_revision', 'pending'].includes(adopted_state) ? adopted_state : adopted_state;
   const resolvedTaskId = task_id || existing.task_id || null;
   const resolvedGoalRev = goal_revision ?? existing.goal_revision ?? null;
+  const isUserAction = confirmed_by_user !== false;
+
+  // Strictly separate machine/bot quality rework from genuine user confirmation!
+  // Bot self-rework NEVER stamps read_at/confirmed_at (so unseen deliverables remain visible to user)
+  // and NEVER fabricates polarity:'negative' or source_kind:'user_action'.
+  if (!isUserAction) {
+    const saved = cognition.store.save(deliveryResultRecords, {
+      id: existing.id,
+      ...(resolvedTaskId ? { task_id: resolvedTaskId } : {}),
+      ...(resolvedGoalRev != null ? { goal_revision: resolvedGoalRev } : {}),
+      machine_quality_state: cleanState || 'needs_revision',
+      ...(rejection_reason ? { rework_reason: String(rejection_reason).slice(0, 400) } : {}),
+      ...(actor_id ? { rework_actor_id: String(actor_id).slice(0, 80) } : {}),
+      updated_at: nowIso,
+    });
+    return saved;
+  }
+
   const saved = cognition.store.save(deliveryResultRecords, {
     id: existing.id,
     ...(resolvedTaskId ? { task_id: resolvedTaskId } : {}),
@@ -209,6 +232,7 @@ export function markResultConfirmed(cognition, {
         summary: rejection_reason || (cleanState === 'adopted' ? `用户确认采纳作品版本 v${result_revision}` : `作品版本 v${result_revision} 状态更新为 ${cleanState}`),
         source_kind: user_message_id ? 'user_message' : 'user_action',
         source_id: user_message_id || `${result_id}:v${result_revision}:${cleanState || 'feedback'}`,
+        actor_id: 'user',
         usability_status: cleanState === 'adopted' ? 'adopted' : (cleanState === 'rejected' ? 'rejected' : null),
         artifact_version: `v${result_revision}`,
         result_id,
@@ -243,8 +267,27 @@ export function listUndisplayedResults(cognition, { user_id = 'user', room_id = 
       latestById.set(r.result_id, r);
     }
   }
+  const taskCache = new Map();
+  const getTask = tid => {
+    if (!tid) return null;
+    if (!taskCache.has(tid)) taskCache.set(tid, cognition.store.get('room-tasks', tid) || null);
+    return taskCache.get(tid);
+  };
   return [...latestById.values()]
-    .filter(r => !r.displayed_at && !r.confirmed_at)
+    .filter(r => {
+      if (r.displayed_at || r.confirmed_at) return false;
+      const rid = String(r.result_id || '');
+      const isCompletionRecord = rid.startsWith('task_completion:')
+        || (rid.startsWith('task:') && (!Array.isArray(r.artifacts) || !r.artifacts.length));
+      if (isCompletionRecord && r.task_id) {
+        const liveTask = getTask(r.task_id);
+        if (liveTask) {
+          if (liveTask.status === 'cancelled') return false;
+          if (r.goal_revision != null && Number(liveTask.goal_revision || 1) > Number(r.goal_revision)) return false;
+        }
+      }
+      return true;
+    })
     .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
 }
 

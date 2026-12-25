@@ -245,12 +245,8 @@ function pendingRelease({ tasks, store }, args, context) {
 }
 
 function checkRelease(targetLocked, verified) {
-  if (!verified.approved) {
-    reject('gate_locked', `目标「${targetLocked.title}」的阶段门禁放行核验未通过：${verified.reason}`, 409, {
-      gate_id: targetLocked.gate?.gate_id,
-      reason_code: verified.code,
-    });
-  }
+  // Soft lock: log unapproved verification as non-blocking; Steward/Supervisor governs stage transitions.
+  return Boolean(verified?.approved && targetLocked);
 }
 
 function dispatchSession({ executions, isRoomArchived }, name, args, context, record) {

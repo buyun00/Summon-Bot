@@ -193,6 +193,21 @@ export function onQuotaUpdated(service, tanksInput = null) {
     }
   }
 
+  // Persist per-window reset boundary timestamps so subsequent ticks compare against the real reset boundary
+  // instead of Date.now() (neither wiping post-reset downgrades nor reviving pre-reset downgrades!).
+  const resetAtIso = new Date(nowMs).toISOString();
+  for (const [tankId, resetKeys] of resetWindowsByTank.entries()) {
+    if (!resetKeys?.size) continue;
+    try {
+      const prevTank = service.getTankState(tankId) || {};
+      const nextResetMap = { ...(prevTank.last_reset_at_by_window || {}) };
+      for (const wk of resetKeys) {
+        nextResetMap[wk] = resetAtIso;
+      }
+      service.saveTankState(tankId, { last_reset_at_by_window: nextResetMap });
+    } catch {}
+  }
+
   // Withdraw open advice automatically ONLY when every tracked window on the tank naturally reset
   // (if only the short 5h window reset while weekly did not, keep weekly advice and let QuotaAdvisor re-evaluate!)
   for (const [tankId, resetKeys] of resetWindowsByTank.entries()) {
@@ -241,25 +256,69 @@ function describeActiveTanks(service, grouped, resetWindowsByTank) {
       ? quota.windows.filter(w => resetWins.has(w.window_key || windowKeyOf(w))).map(w => w.name || w.label)
       : [];
 
-    const activeScopes = scopes.map(({ setting, room }) => ({
-      id: setting.id,
-      room_id: setting.room_id,
-      room_name: room?.name || setting.room_id.slice(0, 8),
-      scope_kind: setting.scope_kind,
-      engine_id: setting.engine_id || null,
-      connection_id: setting.connection_id || null,
-      model_id: setting.model_id || null,
-      task_id: setting.task_id || null,
-      task_title: setting.task_title || null,
-      speed: setting.speed,
-      label: setting.label || speedDisplayLabel(setting.speed),
-      source: setting.source || 'user',
-      revision: setting.revision || 1,
-      eligibility: setting.eligibility || 'eligible',
-      last_result_status: setting.last_result?.status || null,
-      updated_at: setting.updated_at || null,
-      keep_on_ack: setting.keep_on_ack || null,
-    }));
+    const persistedResetMap = persisted?.last_reset_at_by_window && typeof persisted.last_reset_at_by_window === 'object'
+      ? persisted.last_reset_at_by_window
+      : {};
+    const resetBoundaryMsForKey = key => {
+      const iso = persistedResetMap[key];
+      const ms = iso ? Date.parse(iso) : NaN;
+      return Number.isFinite(ms) ? ms : null;
+    };
+    const allTrackedWindowKeys = quota.windows.map(w => w.window_key || windowKeyOf(w));
+    const constrainedWindowResetBoundaries = quota.windows
+      .filter(w => {
+        const wk = w.window_key || windowKeyOf(w);
+        return Boolean(resetBoundaryMsForKey(wk))
+          || (Number.isFinite(Number(w.remaining_percent)) && Number(w.remaining_percent) <= 0);
+      })
+      .map(w => resetBoundaryMsForKey(w.window_key || windowKeyOf(w)));
+    // Only consider all constrained windows reset when every constrained/zero window has a persisted reset boundary
+    // and no active 0% window remains unreset (a 5h short-window reset never wipes an active weekly constraint!).
+    const hasUnresetExhaustedWindow = quota.windows.some(w => {
+      const wk = w.window_key || windowKeyOf(w);
+      return Number.isFinite(Number(w.remaining_percent)) && Number(w.remaining_percent) <= 0 && !resetWins?.has(wk);
+    });
+    const allResetBoundaryMs = allTrackedWindowKeys
+      .map(wk => resetBoundaryMsForKey(wk))
+      .filter(ms => ms != null);
+    const earliestResetBoundaryMs = (!hasUnresetExhaustedWindow && allResetBoundaryMs.length > 0 && constrainedWindowResetBoundaries.every(ms => ms != null))
+      ? Math.min(...allResetBoundaryMs)
+      : null;
+
+    const activeScopes = scopes.map(({ setting, room }) => {
+      const lr = setting.last_result || null;
+      const lrRevValid = !lr?.settings_revision || Number(lr.settings_revision) === Number(setting.revision || 1);
+      const lrMs = lr?.recorded_at ? Date.parse(lr.recorded_at) : 0;
+      const updatedMs = setting.updated_at ? Date.parse(setting.updated_at) : 0;
+      const ackMs = setting.keep_on_ack?.acked_at ? Date.parse(setting.keep_on_ack.acked_at) : 0;
+      const boundaryMs = lr?.window_key ? resetBoundaryMsForKey(lr.window_key) : earliestResetBoundaryMs;
+      const resetSuperseded = Boolean(boundaryMs != null && Number.isFinite(lrMs) && lrMs > 0 && lrMs < boundaryMs);
+      const lrFresh = Boolean(
+        lr && lrRevValid && !resetSuperseded
+        && (!Number.isFinite(updatedMs) || !Number.isFinite(lrMs) || lrMs >= updatedMs - 5000)
+        && (!Number.isFinite(ackMs) || !Number.isFinite(lrMs) || lrMs > ackMs),
+      );
+      return {
+        id: setting.id,
+        room_id: setting.room_id,
+        room_name: room?.name || setting.room_id.slice(0, 8),
+        scope_kind: setting.scope_kind,
+        engine_id: setting.engine_id || null,
+        connection_id: setting.connection_id || null,
+        model_id: setting.model_id || null,
+        task_id: setting.task_id || null,
+        task_title: setting.task_title || null,
+        speed: setting.speed,
+        label: setting.label || speedDisplayLabel(setting.speed),
+        source: setting.source || 'user',
+        revision: setting.revision || 1,
+        eligibility: setting.eligibility || 'eligible',
+        last_result_status: lrFresh ? (lr.status || null) : null,
+        last_result_at: lrFresh ? (lr.recorded_at || null) : null,
+        updated_at: setting.updated_at || null,
+        keep_on_ack: setting.keep_on_ack || null,
+      };
+    });
 
     const roomBuckets = new Map();
     for (const sc of activeScopes) {

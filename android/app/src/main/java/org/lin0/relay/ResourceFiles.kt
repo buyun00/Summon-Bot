@@ -67,7 +67,6 @@ fun SummonReferenceDialog(store: SummonStore, ref: SummonReference, close: () ->
     androidx.compose.ui.window.Dialog(onDismissRequest = close, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             when (ref.kind) {
-                "session", "conversation" -> ExecutionDetail(store, ref, close)
                 "file" -> FileDetail(store, ref, null, close)
                 "bot" -> BotDetailsScreen(store, ref.id, close)
                 "room" -> RoomDetailsScreen(store, ref.id, close)
@@ -112,7 +111,14 @@ internal fun ReferenceDetail(store: SummonStore, ref: SummonReference, close: ()
     SummonDetailsPage(store.label(ref), close) {
         error?.let { SummonError(it) }
         if (detail != SummonJson.Null) {
-            if (ref.kind == "event") {
+            if (ref.kind == "session" || ref.kind == "conversation") {
+                val readableSummary = executionReadableSummary(detail)
+                Text(executionTitle(store, detail), style = MaterialTheme.typography.titleSmall)
+                detail["status"].string?.let { Text("状态：${summonStatus(it)}") }
+                if (readableSummary.isNotBlank()) {
+                    SelectionContainer { Text(readableSummary, style = MaterialTheme.typography.bodyMedium) }
+                }
+            } else if (ref.kind == "event") {
                 Text(store.name(detail["senderId"].string ?: "platform"))
                 SelectionContainer { Text(detail["content"].stringValue) }
                 detail["mentions"].array.orEmpty().forEach { Text("@" + store.name(it.stringValue)) }

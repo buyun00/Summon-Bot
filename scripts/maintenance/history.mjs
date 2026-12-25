@@ -9,6 +9,7 @@ import { acquireServiceLock, inspectServiceLock } from '../installation/service-
 import { assertInstallationWritable } from '../installation/installation-state.mjs';
 import { parseArgs } from '../build/files.mjs';
 import { observeStoppedNativeWriters } from '../installation/drain.mjs';
+import { clearArchivedPlatformRecords } from '../../capabilities/shared/cold-archive.mjs';
 
 const fail = (message, code = 'HISTORY_CLEANUP_REFUSED') => Object.assign(new Error(message), { code });
 const domains = Object.freeze({
@@ -58,6 +59,8 @@ async function safeRoot(input) {
 async function database(root, folder) {
   const path = join(folder, 'state.sqlite');
   for (const suffix of ['', '-wal', '-shm', '-journal']) await safePath(root, `${path}${suffix}`);
+  const archivePath = join(folder, 'archive.sqlite');
+  for (const suffix of ['', '-wal', '-shm', '-journal']) await safePath(root, `${archivePath}${suffix}`);
   return await stat(path) ? path : null;
 }
 async function childDirectories(root, folder) {
@@ -130,6 +133,8 @@ function clearDomain(path, domain, warnings) {
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
     compact(db, path, warnings);
+    const archivedDeleted = clearArchivedPlatformRecords(path, domains[domain]);
+    if (Object.keys(archivedDeleted).length) result.archived_records = archivedDeleted;
     return result;
   } finally { db.close(); }
 }

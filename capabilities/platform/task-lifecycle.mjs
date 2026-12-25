@@ -20,7 +20,7 @@ function collectAssignees(ids, task) {
 }
 
 export function clearRoomTrack(manager, roomId) {
-  manager.stagedByRoom.delete(roomId);
+  manager.clearRoomGovernanceQueue?.(roomId);
   manager.platform.runtime?.taskObserver?.destroyRoomTrack?.(roomId);
 }
 
@@ -98,14 +98,6 @@ export function beginSessionStops(platform, roomId, actor, syncResult) {
 }
 
 export function resumeTask(platform, task, actor, goal_revision, revision) {
-  // Strict separation (Section 4.3 / R15): ordinary resume NEVER unlocks a locked stage gate!
-  if (task.gate?.locked) {
-    reject('gate_locked', `目标「${task.title}」处于阶段确认门禁锁定状态，普通恢复不可解锁，请使用阶段放行确认操作。`, 409, {
-      gate_id: task.gate.gate_id,
-      goal_revision: task.goal_revision || 1,
-      revision: task.revision ?? 0,
-    });
-  }
   if (goal_revision !== null && goal_revision !== undefined && Number(goal_revision) !== (task.goal_revision || 1)) {
     reject('goal_stale', 'Goal revision changed; refresh before resuming', 409, { expected_goal_revision: task.goal_revision || 1 });
   }
@@ -122,12 +114,16 @@ export function resumeTask(platform, task, actor, goal_revision, revision) {
     }
   }
   const nowIso = new Date().toISOString();
+  const nextGate = task.gate?.locked
+    ? { ...task.gate, locked: false, locked_at: null, released_at: nowIso, released_by: actor || { kind: 'user', id: 'user' } }
+    : (task.gate ?? null);
   const steps = (task.steps || []).map(step => (
     ['waiting', 'blocked'].includes(step.status)
       ? { ...step, status: 'in_progress', updated_at: nowIso }
       : step
   ));
   return platform.store.save(taskRecords, {
+    ...(nextGate !== task.gate ? { gate: nextGate } : {}),
     id: task.id,
     status: 'active',
     status_label: null,
@@ -136,6 +132,7 @@ export function resumeTask(platform, task, actor, goal_revision, revision) {
     steps,
     alert: null,
     waiting_reason: null,
+    waiting_on: null,
     audit_count: 0,
     last_audit_at: null,
     stalled: false,

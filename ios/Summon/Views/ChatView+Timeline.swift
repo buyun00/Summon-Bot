@@ -90,8 +90,10 @@ extension ChatView {
                                handoffMap: handoffMap, lastBotByTask: lastBotByTask,
                                isLatestAvatarForSender: isLatest)
                 .onScrollVisibilityChange(threshold: 0.3) { isVisible in
-                    if isVisible, let meta = item.element.effectiveDeliveryMeta {
-                        store.noteVisibleDeliveryResult(roomID: roomID, meta: meta, sequence: item.element.sequence)
+                    if isVisible {
+                        for meta in item.element.effectiveDeliveryMetas {
+                            store.noteVisibleDeliveryResult(roomID: roomID, meta: meta, sequence: item.element.sequence)
+                        }
                     }
                 }
         }

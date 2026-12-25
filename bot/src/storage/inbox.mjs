@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { archiveBotRunTranscript } from '../../../capabilities/shared/cold-archive.mjs';
 import { conversationControl, eventOrder, matchSources, now, recordKey, runtimeFailure, runtimeRecords as R, terminalCallStates } from './runtime-records.mjs';
 
 const settledRouteStates = new Set(['processed', 'cancelled', 'access_revoked']);
@@ -165,10 +166,14 @@ export class Inbox {
         }
       }
 
-      // Drop in-run read/find cached results immediately on terminal run.
-      for (const c of this.calls(runId)) {
-        if (c.tool === 'read' || c.tool === 'find') this.store.deleteRecord(R.call, c.id);
-      }
+      // Retain read/find R.call metadata for the latest kept completed run so hot run reopen preserves
+      // live revocation checks and tool-folding provenance; drop read/find calls once trimmed or non-completed.
+      const dropReadFindCalls = targetRunId => {
+        for (const c of this.calls(targetRunId)) {
+          if (c.tool === 'read' || c.tool === 'find') this.store.deleteRecord(R.call, c.id);
+        }
+      };
+      if (run.state !== 'completed') dropReadFindCalls(runId);
 
       const conv = this.conversation(conversationId);
       // Retain transcript entries for active runs + at most the latest 1 terminal run per conversation;
@@ -182,11 +187,20 @@ export class Inbox {
         WHERE json_extract(r.data,'$.conversation_id')=?
         ORDER BY updated_at DESC
       `).all(conversationId);
+      const archiveAndTrimTranscript = targetRunId => {
+        dropReadFindCalls(targetRunId);
+        try {
+          archiveBotRunTranscript(this.store, this.store.path, targetRunId);
+        } catch {
+          return;
+        }
+        this.store.deleteTranscript(targetRunId);
+      };
       let keptConvTerminal = 0;
       for (const row of convTranscriptRuns) {
         if (!row.state || terminalRunStates.has(row.state)) {
           keptConvTerminal++;
-          if (keptConvTerminal > 1) this.store.deleteTranscript(row.id);
+          if (keptConvTerminal > 1) archiveAndTrimTranscript(row.id);
         }
       }
       if (conv && (conv.kind === 'pi' || conv.session_id)) {
@@ -204,7 +218,7 @@ export class Inbox {
         for (const row of piTranscriptRuns) {
           if (!row.state || terminalRunStates.has(row.state)) {
             keptCompletedPi++;
-            if (keptCompletedPi > 3) this.store.deleteTranscript(row.id);
+            if (keptCompletedPi > 3) archiveAndTrimTranscript(row.id);
           }
         }
       }

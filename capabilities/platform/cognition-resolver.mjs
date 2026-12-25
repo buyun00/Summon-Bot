@@ -3,7 +3,7 @@ import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { claimRecords, cleanShort } from './cognition-store.mjs';
 import { reject } from './contract.mjs';
-import { sessionResourcesDir } from './session-work.mjs';
+import { mergeSessionMaterializedManifest, sessionResourcesDir } from './session-work.mjs';
 import { beforeCutoff } from './cognition-cutoff.mjs';
 import { resolveForQuery } from './cognition-search.mjs';
 import { buildDiscoveryDirectory } from './cognition-directory.mjs';
@@ -527,6 +527,7 @@ async function queryAttachments({ resolver, body, binding, session, task, op }) 
   // Materialize readable items (both file and workspace_file) in this batch to the session's read-only folder when requested
   if (body.materialize !== false) {
     const destDir = sessionResourcesDir(resolver.platform.dataRoot, session.id);
+    const newlyMaterialized = [];
     for (const item of packet.attachments.items) {
       if (!item.readable) continue;
       try {
@@ -538,19 +539,32 @@ async function queryAttachments({ resolver, body, binding, session, task, op }) 
               { actor: binding.actor, session },
               destDir,
             );
-            if (mat?.host_path) item.host_path = mat.host_path;
+            if (mat?.host_path) {
+              item.host_path = mat.host_path;
+              newlyMaterialized.push(mat);
+            }
           } else {
             const ws = resolver.platform.workspace?.({ kind: 'workspace', id: item.workspace_id }, { actor: binding.actor, session });
             if (ws?.path) item.host_path = join(ws.path, item.path);
           }
         } else if (resolver.platform.files?.materializeToHostPath) {
-          const mat = await resolver.platform.files.materializeToHostPath(item.id, { actor: binding.actor, session }, destDir);
-          if (mat?.host_path) item.host_path = mat.host_path;
+          const mat = await resolver.platform.files.materializeToHostPath(item.id, { actor: binding.actor, session }, destDir, item.revision);
+          if (mat?.host_path) {
+            item.host_path = mat.host_path;
+            newlyMaterialized.push(mat);
+          }
         }
       } catch {
         item.readable = false;
         item.reason = 'materialization_failed';
       }
+    }
+    if (newlyMaterialized.length && resolver.platform.store?.get && resolver.platform.store?.save) {
+      try {
+        const liveSession = resolver.platform.store.get('platform-sessions', session.id) || session;
+        const manifest = mergeSessionMaterializedManifest(liveSession.materialized_manifest, newlyMaterialized);
+        resolver.platform.store.save('platform-sessions', { id: session.id, materialized_manifest: manifest });
+      } catch {}
     }
   }
   return {

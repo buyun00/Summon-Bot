@@ -159,13 +159,11 @@ test('stale opening fails before reserving resources and revokes any issued quer
   assert.equal(x.record(target).status, 'failed');
 });
 
-test('input rechecks goal revision and gate inside the commit, then closes prompts after commit', async t => {
+test('input checks goal revision softly and unlocks gate inside commit, then closes prompts after commit', async t => {
   const { store, x, platform, events, topics } = fixture(t, { task_id: 'g' });
-  const gate = { id: 'g', gate: { gate_id: 'a' }, goal_revision: 2 };
+  const gate = { id: 'g', gate: { gate_id: 'a' }, goal_revision: 1 };
   platform.tasks.get = () => gate;
   const args = { target, input: 'work', kind: 'next', release_message_id: 'msg', expected_goal_revision: 1 };
-  await assert.rejects(x.submit(args, context, call), { code: 'goal_revision_stale' });
-  gate.goal_revision = 1;
   platform.tasks.findLockedGateForRoom = () => gate;
   platform.tasks.prepareNaturalLanguageReleaseAsync = async () => { events.push(['prepare', store.inTransaction]); return { approved: true }; };
   platform.tasks.consumeAndUnlockGateInTx = () => { events.push(['consume', store.inTransaction]); return { approved: true }; };
@@ -178,14 +176,14 @@ test('input rechecks goal revision and gate inside the commit, then closes promp
   assert.deepEqual(topics().slice(-4), ['closed', 'room', 'execution', 'bind']);
 });
 
-test('a mid-flight revision change rejects before submission and rolls back the attempted write', async t => {
-  const { platform, x, topics } = fixture(t, { task_id: 'g', latest_call_id: 'old' });
+test('a mid-flight revision change emits soft notice without throwing 409 lock', async t => {
+  const { platform, x } = fixture(t, { task_id: 'g', latest_call_id: 'old' });
   let revision = 1;
-  platform.tasks.get = () => ({ goal_revision: revision });
-  platform.exec.input = options => { revision++; options.beforeSubmit(); };
-  await assert.rejects(x.submit({ target, input: 'work', kind: 'next' }, context, call), { code: 'goal_revision_stale' });
-  assert.equal(x.record(target).latest_call_id, 'old');
-  assert.ok(!topics().includes('reserve'));
+  platform.tasks.get = () => ({ id: 'g', goal_revision: revision });
+  platform.exec.input = options => { revision++; options.beforeSubmit(); return { status: 'running' }; };
+  const res = await x.submit({ target, input: 'work', kind: 'next' }, context, call);
+  assert.equal(res.status, 'running');
+  assert.ok(res.proposal_notices?.some(n => n.code === 'goal_revision_stale' && n.expected_goal_revision === 1 && n.live_goal_revision === 2));
 });
 
 test('an active write for the same bot, task, engine and project is returned once and the duplicate call settles', async t => {

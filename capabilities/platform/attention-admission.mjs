@@ -1,12 +1,40 @@
-export const DEFAULT_FOREGROUND_RESERVE_PCT = 10;
-export const SUPERVISOR_CRITICAL_RESERVE_PCT = 5;
-export const EXTERNAL_EXPERIMENT_RESERVE_PCT = 25;
+// Removed hardcoded provider-specific percentage reserves (10%/5%/25%) and arbitrary 240/day & 40/problem caps.
+// Only explicit user limits, true provider errors, and failure/stagnation runaway loop fuses apply.
 export const DEFAULT_BATCH_CAPACITY = 6;
-const RUNAWAY_DAILY_AUTONOMOUS_CEILING = 240;
-const RUNAWAY_PROBLEM_CALL_CEILING = 40;
-const STALE_QUOTA_MAX_AGE_MS = 15 * 60_000;
+const SHORT_WINDOW_RUNAWAY_MS = 10 * 60_000;
+const SHORT_WINDOW_FAILURE_FUSE = 20;
+const SHORT_WINDOW_PROBLEM_RUNAWAY_FUSE = 18;
 
-export function checkDailyAutonomousBudget(scheduler, nowMs = Date.now(), explicitMaxDailyCalls = null, { reserveTokens = 0 } = {}) {
+// Shared helper for confirmed quota exhaustion across all autonomous / external / dream paths.
+// Never confuses transient usage-polling errors with quota exhaustion, and honors availableCount on resetCredits.
+export function isQuotaTankExhausted(tank) {
+  if (!tank || typeof tank !== 'object') {
+    return { exhausted: false, confirmedError: false, exhaustedWindow: false, hasResetCredits: false };
+  }
+  const errCode = String(tank?.usage?.errorCode || tank?.error?.code || '').toLowerCase();
+  const errStatus = Number(tank?.usage?.httpStatus || tank?.error?.status || 0);
+  const confirmedError = Boolean(
+    tank?.status === 'error' && (
+      errStatus === 429
+      || errCode.includes('quota')
+      || errCode.includes('rate_limit')
+      || errCode.includes('insufficient')
+      || errCode.includes('billing')
+    ),
+  );
+  const windows = Array.isArray(tank?.usage?.windows) ? tank.usage.windows : [];
+  const exhaustedWindow = windows.some(w => Number.isFinite(Number(w?.remainingPercent)) && Number(w.remainingPercent) <= 0);
+  const availableCredits = Number(tank?.resetCredits?.availableCount ?? tank?.resetCredits?.remaining ?? 0);
+  const hasResetCredits = tank?.resetCredits?.status === 'known' && Number.isFinite(availableCredits) && availableCredits > 0;
+  return {
+    exhausted: confirmedError || (exhaustedWindow && !hasResetCredits),
+    confirmedError,
+    exhaustedWindow,
+    hasResetCredits,
+  };
+}
+
+export function checkDailyAutonomousBudget(scheduler, nowMs = Date.now(), explicitMaxDailyCalls = null, { reserveTokens = 0, scopeKey = null } = {}) {
   const settings = scheduler._proactiveSettings();
   const userLimit = explicitMaxDailyCalls != null
     ? Number(explicitMaxDailyCalls)
@@ -26,20 +54,32 @@ export function checkDailyAutonomousBudget(scheduler, nowMs = Date.now(), explic
   }
   const snap = budgetCheck?.snapshot || scheduler.platform.resources?.autonomousBudgetSnapshot?.({ settings, nowMs }) || null;
   const todayCalls = snap?.today?.calls ?? scheduler.autonomousModelCalls;
-  const effectiveCap = Number.isFinite(userLimit) && userLimit >= 1 ? userLimit : RUNAWAY_DAILY_AUTONOMOUS_CEILING;
-  if (todayCalls >= effectiveCap) {
+  // Enforce explicit user daily call limit only when configured by the user.
+  if (userLimit != null && Number.isFinite(userLimit) && userLimit >= 1 && todayCalls >= userLimit) {
     return {
       allowed: false,
-      code: userLimit != null ? 'daily_autonomous_call_cap' : 'runaway_autonomous_call_fuse',
+      code: 'daily_autonomous_call_cap',
       count: todayCalls,
-      maxDailyCalls: effectiveCap,
+      maxDailyCalls: userLimit,
+      snapshot: snap,
+    };
+  }
+  // Per-connection/tank consecutive failure fuse: one success resets the streak, and Connection A failing never blocks Connection B!
+  const recentFailures = scheduler.platform.resources?.recentAutonomousFailureCount?.(SHORT_WINDOW_RUNAWAY_MS, nowMs, { scopeKey }) ?? 0;
+  if (recentFailures >= SHORT_WINDOW_FAILURE_FUSE) {
+    return {
+      allowed: false,
+      code: 'short_window_failure_fuse',
+      reason: `该连接后台自主调用在 10 分钟短窗内连续失败达防失控熔断线（${recentFailures}/${SHORT_WINDOW_FAILURE_FUSE}）`,
+      count: recentFailures,
+      maxDailyCalls: userLimit,
       snapshot: snap,
     };
   }
   return {
     allowed: true,
     count: todayCalls,
-    maxDailyCalls: effectiveCap,
+    maxDailyCalls: userLimit,
     user_configured: userLimit != null,
     snapshot: snap,
   };
@@ -48,7 +88,8 @@ export function checkDailyAutonomousBudget(scheduler, nowMs = Date.now(), explic
 export function checkProblemBudget(scheduler, problemId, { maxCalls = null, maxTokens = null, shadow = false, hasNewEvidence = false } = {}) {
   if (!problemId) return { allowed: true, usage: null };
   const excludePurposes = shadow ? ['reflection', 'discovery', 'investigation'] : ['reflection_shadow', 'discovery_shadow'];
-  const usage = scheduler.platform.resources?.problemUsage?.(problemId, Date.now(), { excludePurposes }) || {
+  const nowMs = Date.now();
+  const usage = scheduler.platform.resources?.problemUsage?.(problemId, nowMs, { excludePurposes }) || {
     calls: 0,
     lifetime_calls: 0,
     total_tokens: 0,
@@ -60,20 +101,28 @@ export function checkProblemBudget(scheduler, problemId, { maxCalls = null, maxT
   const userCallCap = maxCalls != null
     ? Number(maxCalls)
     : (settings.user_configured_limits?.problem_call_limit ?? null);
-  const effectiveMaxCalls = userCallCap != null ? userCallCap : RUNAWAY_PROBLEM_CALL_CEILING;
   const effectiveMaxTokens = maxTokens != null
     ? Number(maxTokens)
     : (settings.user_configured_limits?.problem_token_limit ?? null);
 
-  // Explicit user cap always applies; runaway 24h fuse skips when brand-new evidence arrived so long-running problems stay reachable.
-  const enforceCallLimit = userCallCap != null || !hasNewEvidence;
-  if (enforceCallLimit && Number.isFinite(effectiveMaxCalls) && effectiveMaxCalls >= 1 && usage.calls >= effectiveMaxCalls) {
+  if (userCallCap != null && Number.isFinite(userCallCap) && userCallCap >= 1 && usage.calls >= userCallCap) {
     return {
       allowed: false,
-      code: userCallCap != null ? 'problem_call_cap' : 'problem_runaway_fuse',
-      reason: `Problem 24h call safety limit reached (${usage.calls}/${effectiveMaxCalls})`,
+      code: 'problem_call_cap',
+      reason: `Problem 24h call limit reached (${usage.calls}/${userCallCap})`,
       usage,
     };
+  }
+  if (!hasNewEvidence) {
+    const recentProblemCalls = scheduler.platform.resources?.recentAutonomousCallCount?.(SHORT_WINDOW_RUNAWAY_MS, nowMs, { problemId }) ?? 0;
+    if (recentProblemCalls >= SHORT_WINDOW_PROBLEM_RUNAWAY_FUSE) {
+      return {
+        allowed: false,
+        code: 'problem_short_window_runaway_fuse',
+        reason: `单问题无新证据在 10 分钟内连续触发熔断（${recentProblemCalls}/${SHORT_WINDOW_PROBLEM_RUNAWAY_FUSE}）`,
+        usage,
+      };
+    }
   }
   if (Number.isFinite(effectiveMaxTokens) && effectiveMaxTokens >= 1 && usage.total_tokens >= effectiveMaxTokens) {
     return {
@@ -140,49 +189,40 @@ export function structuralPreScreen(cognitionStore, candidates = [], {
   return selected.sort((a, b) => (b.structural_score - a.structural_score) || String(a.id).localeCompare(String(b.id)));
 }
 
-export function checkExternalQuotaAdmission(platform, engineId, { reservePercent = EXTERNAL_EXPERIMENT_RESERVE_PCT, nowMs = Date.now(), requireKnown = true } = {}) {
+export function checkExternalQuotaAdmission(platform, engineId, { reservePercent = null } = {}) {
   if (!engineId) return { allowed: false, code: 'engine_required', reason: 'No engine specified' };
-  const models = platform.models;
-  if (!models?.buildQuotaTanks) {
-    return requireKnown
-      ? { allowed: false, code: 'quota_unknown', reason: 'Quota telemetry unavailable for autonomous heavy work' }
-      : { allowed: true, tank: null, known: false };
-  }
-  const catalog = models.catalog?.();
   const engine = platform.engines?.get?.(engineId, { fresh: false });
   if (!engine || !engine.available) {
     return { allowed: false, code: 'engine_unavailable', reason: `Engine ${engineId} is not available` };
   }
+  const models = platform.models;
+  if (!models?.buildQuotaTanks) {
+    return { allowed: true, tank: null, known: false };
+  }
+  const catalog = models.catalog?.();
   const tanks = models.buildQuotaTanks(catalog, [engine]);
   const tank = tanks.find(t => Array.isArray(t.engineIds) && t.engineIds.includes(engineId)) || null;
   if (!tank) {
-    return requireKnown
-      ? { allowed: false, code: 'quota_unknown', reason: `No quota window telemetry found for ${engineId}` }
-      : { allowed: true, tank: null, known: false };
+    return { allowed: true, tank: null, known: false };
   }
-  if (tank.status === 'error') {
-    return { allowed: false, code: 'quota_error', reason: `Quota status for ${engineId} is in error state`, tank };
+  const quotaEval = isQuotaTankExhausted(tank);
+  if (quotaEval.confirmedError) {
+    return { allowed: false, code: 'quota_error', reason: `Quota status for ${engineId} reported confirmed rate/quota error`, tank };
   }
-  const checkedRaw = tank.checkedAt || tank.usage?.checkedAt || tank.usage?.fetchedAt || null;
-  const checkedMs = checkedRaw ? Date.parse(checkedRaw) : 0;
-  const isStale = Boolean(tank.stale) || (checkedMs > 0 && (nowMs - checkedMs) > STALE_QUOTA_MAX_AGE_MS) || (requireKnown && !checkedMs);
-  if (requireKnown && isStale) {
-    return { allowed: false, code: 'quota_stale', reason: `Quota window cache for ${engineId} is stale or unverified; refresh before autonomous heavy work`, tank };
-  }
-  const windows = Array.isArray(tank.usage?.windows) ? tank.usage.windows : [];
-  if (requireKnown && !windows.length && !tank.balanceLabel) {
-    return { allowed: false, code: 'quota_unknown', reason: `No quota window or balance telemetry for ${engineId}`, tank };
-  }
-  for (const w of windows) {
-    const rem = Number(w.remainingPercent);
-    if (Number.isFinite(rem) && rem <= reservePercent) {
-      return {
-        allowed: false,
-        code: 'below_foreground_reserve',
-        reason: `Shared quota window (${w.durationMinutes || '?'}m) at ${Math.round(rem)}% is at or below foreground reserve (${reservePercent}%)`,
-        tank,
-        window: w,
-      };
+  // Only honor an explicit caller/mandate reservePercent when intentionally provided; never hardcode 25% or block unknown quota.
+  if (reservePercent != null && Number.isFinite(Number(reservePercent)) && Number(reservePercent) > 0) {
+    const windows = Array.isArray(tank.usage?.windows) ? tank.usage.windows : [];
+    for (const w of windows) {
+      const rem = Number(w.remainingPercent);
+      if (Number.isFinite(rem) && rem <= Number(reservePercent)) {
+        return {
+          allowed: false,
+          code: 'below_explicit_reserve',
+          reason: `Shared quota window (${w.durationMinutes || '?'}m) at ${Math.round(rem)}% is at or below explicit reserve (${reservePercent}%)`,
+          tank,
+          window: w,
+        };
+      }
     }
   }
   return { allowed: true, tank, known: true };

@@ -49,7 +49,6 @@ struct SummonReferenceView: View {
 
     var body: some View {
         switch ref.kind {
-        case "session", "conversation": SummonExecutionView(ref: ref)
         case "file": SummonFileView(ref: ref)
         case "bot": BotDetailsView(botID: ref.id)
         case "room": RoomDetailsView(roomID: ref.id)
@@ -73,7 +72,18 @@ struct SummonReferenceView: View {
             List {
                 if let error { InlineError(message: error) }
                 else if value == .null { ProgressView() }
-                else if ref.kind == "event" {
+                else if ref.kind == "session" || ref.kind == "conversation" {
+                    let summary = executionReadableSummary(value)
+                    LabeledContent("执行", value: executionTitle(value, store: store))
+                    if let status = value["status"].string {
+                        LabeledContent("状态", value: SummonFormat.status(status))
+                    }
+                    if !summary.isEmpty {
+                        Section("摘要") {
+                            Text(summary).summonFont(.body).textSelection(.enabled)
+                        }
+                    }
+                } else if ref.kind == "event" {
                     Text(store.name(for: value["senderId"].string ?? "platform"))
                     Text(value["content"].stringValue).textSelection(.enabled)
                     ForEach(value["mentions"].array ?? [], id: \.prettyPrinted) { id in

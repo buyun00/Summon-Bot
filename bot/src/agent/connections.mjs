@@ -379,6 +379,7 @@ export function connectionModel(connection, options = {}) {
     thinkingLevels: probe?.reasoning !== undefined ? getSupportedThinkingLevels(probe) : undefined,
     ...(resolvedThinkingMap ? { thinkingLevelMap: resolvedThinkingMap } : {}),
     cost: connection.kind === 'api' ? known?.cost || { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    pricingKnown: connection.kind !== 'api' || Boolean(known?.cost),
     ...(api === 'openai-completions' && !known ? { compat: { supportsStore: false, supportsDeveloperRole: false, supportsStrictMode: false, maxTokensField: 'max_tokens' } } : {}) };
 }
 export function validateModelPurpose(connection, modelId, thinkingLevel, field = 'thinking_level') {

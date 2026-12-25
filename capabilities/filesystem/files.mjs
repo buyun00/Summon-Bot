@@ -728,6 +728,7 @@ export class Files {
     }
     let content = typeof supplied === 'string' ? supplied : supplied.text;
     let attachment_id = null, blob_sha256 = null, blob_encoding = null;
+    let source_ref = null;
     let size;
     if (source) {
       if (source.kind === 'workspace') {
@@ -736,6 +737,14 @@ export class Files {
         if (!Number.isSafeInteger(size) || size > maximumFileBytes) rejectFileSize(size);
         blob_sha256 = this.writeBlobSync(collected.bytes);
         content = null;
+        source_ref = {
+          kind: 'workspace_file',
+          workspace_id: source.id,
+          path: collected.path,
+          mtime_ms: Number.isFinite(collected.revision) ? Math.round(collected.revision / 1000) : null,
+          revision: collected.revision ?? null,
+          size,
+        };
       } else {
         if (space.kind === 'room') this.assertShareable(source, { actor: context.actor.id, room: this.room.room(space.id, context.actor.id), context });
         const original = this.get(source.id);
@@ -764,7 +773,7 @@ export class Files {
     if (!Number.isSafeInteger(size) || size > maximumFileBytes) rejectFileSize(size);
     const id = before?.id || callId;
     const revision = (before?.revision || 0) + 1;
-    const saved = this.store.save(files, { id, space, path, revision, size, author: context.actor, sources, content, attachment_id, blob_sha256,
+    const saved = this.store.save(files, { id, space, path, revision, size, author: context.actor, sources, ...(source_ref ? { source_ref } : { source_ref: null }), content, attachment_id, blob_sha256,
       blob_encoding: blob_encoding ?? null,
       created_in: before?.created_in ?? (context.session ? { kind: 'session', id: context.session.id } : null), call_id: callId });
     this.store.save(fileRevisions, { ...saved, id: keyOf(id, revision), file_id: id });
@@ -810,14 +819,17 @@ export class Files {
       'Content-Disposition': `attachment; filename="file"; filename*=UTF-8''${name}`, 'Content-Security-Policy': "sandbox; default-src 'none'" } };
   }
 
-  async materializeToHostPath(id, context, destDir) {
-    const { file, projection } = this.getProjection(id, context);
+  async materializeToHostPath(id, context, destDir, revision = undefined) {
+    const { file, projection } = this.getProjection(id, context, revision);
     const rawName = posix.basename(projection.name || file?.path || id).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 140) || id;
     const shortPrefix = String(id).slice(0, 8);
-    const destName = rawName.startsWith(shortPrefix) ? rawName : `${shortPrefix}-${rawName}`;
+    const resolvedRevision = file?.revision ?? 1;
+    const baseName = rawName.startsWith(shortPrefix) ? rawName : `${shortPrefix}-${rawName}`;
+    const destName = revision !== undefined && revision !== null ? `v${resolvedRevision}-${baseName}` : baseName;
     await mkdir(destDir, { recursive: true });
     const hostPath = join(destDir, destName);
-    await rm(hostPath, { force: true }).catch(() => {});
+    await chmod(hostPath, 0o666).catch(() => {});
+    await rm(hostPath, { force: true });
     if (!file || file.attachment_id) {
       const attId = file?.attachment_id || id;
       const attRecord = this.attachments.get(attId);
@@ -827,7 +839,9 @@ export class Files {
       const name = attRecord.name || projection.name || destName;
       const mimeType = attRecord.mimeType || projection.mimeType || 'application/octet-stream';
       return {
+        kind: 'file',
         id,
+        revision: file?.revision ?? 1,
         name,
         mimeType,
         media_kind: mediaKindOf(mimeType, name),
@@ -853,7 +867,9 @@ export class Files {
     const name = projection.name || destName;
     const mimeType = detected || projection.mimeType || 'application/octet-stream';
     return {
+      kind: 'file',
       id,
+      revision: file.revision ?? 1,
       name,
       mimeType,
       media_kind: mediaKindOf(mimeType, name),
@@ -886,6 +902,7 @@ export class Files {
     }[ext] || 'application/octet-stream';
     const mimeType = detected || extMime;
     return {
+      kind: 'workspace_file',
       id: `ws:${wsRef.id}:${collected.path}`,
       workspace_id: wsRef.id,
       path: collected.path,

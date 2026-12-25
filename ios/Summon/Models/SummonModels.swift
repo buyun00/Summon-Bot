@@ -435,39 +435,6 @@ struct SummonBootstrap: Decodable, Equatable, Sendable {
     }
 }
 
-struct SummonInputOption: Identifiable {
-    let kind: String
-    let requestId: String?
-    let question: String?
-    let choices: [SummonJSONValue]
-
-    var id: String { kind + ":" + (requestId ?? "") }
-    var label: String {
-        switch kind {
-        case "reply": return "回答"
-        case "steer": return "运行中补充"
-        default: return "发送下一轮输入"
-        }
-    }
-
-    static func options(_ detail: SummonJSONValue) -> [Self] {
-        var result: [Self] = []
-        let pending = detail["pending_requests"].array ?? detail["pending_input"].array ?? []
-        for req in pending {
-            let rid = req["request_id"].string ?? req["id"].string
-            let question = req["question"].string ?? req["text"].string ?? req["prompt"].string
-            result.append(Self(kind: "reply", requestId: rid, question: question, choices: req["choices"].array ?? []))
-        }
-        if detail["can_steer"].bool == true {
-            result.append(Self(kind: "steer", requestId: nil, question: nil, choices: []))
-        }
-        if detail["can_continue"].bool == true {
-            result.append(Self(kind: "next", requestId: nil, question: nil, choices: []))
-        }
-        return result
-    }
-}
-
 struct SummonPendingMessage: Codable, Identifiable, Equatable, Sendable {
     var clientID: String
     var message: SummonMessage

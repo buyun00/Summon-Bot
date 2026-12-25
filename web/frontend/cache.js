@@ -152,10 +152,39 @@
   const memory = new Map();
   const queues = new Map();
   const pendingLatest = new Map(); // store:key -> latest queued write record
+  const debouncedWrites = new Map(); // store:key -> { store, key, validate, generation, timer, maxTimer }
   const removedRooms = new Set();
   const storageStatus = { persistent: false, error: null };
+  const SNAPSHOT_DEBOUNCE_MS = 1200;
+  const SNAPSHOT_MAX_WAIT_MS = 4000;
   let database = null, opening = null, retryAt = 0, generation = 0, resetBarrier = Promise.resolve(), pendingReset = null;
   let sessionObserved = false;
+
+  function cancelDebouncedWrite(queueKey) {
+    const entry = debouncedWrites.get(queueKey);
+    if (!entry) return;
+    if (entry.timer) clearTimeout(entry.timer);
+    if (entry.maxTimer) clearTimeout(entry.maxTimer);
+    debouncedWrites.delete(queueKey);
+  }
+
+  function cancelAllDebouncedWrites() {
+    for (const key of [...debouncedWrites.keys()]) cancelDebouncedWrite(key);
+  }
+
+  function flushDebouncedWrite(queueKey) {
+    const entry = debouncedWrites.get(queueKey);
+    if (!entry) return Promise.resolve(false);
+    cancelDebouncedWrite(queueKey);
+    if (entry.generation !== generation) return Promise.resolve(false);
+    const latest = pendingLatest.get(queueKey);
+    if (!latest) return Promise.resolve(false);
+    return write(entry.store, entry.key, latest, entry.validate);
+  }
+
+  function flushAllDebouncedWrites() {
+    for (const key of [...debouncedWrites.keys()]) void flushDebouncedWrite(key);
+  }
 
   function clearPersistedHistory(db, record) {
     return new Promise((resolve, reject) => {
@@ -173,6 +202,7 @@
   }
 
   function resetHistory(historyEpoch, session = {}) {
+    cancelAllDebouncedWrites();
     const pending = [...queues.values()], previousBarrier = resetBarrier;
     generation++; memory.clear(); pendingLatest.clear();
     const record = { schema: 1, savedAt: Date.now(), value: { ...copy(session), historyEpoch } };
@@ -321,6 +351,7 @@
   function removeRoomRecord(key) {
     const capturedGeneration = generation, barrier = resetBarrier;
     const queueKey = `rooms:${key}`;
+    cancelDebouncedWrite(queueKey);
     pendingLatest.delete(queueKey);
     return serialize('rooms', key, async () => {
       await barrier;
@@ -366,6 +397,41 @@
     });
   }
 
+  function writeDebounced(store, key, record, validate) {
+    const capturedGeneration = generation;
+    try {
+      if (!validate(record)) return Promise.resolve(false);
+    } catch { return Promise.resolve(false); }
+    const queueKey = `${store}:${key}`;
+    if (store === 'rooms') removedRooms.delete(key);
+    pendingLatest.set(queueKey, record);
+    const existing = debouncedWrites.get(queueKey);
+    if (existing && existing.generation === capturedGeneration) {
+      if (existing.timer) clearTimeout(existing.timer);
+      existing.validate = validate;
+      existing.timer = setTimeout(() => { void flushDebouncedWrite(queueKey); }, SNAPSHOT_DEBOUNCE_MS);
+      return Promise.resolve(true);
+    }
+    cancelDebouncedWrite(queueKey);
+    const entry = {
+      store,
+      key,
+      validate,
+      generation: capturedGeneration,
+      timer: setTimeout(() => { void flushDebouncedWrite(queueKey); }, SNAPSHOT_DEBOUNCE_MS),
+      maxTimer: setTimeout(() => { void flushDebouncedWrite(queueKey); }, SNAPSHOT_MAX_WAIT_MS),
+    };
+    debouncedWrites.set(queueKey, entry);
+    return Promise.resolve(true);
+  }
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pagehide', flushAllDebouncedWrites);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) flushAllDebouncedWrites();
+    });
+  }
+
   const snapshotRecord = value => ({ schema: 1, savedAt: Date.now(), snapshot: value?.snapshot, cursor: value?.cursor ?? null });
   const sessionValid = record => object(record) && record.schema === 1 && Number.isFinite(record.savedAt) && object(record.value);
   const nodeKey = id => JSON.stringify([window.SummonHub?.state?.activeNodeId ?? null, id]);
@@ -384,9 +450,10 @@
     removeCanvas: id => removeRoomRecord(canvasKey(id)),
     get status() { return { ...storageStatus }; },
     readState: () => read('state', nodeKey('state'), record => recordValid(record, stateScope)),
-    writeState: value => write('state', nodeKey('state'), snapshotRecord(value), record => recordValid(record, stateScope)),
+    writeState: value => writeDebounced('state', nodeKey('state'), snapshotRecord(value), record => recordValid(record, stateScope)),
     readRoom: roomId => validId(roomId) ? read('rooms', nodeKey(roomId), record => recordValid(record, roomScope(roomId))) : Promise.resolve(null),
-    writeRoom: (roomId, value) => validId(roomId) ? write('rooms', nodeKey(roomId), snapshotRecord(value), record => recordValid(record, roomScope(roomId))) : Promise.resolve(false),
+    writeRoom: (roomId, value) => validId(roomId) ? writeDebounced('rooms', nodeKey(roomId), snapshotRecord(value), record => recordValid(record, roomScope(roomId))) : Promise.resolve(false),
+    flushPending: flushAllDebouncedWrites,
     readSession: async () => (await read('session', 'current', sessionValid))?.value || null,
     writeSession: value => write('session', 'current', { schema: 1, savedAt: Date.now(), value }, sessionValid),
   });

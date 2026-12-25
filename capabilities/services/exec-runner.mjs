@@ -14,6 +14,7 @@ import { readLogPage, readLogTail } from './exec-logs.mjs';
 import { spawnRun } from './exec-process.mjs';
 import * as inputs from './exec-input.mjs';
 import { recoverInterrupted } from './exec-recovery.mjs';
+import { readArchivedRecord } from '../shared/cold-archive.mjs';
 
 export { operationRecords, detectQuotaExhausted } from './exec-records.mjs';
 
@@ -22,6 +23,7 @@ const programRoot = fileURLToPath(new URL('../../', import.meta.url));
 const EXEC_LOG_MAX_BYTES = 100 * 1024 * 1024;
 const EXEC_LOG_MAX_AGE_MS = 14 * 24 * 3600_000;
 const SESSION_RESOURCE_STALE_MS = 24 * 3600_000;
+const SESSION_RESOURCE_MAX_BYTES = 256 * 1024 * 1024;
 
 /**
  * Direct in-memory local execution runner.
@@ -96,6 +98,12 @@ export class ExecRunner {
     return this.opsBySession.all(sessionId)
       .map(row => JSON.parse(row.data))
       .sort((a, b) => (a.input_revision ?? 0) - (b.input_revision ?? 0));
+  }
+
+  hydrateOp(op) {
+    if (!op?.archived_payload) return op;
+    const archived = readArchivedRecord(this.store?.path, operationRecords, op.id);
+    return archived ? { ...archived, ...op, origin_exec_input: archived.origin_exec_input ?? op.origin_exec_input, cwd: archived.cwd ?? op.cwd, input_revision: op.input_revision ?? archived.input_revision, result: archived.result ?? op.result, artifacts: archived.artifacts ?? op.artifacts, error: archived.error ?? op.error } : op;
   }
 
   async resolveCwd(session) {
@@ -202,34 +210,35 @@ export class ExecRunner {
   }
 
   factsFor(op) {
-    const live = this.running.get(op.session_id);
-    const isLive = Boolean(live && live.opId === op.id && !live.settled);
+    const resolved = (op?.archived_payload && op.resumable) ? this.hydrateOp(op) : op;
+    const live = this.running.get(resolved.session_id);
+    const isLive = Boolean(live && live.opId === resolved.id && !live.settled);
     return this.clean({
-      status: op.status,
-      ...(op.interrupted_by_restart ? { code: 'interrupted_by_restart' } : {}),
-      ...(op.timed_out ? { code: 'exec_timeout' } : {}),
-      ...(op.quota_exhausted ? { code: 'quota_exhausted', ...(op.retry_after_ms ? { retry_after_ms: op.retry_after_ms } : {}) } : {}),
-      ...(op.reported_model ? { reported_model: op.reported_model } : {}),
-      ...(op.reported_effort ? { reported_effort: op.reported_effort } : {}),
-      ...(op.requested_speed ? { requested_speed: op.requested_speed } : {}),
-      ...(op.sent_service_tier ? { sent_service_tier: op.sent_service_tier } : {}),
-      ...(op.reported_service_tier ? { reported_service_tier: op.reported_service_tier } : {}),
-      ...(op.inherited_service_tier ? { inherited_service_tier: op.inherited_service_tier } : {}),
-      input_revision: op.input_revision,
+      status: resolved.status,
+      ...(resolved.interrupted_by_restart ? { code: 'interrupted_by_restart' } : {}),
+      ...(resolved.timed_out ? { code: 'exec_timeout' } : {}),
+      ...(resolved.quota_exhausted ? { code: 'quota_exhausted', ...(resolved.retry_after_ms ? { retry_after_ms: resolved.retry_after_ms } : {}) } : {}),
+      ...(resolved.reported_model ? { reported_model: resolved.reported_model } : {}),
+      ...(resolved.reported_effort ? { reported_effort: resolved.reported_effort } : {}),
+      ...(resolved.requested_speed ? { requested_speed: resolved.requested_speed } : {}),
+      ...(resolved.sent_service_tier ? { sent_service_tier: resolved.sent_service_tier } : {}),
+      ...(resolved.reported_service_tier ? { reported_service_tier: resolved.reported_service_tier } : {}),
+      ...(resolved.inherited_service_tier ? { inherited_service_tier: resolved.inherited_service_tier } : {}),
+      input_revision: resolved.input_revision,
       safe_to_disconnect: !isLive,
       can_steer: isLive && live.launch.keepInput !== false && live.launch.canSteer !== false && Boolean(live.child?.stdin?.writable),
-      steer_mode: live?.launch?.steerMode || op.steer_mode || (op.protocol === 'stdin' ? 'none' : 'queued_or_interrupt'),
-      can_continue: !isLive && op.resumable && Boolean(op.origin_exec_input && op.native_session_id) && ['completed', 'failed', 'stopped'].includes(op.status),
-      native: { protocol: op.protocol, pid: isLive ? (op.child_pid || null) : null, session_id: op.native_session_id || null },
-      ...(Number.isInteger(op.exit_code) ? { exit_code: op.exit_code } : {}),
-      ...(op.exit_signal ? { exit_signal: op.exit_signal } : {}),
-      ...(op.result ? { output: op.result } : {}),
-      ...((Array.isArray(op.artifacts) && op.artifacts.length)
-        ? { artifacts: op.artifacts }
-        : (Array.isArray(op.result?.artifacts) && op.result.artifacts.length ? { artifacts: op.result.artifacts } : {})),
-      ...(op.error ? { error: op.error } : {}),
-      ...((live?.recentProgress?.length || op.recent_progress?.length) ? { recent_progress: live?.recentProgress?.length ? live.recentProgress : op.recent_progress } : {}),
-      ...(op.pending?.length ? { pending_input: op.pending } : {}),
+      steer_mode: live?.launch?.steerMode || resolved.steer_mode || (resolved.protocol === 'stdin' ? 'none' : 'queued_or_interrupt'),
+      can_continue: !isLive && resolved.resumable && Boolean(resolved.origin_exec_input && resolved.native_session_id) && ['completed', 'failed', 'stopped'].includes(resolved.status),
+      native: { protocol: resolved.protocol, pid: isLive ? (resolved.child_pid || null) : null, session_id: resolved.native_session_id || null },
+      ...(Number.isInteger(resolved.exit_code) ? { exit_code: resolved.exit_code } : {}),
+      ...(resolved.exit_signal ? { exit_signal: resolved.exit_signal } : {}),
+      ...(resolved.result ? { output: resolved.result } : {}),
+      ...((Array.isArray(resolved.artifacts) && resolved.artifacts.length)
+        ? { artifacts: resolved.artifacts }
+        : (Array.isArray(resolved.result?.artifacts) && resolved.result.artifacts.length ? { artifacts: resolved.result.artifacts } : {})),
+      ...(resolved.error ? { error: resolved.error } : {}),
+      ...((live?.recentProgress?.length || resolved.recent_progress?.length) ? { recent_progress: live?.recentProgress?.length ? live.recentProgress : resolved.recent_progress } : {}),
+      ...(resolved.pending?.length ? { pending_input: resolved.pending } : {}),
     });
   }
 
@@ -309,8 +318,9 @@ export class ExecRunner {
   async input({ session, call, kind, input, request_id, interrupt = false, materialized_resources = [], beforeSubmit, signal }) {
     signal?.throwIfAborted();
     if (this.closing) reject('exec_closing', 'Gateway is shutting down', 503);
-    const latest = this.operations(session.id).at(-1);
-    if (!latest) reject('execution_not_found', 'No process exists for this Session', 404);
+    const rawLatest = this.operations(session.id).at(-1);
+    if (!rawLatest) reject('execution_not_found', 'No process exists for this Session', 404);
+    const latest = rawLatest.archived_payload ? this.hydrateOp(rawLatest) : rawLatest;
 
     if (kind === 'next') {
       return inputs.nextTurn(this, session, call, latest, input, materialized_resources, beforeSubmit);
@@ -506,22 +516,98 @@ export class ExecRunner {
     }
 
     let removedResources = 0;
-    const sessionRoots = [
-      join(this.dataRoot, 'capabilities', 'session-resources'),
-      join(this.dataRoot, 'workspace', 'research-scratch'),
-    ];
-    for (const resourcesRoot of sessionRoots) {
-      if (!existsSync(resourcesRoot)) continue;
+    const isStillSafeToEvict = sid => {
+      if (this.running.has(sid) || this.starting.has(sid)) return false;
+      const latest = this.store.get(executionRecords, sid);
+      return !latest || settled(latest.status) || latest.status === 'idle';
+    };
+    const dirSizeBytes = async dirPath => {
+      let bytes = 0;
+      let latestMtime = 0;
+      try {
+        const st = await stat(dirPath);
+        latestMtime = st.mtimeMs;
+        const entries = await readdir(dirPath, { withFileTypes: true });
+        for (const entry of entries) {
+          const child = join(dirPath, entry.name);
+          if (entry.isFile()) {
+            try {
+              const cst = await stat(child);
+              bytes += cst.size;
+              if (cst.mtimeMs > latestMtime) latestMtime = cst.mtimeMs;
+            } catch {}
+          } else if (entry.isDirectory()) {
+            const sub = await dirSizeBytes(child);
+            bytes += sub.bytes;
+            if (sub.mtimeMs > latestMtime) latestMtime = sub.mtimeMs;
+          }
+        }
+      } catch {}
+      return { bytes, mtimeMs: latestMtime };
+    };
+
+    // Enforce 256 MiB pressure cap ONLY on rebuildable capabilities/session-resources (never workspace/research-scratch).
+    const sessionResRoot = join(this.dataRoot, 'capabilities', 'session-resources');
+    if (existsSync(sessionResRoot)) {
       let dirents = [];
-      try { dirents = await readdir(resourcesRoot, { withFileTypes: true }); } catch {}
+      try { dirents = await readdir(sessionResRoot, { withFileTypes: true }); } catch {}
+      const keptEvictable = [];
+      let keptTotalBytes = 0;
       for (const dirent of dirents) {
         if (!dirent.isDirectory()) continue;
         const sid = dirent.name;
-        if (this.running.has(sid) || this.starting.has(sid)) continue;
+        if (!isStillSafeToEvict(sid)) continue;
         const sess = this.store.get(executionRecords, sid);
-        const isTerminal = !sess || settled(sess.status) || sess.status === 'idle';
-        if (!isTerminal) continue;
-        const dirPath = join(resourcesRoot, sid);
+        const dirPath = join(sessionResRoot, sid);
+        const info = await dirSizeBytes(dirPath);
+        let stale = !sess || !sess.can_continue;
+        if (!stale && info.mtimeMs > 0 && nowMs - info.mtimeMs > SESSION_RESOURCE_STALE_MS) {
+          stale = true;
+        }
+        if (stale) {
+          if (!isStillSafeToEvict(sid)) continue;
+          try {
+            await rm(dirPath, { recursive: true, force: true });
+            removedResources++;
+          } catch {}
+        } else {
+          keptTotalBytes += info.bytes;
+          // Only pressure-evict directories whose manifest is explicitly populated AND contains solely
+          // rebuildable immutable file refs (never evict workspace_file snapshots or unmanifested dirs while resumable <24h!).
+          const manifest = Array.isArray(sess?.materialized_manifest) ? sess.materialized_manifest : [];
+          const allRebuildableFiles = manifest.length > 0 && manifest.every(item =>
+            item?.kind === 'file' && typeof item.id === 'string' && item.id && !item.id.startsWith('ws:') && !item.workspace_id,
+          );
+          if (allRebuildableFiles) {
+            keptEvictable.push({ sid, dirPath, bytes: info.bytes, mtimeMs: info.mtimeMs });
+          }
+        }
+      }
+      if (keptTotalBytes > SESSION_RESOURCE_MAX_BYTES) {
+        keptEvictable.sort((a, b) => a.mtimeMs - b.mtimeMs);
+        for (const item of keptEvictable) {
+          if (keptTotalBytes <= SESSION_RESOURCE_MAX_BYTES) break;
+          if (!isStillSafeToEvict(item.sid)) continue;
+          try {
+            await rm(item.dirPath, { recursive: true, force: true });
+            keptTotalBytes = Math.max(0, keptTotalBytes - item.bytes);
+            removedResources++;
+          } catch {}
+        }
+      }
+    }
+
+    // Legacy research-scratch retains TTL-only cleanup (never subject to session-resources byte cap).
+    const scratchRoot = join(this.dataRoot, 'workspace', 'research-scratch');
+    if (existsSync(scratchRoot)) {
+      let dirents = [];
+      try { dirents = await readdir(scratchRoot, { withFileTypes: true }); } catch {}
+      for (const dirent of dirents) {
+        if (!dirent.isDirectory()) continue;
+        const sid = dirent.name;
+        if (!isStillSafeToEvict(sid)) continue;
+        const sess = this.store.get(executionRecords, sid);
+        const dirPath = join(scratchRoot, sid);
         let stale = !sess || !sess.can_continue;
         if (!stale) {
           try {
@@ -529,7 +615,7 @@ export class ExecRunner {
             if (nowMs - st.mtimeMs > SESSION_RESOURCE_STALE_MS) stale = true;
           } catch {}
         }
-        if (stale) {
+        if (stale && isStillSafeToEvict(sid)) {
           try {
             await rm(dirPath, { recursive: true, force: true });
             removedResources++;

@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { modelError } from '../../bot/src/agent/connections.mjs';
 import { redactData } from '../shared/redaction.mjs';
+import { readArchivedRecord } from '../shared/cold-archive.mjs';
 import { keyOf, reject, sameIdentity } from './contract.mjs';
 
 export const callRecords = 'platform-calls';
@@ -551,17 +552,23 @@ export class Calls {
 
   replay(call, context) {
     if (call.status === 'failed' && !call.external && call.result?.error) {
-      const { code, error, status, details } = call.result;
+      const hydratedFail = (call.archived_payload && this.canRead(context.actor, call, context))
+        ? (readArchivedRecord(this.store.path, callRecords, call.id) || call)
+        : call;
+      const { code, error, status, details } = hydratedFail.result || call.result;
       reject(code, error, status, details);
     }
     if (call.target && !this.canReadTarget(context.actor, call.target, context, call)) {
       return { status: call.status, result_access: 'revoked', ref: { kind: 'call', id: call.id } };
     }
-    if (call.tool === 'send' && call.result?.message?.id) {
-      const fullMessage = this.resolveMessage?.(call.result.message.id);
-      if (fullMessage) return { ...call.result, message: fullMessage };
+    const hydrated = call.archived_payload
+      ? (readArchivedRecord(this.store.path, callRecords, call.id) || call)
+      : call;
+    if (hydrated.tool === 'send' && hydrated.result?.message?.id) {
+      const fullMessage = this.resolveMessage?.(hydrated.result.message.id);
+      if (fullMessage) return { ...hydrated.result, message: fullMessage };
     }
-    return call.result ?? { status: call.status, ref: { kind: 'call', id: call.id } };
+    return hydrated.result ?? { status: hydrated.status, ref: { kind: 'call', id: hydrated.id } };
   }
 
   recordReceipt(id, receipt, target, matchWakeups = true) {
@@ -607,44 +614,47 @@ export class Calls {
 
   view(call, context) {
     if (!this.canRead(context.actor, call, context)) reject('call_not_found', 'Call not found', 404);
+    const hydrated = call.archived_payload
+      ? (readArchivedRecord(this.store.path, callRecords, call.id) || call)
+      : call;
     const { id, tool, submitted_by, initiating_principal, execution_actor, origin, source_event_ids, status, controls, target, result_ref, client_id,
-      repair_request_ids } = call;
+      repair_request_ids } = hydrated;
     const own = context.actor.kind === 'user' || sameIdentity(context.actor, submitted_by);
-    const targetReadable = !target || this.canReadTarget(context.actor, target, context, call);
-    const shared = call.shared_with?.includes(context.actor.id) ||
-      Boolean(call.shared_rooms?.length && this.inSharedRoom?.(context.actor, call.shared_rooms));
+    const targetReadable = !target || this.canReadTarget(context.actor, target, context, hydrated);
+    const shared = hydrated.shared_with?.includes(context.actor.id) ||
+      Boolean(hydrated.shared_rooms?.length && this.inSharedRoom?.(context.actor, hydrated.shared_rooms));
     const waitMap = new Map();
     if (own || context.actor.kind === 'user') {
       for (const row of this.selectSettledWaitsStmt.all(id)) {
         const settledWait = JSON.parse(row.data);
         waitMap.set(settledWait.id, settledWait);
       }
-      for (const key of call.return_refs || []) {
+      for (const key of hydrated.return_refs || []) {
         const liveWait = this.store.get(waitRecords, key);
         if (liveWait) waitMap.set(key, liveWait);
       }
     }
     const wait_refs = [...waitMap.values()].filter(wait => wait &&
       (context.actor.kind === 'user' || wait.bot_id === context.actor.id) && (!context.session || wait.session_id === context.session.id));
-    const summaryResult = !call.result ? call.result : {
-      status: call.status,
-      ...(call.result.summary ? { summary: call.result.summary } : {}),
-      output: call.result.output,
-      ...(Array.isArray(call.result.artifacts) ? { artifacts: call.result.artifacts } : {}),
-      event: call.result.event,
-      error: call.result.error,
+    const summaryResult = !hydrated.result ? hydrated.result : {
+      status: hydrated.status,
+      ...(hydrated.result.summary ? { summary: hydrated.result.summary } : {}),
+      output: hydrated.result.output,
+      ...(Array.isArray(hydrated.result.artifacts) ? { artifacts: hydrated.result.artifacts } : {}),
+      event: hydrated.result.event,
+      error: hydrated.result.error,
     };
     const meta = target?.kind === 'session' ? this.sessionMeta?.(target) : null;
     const originRoomId = meta?.origin_room?.id || (target?.kind === 'room' ? target.id : null);
     const originRoomRec = originRoomId && this.canReadRoomHistory?.(context.actor, { kind: 'room', id: originRoomId })
       ? this.store.get('rooms', originRoomId)
       : null;
-    const isRevoked = call.result_access === 'revoked';
+    const isRevoked = hydrated.result_access === 'revoked';
     return { kind: 'call', id, tool, submitted_by, initiating_principal, execution_actor,
       ...(own ? { origin, source_event_ids, client_id, controls, repair_request_ids } : { access_tier: 'view', use: 'reference' }),
       ...(originRoomRec ? { origin_room: { room_id: originRoomRec.id, room_name: originRoomRec.name || '', archived: Boolean(originRoomRec.archivedAt) } } : {}),
       status, target: targetReadable ? target : undefined, wait_refs, result_ref: (!isRevoked && targetReadable) ? result_ref : null,
-      result: isRevoked ? undefined : (targetReadable ? (own ? call.result : summaryResult) : (shared ? summaryResult : undefined)),
+      result: isRevoked ? undefined : (targetReadable ? (own ? hydrated.result : summaryResult) : (shared ? summaryResult : undefined)),
       result_access: isRevoked ? 'revoked' : (targetReadable || shared ? 'available' : 'revoked') };
   }
 

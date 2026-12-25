@@ -228,12 +228,28 @@ fn open_popup(
     NewWindowResponse::Deny
 }
 
+fn set_main_occluded(app: &AppHandle, win: &WebviewWindow, occluded: bool) {
+    let st = app.state::<AppState>();
+    let prev = st.last_occluded.swap(occluded, Ordering::SeqCst);
+    if prev != occluded {
+        let _ = win.emit("summon:window-occluded", occluded);
+    }
+}
+
 fn watch_main_window(app: &AppHandle, win: &WebviewWindow) {
     let app_for_events = app.clone();
     let win_for_events = win.clone();
     win.on_window_event(move |event| match event {
         WindowEvent::Focused(active) => {
             let _ = win_for_events.emit("summon:window-active", *active);
+            // Only clear occlusion when window becomes focused & visible; NEVER mark occluded
+            // on blur so visible unfocused windows keep 100% of bot avatars & animations alive.
+            if *active
+                && !win_for_events.is_minimized().unwrap_or(false)
+                && win_for_events.is_visible().unwrap_or(true)
+            {
+                set_main_occluded(&app_for_events, &win_for_events, false);
+            }
         }
         WindowEvent::CloseRequested { api, .. } => {
             let st = app_for_events.state::<AppState>();
@@ -243,6 +259,12 @@ fn watch_main_window(app: &AppHandle, win: &WebviewWindow) {
             }
         }
         WindowEvent::Resized(_) => {
+            let minimized = win_for_events.is_minimized().unwrap_or(false);
+            if minimized {
+                set_main_occluded(&app_for_events, &win_for_events, true);
+            } else if win_for_events.is_visible().unwrap_or(true) {
+                set_main_occluded(&app_for_events, &win_for_events, false);
+            }
             if let Ok(maximized) = win_for_events.is_maximized() {
                 let st = app_for_events.state::<AppState>();
                 let prev = st.last_maximized.swap(maximized, Ordering::SeqCst);
@@ -272,6 +294,7 @@ pub(super) fn create_main_window(
             let _ = existing.unminimize();
             let _ = existing.show();
             let _ = existing.set_focus();
+            set_main_occluded(app, &existing, false);
         }
         return Ok(existing);
     }
@@ -399,6 +422,7 @@ pub(super) fn show_main_window(app: &AppHandle) {
         let _ = win.show();
         let _ = win.set_focus();
         if win.label() == "main" {
+            set_main_occluded(app, &win, false);
             let _ = win.emit("summon:window-active", true);
         }
     } else {
@@ -407,6 +431,7 @@ pub(super) fn show_main_window(app: &AppHandle) {
 }
 
 pub(super) fn hide_main_to_tray(win: &WebviewWindow) {
+    set_main_occluded(win.app_handle(), win, true);
     let _ = win.emit("summon:window-active", false);
     let _ = win.hide();
 }

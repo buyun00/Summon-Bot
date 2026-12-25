@@ -22,6 +22,9 @@ export class RoomPrompts {
     this.projectMessage = projectMessage;
     this.roomTasks = roomTasks;
     this.dismissWaiting = dismissWaiting;
+    store.db.exec(`CREATE INDEX IF NOT EXISTS messages_open_prompts ON records(json_extract(data,'$.roomId'))
+      WHERE kind='messages' AND json_extract(data,'$.foldedIntoRoomId') IS NULL
+        AND json_extract(data,'$.prompt') IS NOT NULL AND json_extract(data,'$.promptAnswer') IS NULL`);
     this.recentVisibleMessages = store.db.prepare(`
       SELECT rowid AS sequence,data FROM records
       WHERE kind='messages' AND json_extract(data,'$.roomId')=?

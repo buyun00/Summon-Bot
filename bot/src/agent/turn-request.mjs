@@ -245,6 +245,9 @@ function collectRequestInputs(turn) {
     ? projectRoomInputs({
         events: unseenActiveRoomEvents, roomId: conversation.space.id, userName: currentUserName,
         store: engine.platform.store, boundary: turn.boundary, viewRevision: turn.authorizedView,
+        platform: engine.platform,
+        actor: conversation.bot_id ? { kind: 'bot', id: conversation.bot_id } : null,
+        conversation,
       })
     : [];
   const callResultIds = new Set();

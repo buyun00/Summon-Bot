@@ -64,8 +64,13 @@ export function recordGenerationUsage({ model, signal, started, state, connectio
     if (!state.record.cost && connection.kind === 'api' && state.received.usage.cost?.total > 0) state.record.cost = {
       min: state.received.usage.cost.total, max: state.received.usage.cost.total, currency: 'USD', pricingSource: 'Pi model catalog' };
   }
+  const pricingKnown = Boolean(state.record.cost) || connection.kind !== 'api' || model.pricingKnown === true;
+  const resolvedCostUsd = state.record.cost
+    ? state.record.cost.max
+    : (pricingKnown ? 0 : null);
   state.received.generationBudget = { requested: maxTokens ?? null, sent: state.record.maxOutputTokens, contextWindow: model.contextWindow,
-    input: state.record.inputTokens, output: state.record.outputTokens, reasoning: state.record.reasoningTokens, httpStatus: state.record.httpStatus || null };
+    input: state.record.inputTokens, output: state.record.outputTokens, reasoning: state.record.reasoningTokens, httpStatus: state.record.httpStatus || null,
+    costUsd: resolvedCostUsd, pricingKnown };
   const turnKind = state.received.stopReason === 'toolUse' ? 'tool_use'
     : state.received.stopReason === 'stop' ? 'final_answer'
     : 'other';

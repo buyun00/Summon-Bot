@@ -413,20 +413,25 @@ export function patchChatComposer(refs, room, members, liveWorkItems, liveWork) 
   const topSig = topHtml.replace(/(data-live-timer[^>]*>)[^<]*/g, '$1').replace(/(data-live-quiet-duration[^>]*>)[^<]*/g, '$1');
   if (refs._composerTopSig !== topSig) {
     const prevScrollEl = refs.composerTop.querySelector('.work-goals-scroll');
-    const savedScrollTop = prevScrollEl ? prevScrollEl.scrollTop : 0;
-    const wasPinnedBottom = prevScrollEl
-      ? (prevScrollEl.scrollHeight > prevScrollEl.clientHeight
-        && (prevScrollEl.scrollHeight - prevScrollEl.clientHeight - prevScrollEl.scrollTop) <= 8)
-      : false;
+    const savedScrollTop = prevScrollEl
+      ? prevScrollEl.scrollTop
+      : (drawerOpen ? (Number(ui.workDrawerScrollTopByRoom[room.id]) || 0) : 0);
+    if (prevScrollEl && drawerOpen) ui.workDrawerScrollTopByRoom[room.id] = prevScrollEl.scrollTop;
     refs._composerTopSig = topSig;
     refs.composerTop.innerHTML = topHtml;
     const nextScrollEl = refs.composerTop.querySelector('.work-goals-scroll');
     if (nextScrollEl) {
-      if (wasPinnedBottom) {
-        nextScrollEl.scrollTop = nextScrollEl.scrollHeight;
-      } else if (savedScrollTop > 0) {
-        nextScrollEl.scrollTop = Math.min(savedScrollTop, Math.max(0, nextScrollEl.scrollHeight - nextScrollEl.clientHeight));
-      }
+      const clampAndRestore = () => {
+        const target = savedScrollTop > 0
+          ? Math.min(savedScrollTop, Math.max(0, nextScrollEl.scrollHeight - nextScrollEl.clientHeight))
+          : 0;
+        nextScrollEl.scrollTop = target;
+      };
+      clampAndRestore();
+      requestAnimationFrame(clampAndRestore);
+      nextScrollEl.addEventListener('scroll', () => {
+        ui.workDrawerScrollTopByRoom[room.id] = nextScrollEl.scrollTop;
+      }, { passive: true });
     }
     window.SummonAvatars?.hydrate?.(refs.composerTop);
   }

@@ -67,6 +67,11 @@ private class ResourceBrowser(
     }
 }
 
+internal fun executionTitle(store: SummonStore, value: SummonJson): String {
+    val title = if (value["kind"].string == "conversation") "内部对话" else value["engine"].string ?: "执行会话"
+    return title + (value["bot_id"].string?.let { " · " + store.name(it) } ?: "")
+}
+
 @Composable
 fun ResourcesScreen(
     store: SummonStore,
@@ -84,7 +89,6 @@ fun ResourcesScreen(
             detail?.let { selected ->
                 when (selected.kind) {
                     "bot" -> BotDetailsScreen(store, selected.id) { detail = null }
-                    "session", "conversation" -> ExecutionDetail(store, selected) { detail = null }
                     "file" -> FileDetail(store, selected, space?.takeIf { it.kind == "room" }) { detail = null }
                     else -> ReferenceDetail(store, selected) { detail = null }
                 }
@@ -139,9 +143,15 @@ private fun ResourceBrowser.Rows() {
                 }
             }
             ResourceSection.Executions -> items.forEach { item ->
-                val ref = SummonReference.parse(item["execution_ref"]) ?: return@forEach
-                SummonRecordRow(executionTitle(store, item),
-                    summonStatus(item["status"].stringValue) + " · " + summonStatus(item["control"]["state"].stringValue)) { detail = ref }
+                val summary = executionReadableSummary(item)
+                val meta = summonStatus(item["status"].stringValue) + " · " + summonStatus(item["control"]["state"].stringValue)
+                Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                    Text(executionTitle(store, item), style = MaterialTheme.typography.titleSmall)
+                    Text(meta, style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                    if (summary.isNotBlank()) {
+                        Text(summary, style = MaterialTheme.typography.bodySmall, color = Color.Gray, maxLines = 2)
+                    }
+                }
             }
             ResourceSection.Files -> items.forEach { item ->
                 val ref = SummonReference.parse(item["ref"]) ?: return@forEach

@@ -8,8 +8,8 @@ export const supervisorRecords = 'tension-supervisors';
 export const supervisorWatchRecords = 'tension-watches';
 export const modelPolicyLeaseRecords = 'model-policy-leases';
 
-const ROUTE_KICKOFF_DEBOUNCE_MS = 20_000;
-const REVIEW_MIN_GAP_MS = 60_000;
+const ROUTE_KICKOFF_DEBOUNCE_MS = 45_000;
+const REVIEW_MIN_GAP_MS = 180_000;
 const STAGNATION_CHECK_INTERVAL_MS = 25 * 60_000;
 const USER_ROOM_MSG_COALESCE_MS = 90_000;
 const OFFLINE_CARD_COOLDOWN_MS = 30 * 60_000;
@@ -265,7 +265,13 @@ export class TensionSupervisorService {
     const remaining = rec.pending_triggers.filter(t => t && !idSet.has(t.id));
     this.retryCounts.delete(roomId);
     this.retryBackoffUntil.delete(roomId);
-    this.store.save(supervisorRecords, { id: roomId, pending_triggers: remaining, updated_at: new Date().toISOString() });
+    this.store.save(supervisorRecords, {
+      id: roomId,
+      pending_triggers: remaining,
+      runnable: true,
+      blocked_reason: null,
+      updated_at: new Date().toISOString(),
+    });
   }
 
   releaseTriggersOnFailure(roomId, triggerIds, { backoffMs = null } = {}) {
@@ -284,7 +290,12 @@ export class TensionSupervisorService {
       return { ...rest, state: 'pending', fail_count: itemFails, retry_after_ms: nowMs + itemDelay };
     });
     this.retryBackoffUntil.set(roomId, nowMs + delay);
-    this.store.save(supervisorRecords, { id: roomId, pending_triggers: next, updated_at: new Date(nowMs).toISOString() });
+    this.store.save(supervisorRecords, {
+      id: roomId,
+      pending_triggers: next,
+      ...(fails >= 2 ? { runnable: false, blocked_reason: 'supervisor_retry_backoff' } : {}),
+      updated_at: new Date(nowMs).toISOString(),
+    });
   }
 
   canSendOfflineCard(roomId, nowMs = Date.now()) {
@@ -1404,13 +1415,14 @@ export class TensionSupervisorService {
     if (settings.implicit_proactive_enabled === false) {
       return { allowed: false, reason: 'implicit_proactive_disabled' };
     }
-    const budget = scheduler.checkDailyAutonomousBudget?.(nowMs, null, { reserveTokens });
+    const reflConnId = this.platform.runtime?.reflection?.resolveReflectionModel?.()?.connection_id || null;
+    const budget = scheduler.checkDailyAutonomousBudget?.(nowMs, null, { reserveTokens, scopeKey: reflConnId });
     if (budget && !budget.allowed) return { allowed: false, reason: budget.code || 'daily_budget_exhausted' };
     const activeRuns = this.platform.runtime?.activeRuns?.() || [];
     const reflQuota = scheduler._reflectionQuotaState?.();
-    // Active-project supervision only pauses during foreground contention when the shared tank is critically depleted (<=5% with no credits) or errored.
+    // Only pause on genuine upstream quota error (never hardcoded percentage thresholds).
     if (reflQuota?.quotaCritical && activeRuns.length > 0) {
-      return { allowed: false, reason: 'foreground_quota_critical' };
+      return { allowed: false, reason: 'foreground_quota_error' };
     }
     return { allowed: true };
   }
@@ -1443,10 +1455,23 @@ export class TensionSupervisorService {
       const readyAt = this.debounceReadyAt.get(roomId) || 0;
       if (!bypassGap && readyAt > nowMs) return false;
       const lastMs = parseIsoMs(rec.last_review_at);
-      const hasUrgent = readyAuto.some(t => t?.urgent || t?.kind === 'unread_messages_continuation' || t?.kind === 'correction_recheck');
+      const hasUrgent = readyAuto.some(t => t?.urgent === true);
       if (!bypassGap && !hasUrgent && lastMs > 0 && (nowMs - lastMs) < REVIEW_MIN_GAP_MS) return false;
       const admission = this.canDispatchAutonomous(nowMs, { reserveTokens: 8000 });
-      if (!admission.allowed) return false;
+      if (!admission.allowed) {
+        if (rec.runnable !== false || rec.blocked_reason !== admission.reason) {
+          this.store.save(supervisorRecords, {
+            id: roomId,
+            runnable: false,
+            blocked_reason: admission.reason || 'budget_blocked',
+            updated_at: new Date(nowMs).toISOString(),
+          });
+        }
+        return false;
+      }
+      if (rec.runnable === false) {
+        this.store.save(supervisorRecords, { id: roomId, runnable: true, blocked_reason: null, updated_at: new Date(nowMs).toISOString() });
+      }
       batch = readyAuto;
     } else {
       return false;
@@ -1560,9 +1585,12 @@ export class TensionSupervisorService {
       // Real stagnation / under-utilization check (re-read live record so triggers enqueued earlier in this tick are respected)
       const liveRec = this.getRecord(roomId) || rec;
       if (liveRec.status === 'active') {
-        // Only check stagnation on actively executing tasks; rooms solely in `waiting` are paused for user review/approval.
+        // Check stagnation on active tasks AND team/external-blocked waiting tasks (rooms waiting solely on user remain quiet).
         const liveExecuteTasks = (this.platform.tasks?.rawForRoom?.(roomId) || [])
-          .filter(t => t && t.intent === 'execute' && t.status === 'active');
+          .filter(t => t && t.intent === 'execute' && (
+            t.status === 'active'
+            || (t.status === 'waiting' && (t.waiting_on === 'team' || t.waiting_on === 'external'))
+          ));
         if (liveExecuteTasks.length > 0) {
           const lastReviewMs = Math.max(parseIsoMs(liveRec.last_review_at), parseIsoMs(liveRec.activated_at));
           const hasPendingOrActive = (liveRec.pending_triggers || []).some(Boolean)

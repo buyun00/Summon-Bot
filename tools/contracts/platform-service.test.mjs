@@ -159,7 +159,6 @@ test('opening binds actor, stop epoch, task and deduplicated resources before pu
 test('failed call binding rolls back both the release and the session without after-commit events', t => {
   const f = fixture(t);
   lockGate(f);
-  assert.throws(() => f.prepare(), { code: 'gate_locked' });
   f.platform.calls.bind = () => { throw new Error('bind failed'); };
   assert.throws(() => f.prepare({ release_message_id: 'm' }), /bind failed/);
   assert.ok(!f.store.get(sessionRecords, 's'));

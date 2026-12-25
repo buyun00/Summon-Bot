@@ -41,17 +41,9 @@ test('route edits preserve merge semantics and the split between connection and 
   assert.match(source, /"roleRouting" to SummonJson\.Obj\(next\), "merge" to SummonJson\.Bool\(true\)/);
 });
 
-test('resource pagination retains the current cursor only when appending', () => {
-  assert.match(source, /LaunchedEffect\(path, store\.protocolReady\)/);
-  assert.match(source, /store\.executionPage\(path, if \(more\) (?:\w+\.)?nextCursor else null\)/);
-  assert.match(source, /if \(append\) (?:\w+\.)?pages\.lastOrNull\(\)\?\.get\("next_cursor"\)\?\.string else null/);
-  assert.match(source, /next\["next_cursor"\]\.string != cursor \|\| next\["output_page"\]\["text"\]\.stringValue\.isNotEmpty\(\)/);
-});
-
-test('execution control checks identity and version and reuses pending request IDs', () => {
-  assert.match(source, /val version = (?:\w+\.)?detail\["control_version"\]\.int \?: return/);
-  assert.match(source, /execution != ref \|\| (?:\w+\.)?busy \|\| !store\.protocolReady/);
-  assert.match(source, /pending\?\.takeIf \{ it\.kind == kind && it\.body == body \} \?: ExecutionRequest\(kind, body, SummonStore\.newID\(\)\)/);
-  assert.match(source, /"POST", request\.body, request\.id/);
-  assert.match(source, /"unknown", "prepared", "not_submitted", "failed", "unsupported"/);
+test('mobile removes execution detail page and keeps pending prompt refresh in chat dock', () => {
+  assert.doesNotMatch(source, /ExecutionDetailScreen/);
+  assert.match(source, /待处理确认正在同步，点击刷新查看/);
+  assert.match(source, /store\.errorMessage\?\.takeIf\(String::isNotBlank\)/);
+  assert.match(source, /effectiveDeliveryMetas/);
 });

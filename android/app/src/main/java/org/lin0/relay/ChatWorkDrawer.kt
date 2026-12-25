@@ -105,7 +105,6 @@ private class GoalControls(
     val singleGoalIdle: Boolean,
     val hasMoreThanOne: Boolean,
     val isGateLocked: Boolean,
-    val onOpenExecution: (SummonReference) -> Unit,
     val onCancelTask: (SummonRoomTask) -> Unit,
     val onStopRoom: () -> Unit,
     expanded: MutableState<Set<String>>,
@@ -120,7 +119,6 @@ internal fun WorkPanelDrawer(
     workState: SummonRoomWorkState?,
     roomExecutions: List<SummonJson>,
     activeBotItems: List<ActiveBotStatus>,
-    onOpenExecution: (SummonReference) -> Unit,
     onJumpPrompt: (String) -> Unit,
     onCancelTask: (SummonRoomTask) -> Unit,
     onStopRoom: () -> Unit,
@@ -149,7 +147,7 @@ internal fun WorkPanelDrawer(
     val singleGoalIdle = singleGoal != null && singleGoal.status == "waiting" && !singleGoal.isGateLocked && goals[0].matchedCount == 0
     val controls = GoalControls(
         palette, store, multiGoal, singleGoal, singleGoalIdle, hasMoreThanOne, lockedTask != null,
-        onOpenExecution, onCancelTask, onStopRoom, expanded,
+        onCancelTask, onStopRoom, expanded,
     )
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -228,12 +226,16 @@ private fun GoalControls.GoalRow(model: AndroidWorkGoalModel, idx: Int) {
         GoalHeader(idx, model, isGoalLive, isGoalWarn)
         when {
             task.status == "completed" -> {
+                val hasIncomplete = steps.any { it.status != "done" }
                 Text(
-                    "✓ 已完成交付",
+                    if (hasIncomplete && steps.isNotEmpty()) "✓ 已结案（保留未完成/跳过阶段真实状态）" else "✓ 已完成交付",
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.ok,
                     modifier = Modifier.padding(start = 14.dp),
                 )
+                if (hasIncomplete && steps.isNotEmpty()) {
+                    GoalStages(model, livenessState, isGoalWarn = false)
+                }
             }
             steps.size > 1 -> GoalStages(model, livenessState, isGoalWarn)
             else -> {
@@ -242,7 +244,6 @@ private fun GoalControls.GoalRow(model: AndroidWorkGoalModel, idx: Int) {
                         task = task,
                         displayExecs = model.displayExecs,
                         livenessState = livenessState,
-                        onOpenExecution = onOpenExecution,
                     )
                 }
             }
@@ -307,30 +308,27 @@ private fun GoalControls.GoalHeader(idx: Int, model: AndroidWorkGoalModel, isGoa
 private fun GoalControls.GoalStages(model: AndroidWorkGoalModel, livenessState: String, isGoalWarn: Boolean) {
     val task = model.task
     val steps = task.steps
-    val doneStages = steps.filter { it.status == "done" || it.status == "skipped" }
-    val activeStage = steps.firstOrNull { it.status == "in_progress" }
-        ?: steps.firstOrNull { it.status == "waiting" || it.status == "blocked" }
-        ?: steps.firstOrNull { it.status == "pending" }
-    val pendingStages = steps.filter { st ->
-        st.id != activeStage?.id && st.status != "done" && st.status != "skipped"
-    }
+    val doneStages = steps.filter { it.status == "done" }
+    val skippedStages = steps.filter { it.status == "skipped" }
+    val inProgressStages = steps.filter { it.status == "in_progress" }
+    val blockedOrWaitingStages = steps.filter { it.status == "waiting" || it.status == "blocked" }
+    val activeStages = inProgressStages + blockedOrWaitingStages
+    val pendingStages = steps.filter { it.status == "pending" }
     val doneExpanded = task.id in expandedDoneGoalIds
 
     Column(
         Modifier.fillMaxWidth().padding(start = 12.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        CompletedStages(doneStages, task, doneExpanded)
-        if (activeStage != null) {
-            ActiveStageCard(activeStage, isGoalWarn) {
-                WorkActiveStageInner(task, model.displayExecs, livenessState, onOpenExecution)
+        if (activeStages.isNotEmpty()) {
+            ActiveStagesCard(activeStages, isGoalWarn) {
+                WorkActiveStageInner(task, model.displayExecs, livenessState)
             }
         } else {
             WorkActiveStageInner(
                 task = task,
                 displayExecs = model.displayExecs,
                 livenessState = livenessState,
-                onOpenExecution = onOpenExecution,
             )
         }
         if (pendingStages.isNotEmpty()) {
@@ -367,6 +365,26 @@ private fun GoalControls.GoalStages(model: AndroidWorkGoalModel, livenessState: 
                 }
             }
         }
+        if (skippedStages.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                skippedStages.forEach { st ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text("⊘", style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
+                        Text(
+                            "${st.title}（已跳过）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+        CompletedStages(doneStages, task, doneExpanded)
     }
 }
 
@@ -444,17 +462,14 @@ private fun GoalControls.CompletedStages(doneStages: List<SummonTaskStep>, task:
 }
 
 @Composable
-private fun GoalControls.ActiveStageCard(activeStage: SummonTaskStep, isGoalWarn: Boolean, content: @Composable () -> Unit) {
-    val ownerName = activeStage.owner
-        ?.takeIf { it.isNotBlank() && it != "user" }
-        ?.let { store.name(it) }
-        .orEmpty()
+private fun GoalControls.ActiveStagesCard(activeStages: List<SummonTaskStep>, isGoalWarn: Boolean, content: @Composable () -> Unit) {
+    val hasAnyWarn = isGoalWarn || activeStages.any { it.status == "waiting" || it.status == "blocked" }
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = palette.surface.copy(alpha = 0.55f),
         border = BorderStroke(
             0.7.dp,
-            if (isGoalWarn) palette.warn.copy(alpha = 0.32f) else palette.bubbleStroke,
+            if (hasAnyWarn) palette.warn.copy(alpha = 0.32f) else palette.bubbleStroke,
         ),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -462,51 +477,58 @@ private fun GoalControls.ActiveStageCard(activeStage: SummonTaskStep, isGoalWarn
             Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
+            activeStages.forEach { stage ->
+                val ownerName = stage.owner
+                    ?.takeIf { it.isNotBlank() && it != "user" }
+                    ?.let { store.name(it) }
+                    .orEmpty()
+                val stageWarn = stage.status != "in_progress" || isGoalWarn
                 Row(
-                    Modifier.weight(1f),
+                    Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        "●",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isGoalWarn) palette.warn else palette.ok,
-                    )
-                    Text(
-                        activeStage.title,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (ownerName.isNotEmpty()) {
-                        Text(
-                            ownerName,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.textSecondary,
-                            maxLines = 1,
-                        )
-                    }
-                }
-                val activeHint = activeStage.gateHint
-                if (!activeHint.isNullOrBlank()) {
-                    Surface(
-                        shape = CircleShape,
-                        color = palette.warn.copy(alpha = 0.12f),
+                    Row(
+                        Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            activeHint,
+                            "●",
                             style = MaterialTheme.typography.labelSmall,
-                            color = palette.warn,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            color = if (stageWarn) palette.warn else palette.ok,
                         )
+                        Text(
+                            stage.title,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (ownerName.isNotEmpty()) {
+                            Text(
+                                ownerName,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    val activeHint = stage.gateHint
+                    if (!activeHint.isNullOrBlank()) {
+                        Surface(
+                            shape = CircleShape,
+                            color = palette.warn.copy(alpha = 0.12f),
+                        ) {
+                            Text(
+                                activeHint,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.warn,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -548,7 +570,7 @@ private fun GoalControls.OtherSessions(
                 }
             }
             looseExecs.forEach { ex ->
-                WorkLiveExecRow(exec = ex, indented = false, onOpenExecution = onOpenExecution)
+                WorkLiveExecRow(exec = ex, indented = false)
             }
         }
     }

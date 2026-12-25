@@ -62,6 +62,8 @@ export class WakeupEvents {
   }
 
   tickTime() {
+    const preNow = Date.now();
+    if (!this.dueWakeups.all(preNow).length) return;
     this.store.transaction(() => {
       const now = Date.now();
       const nowIso = new Date(now).toISOString();

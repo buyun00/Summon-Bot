@@ -4,29 +4,52 @@ import { summonHubRoomId } from '../bot-management/roles.mjs';
 import { botRecords } from '../bot-management/service.mjs';
 import { reject } from './contract.mjs';
 
-function registerDelivery(cognitionStore, result, messageId, bundledResults = null) {
+function registerDeliveries(cognitionStore, result, messageId, metas = [], bundledResults = null) {
   const {
     resolvedResultId, resolvedResultRev, sourceRoomId, taskId, goalRevision,
     title, roomLabel, cleanSummary, unverifiedItems,
   } = result;
-  cognitionStore?.registerDeliveryResult?.({
-    user_id: 'user',
-    result_id: resolvedResultId,
-    result_revision: resolvedResultRev,
-    room_id: sourceRoomId || summonHubRoomId,
-    task_id: taskId,
-    goal_revision: goalRevision,
-    title: title || roomLabel,
-    summary: cleanSummary,
-    unverified_items: unverifiedItems,
-    ...(Array.isArray(bundledResults) && bundledResults.length ? { bundled_results: bundledResults } : {}),
-    channel: 'summon_hub',
-    message_id: messageId,
-    status: 'delivered',
-  });
+  const isReturnDigest = typeof resolvedResultId === 'string' && (
+    resolvedResultId.startsWith('digest:') || resolvedResultId === 'digest' || resolvedResultId.startsWith('return_digest:')
+  );
+  if (isReturnDigest || !metas.length) {
+    if (!resolvedResultId) return;
+    cognitionStore?.registerDeliveryResult?.({
+      user_id: 'user',
+      result_id: resolvedResultId,
+      result_revision: resolvedResultRev,
+      room_id: sourceRoomId || summonHubRoomId,
+      task_id: taskId,
+      goal_revision: goalRevision,
+      title: title || roomLabel,
+      summary: cleanSummary,
+      unverified_items: unverifiedItems,
+      ...(isReturnDigest && Array.isArray(bundledResults) && bundledResults.length ? { bundled_results: bundledResults } : {}),
+      channel: 'summon_hub',
+      message_id: messageId,
+      status: 'delivered',
+    });
+    return;
+  }
+  for (const m of metas) {
+    cognitionStore?.registerDeliveryResult?.({
+      user_id: 'user',
+      result_id: m.result_id,
+      result_revision: m.result_revision || 1,
+      room_id: sourceRoomId || summonHubRoomId,
+      task_id: taskId,
+      goal_revision: goalRevision,
+      title: title || roomLabel,
+      summary: cleanSummary,
+      unverified_items: unverifiedItems,
+      channel: 'summon_hub',
+      message_id: messageId,
+      status: 'delivered',
+    });
+  }
 }
 
-function foldRelay({ room, cognitionStore }, result, { foldKey, nowIso, sourceMessageId, botLabel, deliveryMeta }) {
+function foldRelay({ room, cognitionStore }, result, { foldKey, nowIso, sourceMessageId, botLabel, deliveryMeta, deliveryMetas }) {
   const { cleanSummary } = result;
   const latest = room.latestVisibleMessage(summonHubRoomId);
   const latestCard = latest?.card;
@@ -42,6 +65,7 @@ function foldRelay({ room, cognitionStore }, result, { foldKey, nowIso, sourceMe
           ...(latestCard.source_message_id ? { source_message_id: latestCard.source_message_id } : {}),
           ...(latestCard.source_bot_name ? { source_bot_name: latestCard.source_bot_name } : {}),
           ...(latestCard.delivery_meta ? { delivery_meta: latestCard.delivery_meta } : {}),
+          ...(Array.isArray(latestCard.delivery_metas) && latestCard.delivery_metas.length ? { delivery_metas: latestCard.delivery_metas } : {}),
         }];
     const nextItems = [...prevItems, {
       summary: cleanSummary,
@@ -49,16 +73,24 @@ function foldRelay({ room, cognitionStore }, result, { foldKey, nowIso, sourceMe
       ...(sourceMessageId ? { source_message_id: sourceMessageId } : {}),
       ...(botLabel ? { source_bot_name: botLabel } : {}),
       ...(deliveryMeta ? { delivery_meta: deliveryMeta } : {}),
+      ...(Array.isArray(deliveryMetas) && deliveryMetas.length > 1 ? { delivery_metas: deliveryMetas } : {}),
     }].slice(-10);
     const updated = room.updateMessageCard(latest.id, {
       summary: cleanSummary,
       ...(sourceMessageId ? { source_message_id: sourceMessageId } : {}),
       ...(botLabel ? { source_bot_name: botLabel } : {}),
       ...(deliveryMeta ? { delivery_meta: deliveryMeta } : {}),
+      ...(Array.isArray(deliveryMetas) && deliveryMetas.length ? { delivery_metas: deliveryMetas } : {}),
       items: nextItems,
     }, { content: cleanSummary });
-    if (result.resolvedResultId) registerDelivery(cognitionStore, result, updated?.id || latest.id);
-    return { surfaced: true, folded: true, message: updated, delivery_meta: deliveryMeta };
+    registerDeliveries(cognitionStore, result, updated?.id || latest.id, deliveryMetas || []);
+    return {
+      surfaced: true,
+      folded: true,
+      message: updated,
+      delivery_meta: deliveryMeta,
+      ...(Array.isArray(deliveryMetas) && deliveryMetas.length ? { delivery_metas: deliveryMetas } : {}),
+    };
   }
   return null;
 }
@@ -66,7 +98,7 @@ function foldRelay({ room, cognitionStore }, result, { foldKey, nowIso, sourceMe
 function sendCard(room, {
   kind, title, cleanSummary, badge, urgent, sourceRoomId, roomLabel, sourceMessageId,
   sourceBotId, botLabel, foldKey, ideaId, suggestedAction, wakeupId, createdFromAt,
-  deliveryMeta, webhookNotify, extraCard = null,
+  deliveryMeta, deliveryMetas, webhookNotify, extraCard = null,
 }) {
   const card = {
     ...(extraCard && typeof extraCard === 'object' ? extraCard : {}),
@@ -87,11 +119,13 @@ function sendCard(room, {
     ...(wakeupId ? { wakeup_id: wakeupId } : {}),
     ...(createdFromAt ? { created_from_at: createdFromAt } : {}),
     ...(deliveryMeta ? { delivery_meta: deliveryMeta } : {}),
+    ...(Array.isArray(deliveryMetas) && deliveryMetas.length > 1 ? { delivery_metas: deliveryMetas } : {}),
   };
   return room.send(summonHubRoomId, {
     text: cleanSummary,
     card,
     ...(deliveryMeta ? { delivery_meta: deliveryMeta } : {}),
+    ...(Array.isArray(deliveryMetas) && deliveryMetas.length > 1 ? { delivery_metas: deliveryMetas } : {}),
   }, 'system', {
     skipDelivery: true,
     excludeFromContext: true,
@@ -123,6 +157,7 @@ export function surfaceToSummon({ room, store, nerves, cognitionStore }, {
   taskId = null,
   goalRevision = null,
   unverifiedItems = [],
+  deliveryMetas = null,
   bundledResults = null,
   card = null,
   noFold = false,
@@ -138,16 +173,40 @@ export function surfaceToSummon({ room, store, nerves, cognitionStore }, {
   }
   const resolvedResultId = resultId || (sourceMessageId ? `msg:${sourceMessageId}` : (ideaId ? `idea:${ideaId}` : (taskId ? `task:${taskId}` : null)));
   const resolvedResultRev = Number.isSafeInteger(Number(resultRevision)) && Number(resultRevision) >= 1 ? Number(resultRevision) : 1;
-  // Deduplicate across Summon Hub & return briefings by user + result_id + result_revision (Section 6.3 / R10 & R14)
-  if (resolvedResultId && cognitionStore?.hasDeliveredOrDisplayed?.({
-    user_id: 'user',
-    result_id: resolvedResultId,
-    result_revision: resolvedResultRev,
-    channel: 'summon_hub',
-  })) {
-    return { surfaced: false, reason: 'already_delivered_revision', result_id: resolvedResultId, result_revision: resolvedResultRev };
+
+  // Deduplicate EVERY delivery member independently (so if A was already delivered but B is brand new, B is STILL surfaced!).
+  const rawMetas = Array.isArray(deliveryMetas) && deliveryMetas.length
+    ? deliveryMetas
+        .filter(m => m && typeof m.result_id === 'string' && m.result_id.trim())
+        .map(m => ({
+          result_id: m.result_id.trim(),
+          result_revision: Number.isSafeInteger(Number(m.result_revision)) && Number(m.result_revision) >= 1 ? Number(m.result_revision) : 1,
+        }))
+    : (resolvedResultId ? [{ result_id: resolvedResultId, result_revision: resolvedResultRev }] : []);
+  const dedupedMetas = [];
+  const seenMetaKeys = new Set();
+  for (const m of rawMetas) {
+    const k = `${m.result_id}:v${m.result_revision}`;
+    if (!seenMetaKeys.has(k)) {
+      seenMetaKeys.add(k);
+      dedupedMetas.push(m);
+    }
   }
-  const deliveryMeta = resolvedResultId ? { result_id: resolvedResultId, result_revision: resolvedResultRev } : null;
+  const pendingMetas = dedupedMetas.filter(m => !cognitionStore?.hasDeliveredOrDisplayed?.({
+    user_id: 'user',
+    result_id: m.result_id,
+    result_revision: m.result_revision,
+    channel: 'summon_hub',
+  }));
+  if (dedupedMetas.length > 0 && pendingMetas.length === 0) {
+    return {
+      surfaced: false,
+      reason: 'already_delivered_revision',
+      result_id: dedupedMetas[0].result_id,
+      result_revision: dedupedMetas[0].result_revision,
+    };
+  }
+  const deliveryMeta = pendingMetas[0] || null;
   if (!store.get('rooms', summonHubRoomId)) {
     room.ensureSummonHubRoom();
   }
@@ -157,15 +216,19 @@ export function surfaceToSummon({ room, store, nerves, cognitionStore }, {
   const foldKey = sourceKey || (sourceRoomId ? `room:${sourceRoomId}` : null);
   const nowIso = new Date().toISOString();
   const result = {
-    resolvedResultId, resolvedResultRev, sourceRoomId, taskId, goalRevision,
+    resolvedResultId: deliveryMeta?.result_id || resolvedResultId,
+    resolvedResultRev: deliveryMeta?.result_revision || resolvedResultRev,
+    sourceRoomId, taskId, goalRevision,
     title, roomLabel, cleanSummary, unverifiedItems,
   };
 
-  // Fold consecutive non-urgent relay cards from the same source within 20 minutes, preserving per-item delivery_meta!
+  // Fold consecutive non-urgent relay cards from the same source within 20 minutes, preserving per-item delivery_meta(s)!
   // Decision cards (noFold / card.no_fold / card.decision_id) MUST NEVER fold so user replies map unambiguously.
   const forbidFold = Boolean(noFold || card?.no_fold === true || card?.decision_id);
   if (kind === 'relay' && !urgent && !forbidFold && foldKey) {
-    const folded = foldRelay({ room, cognitionStore }, result, { foldKey, nowIso, sourceMessageId, botLabel, deliveryMeta });
+    const folded = foldRelay({ room, cognitionStore }, result, {
+      foldKey, nowIso, sourceMessageId, botLabel, deliveryMeta, deliveryMetas: pendingMetas,
+    });
     if (folded) return folded;
   }
   const effectiveExtraCard = forbidFold
@@ -174,10 +237,16 @@ export function surfaceToSummon({ room, store, nerves, cognitionStore }, {
   const receipt = sendCard(room, {
     kind, title, cleanSummary, badge, urgent, sourceRoomId, roomLabel, sourceMessageId,
     sourceBotId, botLabel, foldKey, ideaId, suggestedAction, wakeupId, createdFromAt,
-    deliveryMeta, webhookNotify, extraCard: effectiveExtraCard,
+    deliveryMeta, deliveryMetas: pendingMetas, webhookNotify, extraCard: effectiveExtraCard,
   });
-  if (resolvedResultId) registerDelivery(cognitionStore, result, receipt.message?.id || null, bundledResults);
-  return { surfaced: true, folded: false, message: receipt.message, delivery_meta: deliveryMeta };
+  registerDeliveries(cognitionStore, result, receipt.message?.id || null, pendingMetas, bundledResults);
+  return {
+    surfaced: true,
+    folded: false,
+    message: receipt.message,
+    delivery_meta: deliveryMeta,
+    ...(pendingMetas.length > 1 ? { delivery_metas: pendingMetas } : {}),
+  };
 }
 
 export function updateHubDecisionCard({ room }, messageId, cardPatch = {}, summaryText = undefined) {

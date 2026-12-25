@@ -237,7 +237,6 @@ private fun WorkspaceOverviewBody(
             detail?.let { selected ->
                 when (selected.kind) {
                     "bot" -> BotDetailsScreen(store, selected.id) { detail = null }
-                    "session", "conversation" -> ExecutionDetail(store, selected) { detail = null }
                     "file" -> FileDetail(store, selected, detailRoom) { detail = null; detailRoom = null }
                     else -> ReferenceDetail(store, selected) { detail = null }
                 }
@@ -517,7 +516,7 @@ private fun OverviewBot(
                 HorizontalDivider(color = palette.hairline)
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = { onOpenDetail(SummonReference("bot", bot.id), null) }) { Text("查看 / 编辑 Bot") }
-                    BotExecutions(execs, onOpenDetail)
+                    BotExecutions(execs)
                     BotResources(store, mems, bFiles, onOpenDetail)
                     if (execs.isEmpty() && mems.isEmpty() && bFiles.isEmpty()) {
                         Text("暂无执行对话或沉淀记忆", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
@@ -531,20 +530,17 @@ private fun OverviewBot(
 @Composable
 private fun BotExecutions(
     execs: List<SummonJson>,
-    onOpenDetail: (SummonReference, SummonReference?) -> Unit,
 ) {
     val palette = LocalSummonPalette.current
     if (execs.isNotEmpty()) {
         Text("执行对话（${execs.size}）", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
         execs.take(8).forEach { ex ->
-            val ref = SummonReference.parse(ex["execution_ref"]) ?: return@forEach
             val status = ex["status"].stringValue
             Column(
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
                     .background(palette.surface)
-                    .clickable { onOpenDetail(ref, null) }
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {

@@ -31,10 +31,7 @@ export async function execute(run, { http, expect }) {
     changed.gate.locked_goal_revision === changed.goal_revision);
   const stale = await approve(same);
   const empty = await http('POST', url, { action: 'approve_gate' });
-  const resume = await http('POST', url, { action: 'resume', goal_revision: changed.goal_revision, revision: changed.revision });
   const current = await read();
-  expect('Ordinary resume cannot bypass a locked stage even at the current revision',
-    resume.status === 409 && resume.body.code === 'gate_locked' && current.gate.locked);
   expect('Missing or old approval cannot consume the new gate', stale.status === 409 && stale.body.code === 'gate_stale' &&
     empty.status === 409 && empty.body.code === 'gate_version_required' && current.gate.locked &&
     current.gate.gate_id === changed.gate.gate_id);

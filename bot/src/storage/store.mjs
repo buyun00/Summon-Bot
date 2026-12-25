@@ -1,6 +1,11 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import {
+  clearArchivedBotTranscripts,
+  countArchivedTranscriptForRuns,
+  readArchivedTranscript,
+} from '../../../capabilities/shared/cold-archive.mjs';
 import { runtimeRecords as R } from './runtime-records.mjs';
 
 const decode = row => row ? JSON.parse(row.data) : null;
@@ -9,6 +14,7 @@ const historyRecordKinds = [R.event, R.delivery, R.route, R.conversation, R.run,
 /** SQLite stores active run transcript entries and independent processing positions. */
 export class BotStore {
   constructor(path, { readOnly = false } = {}) {
+    this.path = path;
     if (path !== ':memory:' && !readOnly) mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path, { readOnly });
     this.closed = false;
@@ -137,26 +143,45 @@ export class BotStore {
   }
 
   getTranscript(runId) {
-    return this._getTranscriptStmt.all(runId).map(decode);
+    const hot = this._getTranscriptStmt.all(runId).map(decode);
+    if (hot.length) return hot;
+    return readArchivedTranscript(this.path, runId).map(r => r.message);
   }
 
   countTranscript(runId) {
-    return Number(this._countTranscriptStmt.get(runId)?.cnt ?? 0);
+    const hot = Number(this._countTranscriptStmt.get(runId)?.cnt ?? 0);
+    if (hot > 0) return hot;
+    return countArchivedTranscriptForRuns(this.path, [runId]);
   }
 
   countTranscriptForRuns(runIds) {
     if (!runIds?.length) return 0;
     const placeholders = runIds.map(() => '?').join(',');
-    const row = this.db.prepare(`SELECT COUNT(*) AS cnt FROM transcript_entries WHERE run_id IN (${placeholders})`).get(...runIds);
-    return Number(row?.cnt ?? 0);
+    const hotRows = this.db.prepare(`SELECT run_id, COUNT(*) AS cnt FROM transcript_entries WHERE run_id IN (${placeholders}) GROUP BY run_id`).all(...runIds);
+    let total = 0;
+    const hotRunIds = new Set();
+    for (const r of hotRows) {
+      total += Number(r.cnt || 0);
+      hotRunIds.add(r.run_id);
+    }
+    const missingIds = runIds.filter(id => !hotRunIds.has(id));
+    if (missingIds.length) {
+      total += countArchivedTranscriptForRuns(this.path, missingIds);
+    }
+    return total;
   }
 
   getTranscriptSlice(runId, fromSeq = 0, limit = 25) {
-    return this._sliceTranscriptStmt.all(runId, fromSeq, limit).map(row => ({ seq: row.seq, message: JSON.parse(row.data) }));
+    const hot = this._sliceTranscriptStmt.all(runId, fromSeq, limit).map(row => ({ seq: row.seq, message: JSON.parse(row.data) }));
+    if (hot.length) return hot;
+    if (Number(this._countTranscriptStmt.get(runId)?.cnt ?? 0) > 0) return [];
+    return readArchivedTranscript(this.path, runId, { fromSeq, limit });
   }
 
   getTranscriptTail(runId, limit = 3) {
-    return this._tailTranscriptStmt.all(runId, limit).reverse().map(row => ({ seq: row.seq, message: JSON.parse(row.data) }));
+    const hot = this._tailTranscriptStmt.all(runId, limit).reverse().map(row => ({ seq: row.seq, message: JSON.parse(row.data) }));
+    if (hot.length) return hot;
+    return readArchivedTranscript(this.path, runId, { tail: limit });
   }
 
   deleteTranscript(runId) {
@@ -167,7 +192,7 @@ export class BotStore {
   }
 
   clearHistory() {
-    return this.transaction(() => {
+    const hot = this.transaction(() => {
       const tables = {}, records = {};
       const remove = this.db.prepare('DELETE FROM records WHERE kind=?');
       for (const kind of historyRecordKinds) {
@@ -179,12 +204,18 @@ export class BotStore {
       if (entriesRemoved) tables.transcript_entries = entriesRemoved;
       return { tables, records };
     });
+    const archivedRemoved = clearArchivedBotTranscripts(this.path);
+    if (archivedRemoved) hot.tables.archived_transcript_entries = archivedRemoved;
+    return hot;
   }
 
-  reclaimFreePages(maxPages = 256) {
+  reclaimFreePages(maxPages = 256, { checkpoint = false } = {}) {
     if (this.closed) return;
     const pages = Math.max(1, Math.min(4096, Math.floor(Number(maxPages) || 256)));
     try { this.db.exec(`PRAGMA incremental_vacuum(${pages})`); } catch {}
+    if (checkpoint) {
+      try { this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch {}
+    }
   }
 
   close() { if (!this.closed) { this.db.close(); this.closed = true; } }

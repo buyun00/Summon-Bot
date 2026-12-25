@@ -141,8 +141,8 @@ export class RoomMessageTool {
     });
     this.#closePrompts(id, args, actor, sendResult);
     this.#backfillProposalMessageId(id, actor, context, sendResult);
-    this.#bindExactDeliveryVersion(id, args, actor, sendResult);
-    this.#relay(id, args, context, sendResult);
+    const boundMetas = this.#bindExactDeliveryVersion(id, args, actor, sendResult) || [];
+    this.#relay(id, args, context, sendResult, boundMetas);
     return this.#report(id, args, context, sendResult);
   }
 
@@ -264,10 +264,30 @@ export class RoomMessageTool {
         toRegister.set(k, rec);
       }
 
+      const boundMetas = [];
       for (const matched of toRegister.values()) {
         registerMatched(matched);
+        boundMetas.push({
+          result_id: matched.result_id,
+          result_revision: Number(matched.result_revision) || 1,
+        });
       }
-    } catch {}
+      // Stamp exact delivery_meta onto the sent source-room message so Web/iOS/Android
+      // report displayed_at as soon as the user views the message directly in the source room!
+      if (boundMetas.length) {
+        const primaryMeta = boundMetas[0];
+        const savedMsg = this.store.save('messages', {
+          id: msg.id,
+          delivery_meta: primaryMeta,
+          ...(boundMetas.length > 1 ? { delivery_metas: boundMetas } : {}),
+        });
+        if (savedMsg) {
+          msg.delivery_meta = primaryMeta;
+          if (boundMetas.length > 1) msg.delivery_metas = boundMetas;
+        }
+      }
+      return boundMetas;
+    } catch { return []; }
   }
 
   #backfillProposalMessageId(roomId, actor, context, sendResult) {
@@ -341,7 +361,7 @@ export class RoomMessageTool {
     }
   }
 
-  #relay(id, args, context, sendResult) {
+  #relay(id, args, context, sendResult, boundMetas = []) {
     const { actor } = context;
     const isLivePromptMsg = Boolean(args.prompt || args.awaiting_reply === true);
     if (sendResult?.message && actor.kind === 'bot' && id !== summonHubRoomId && !sendResult.message.internalOnly && args.surface_to_summon !== false && !isLivePromptMsg) {
@@ -400,8 +420,9 @@ export class RoomMessageTool {
             }
             const resolvedTaskId = linkedTask?.id || explicitTaskId || null;
             const resolvedGoalRevision = linkedTask?.goal_revision ?? null;
+            const primaryMeta = Array.isArray(boundMetas) && boundMetas.length ? boundMetas[0] : null;
             try {
-              this.surfaceToSummon({
+              const surfaced = this.surfaceToSummon({
                 kind: 'relay',
                 ...(sourceExternalEvent?.webhook_name ? { title: sourceExternalEvent.webhook_name } : {}),
                 summary: surfaceSummary,
@@ -412,12 +433,23 @@ export class RoomMessageTool {
                 sourceMessageId: sendResult.message.id,
                 sourceBotId: actor.id,
                 sourceBotName: sendResult.message.senderName || null,
+                ...(primaryMeta ? { resultId: primaryMeta.result_id, resultRevision: primaryMeta.result_revision } : {}),
+                ...(Array.isArray(boundMetas) && boundMetas.length ? { deliveryMetas: boundMetas } : {}),
                 ...(resolvedTaskId ? { taskId: resolvedTaskId } : {}),
                 ...(resolvedGoalRevision != null ? { goalRevision: resolvedGoalRevision } : {}),
                 ...(sourceExternalEvent?.webhook_id ? { sourceKey: `webhook:${sourceExternalEvent.webhook_id}` } : {}),
                 webhookNotify: false,
                 respectPresence: true,
               });
+              // If Hub generated a new msg:<id> delivery record for a plain-text relay, backfill it onto the
+              // source-room message so viewing it in EITHER room settles the exact same result_id!
+              if (surfaced?.surfaced && !primaryMeta && surfaced.delivery_meta?.result_id && sendResult.message?.id) {
+                const savedMsg = this.store.save('messages', {
+                  id: sendResult.message.id,
+                  delivery_meta: surfaced.delivery_meta,
+                });
+                if (savedMsg) sendResult.message.delivery_meta = surfaced.delivery_meta;
+              }
             } catch {}
           }
         }

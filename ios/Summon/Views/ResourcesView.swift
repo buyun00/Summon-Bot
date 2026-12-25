@@ -117,17 +117,17 @@ struct SummonObjectList: View {
             }
         case .executions:
             ForEach(items, id: \.prettyPrinted) { item in
-                if let ref = SummonReference(item["execution_ref"]) {
-                    NavigationLink {
-                        SummonExecutionView(ref: ref)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(executionTitle(item, store: store))
-                            Text("\(SummonFormat.status(item["status"].stringValue)) · \(SummonFormat.status(item["control"]["state"].stringValue))")
-                                .summonFont(.caption).foregroundStyle(.secondary)
-                        }
+                let summaryText = executionReadableSummary(item)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(executionTitle(item, store: store))
+                    Text("\(SummonFormat.status(item["status"].stringValue)) · \(SummonFormat.status(item["control"]["state"].stringValue))")
+                        .summonFont(.caption).foregroundStyle(.secondary)
+                    if !summaryText.isEmpty {
+                        Text(summaryText)
+                            .summonFont(.caption2).foregroundStyle(.secondary).lineLimit(2)
                     }
                 }
+                .padding(.vertical, 2)
             }
             if nextCursor != nil {
                 Button("加载更多执行记录") { Task { await reload(more: true) } }.disabled(loading)

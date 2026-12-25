@@ -110,10 +110,26 @@ export function buildRoomStateSummary(platform, roomId, { actor = null, maxMatte
     ...(t.trigger_message_id && t.trigger_message_id !== t.goal_origin_message_id ? { trigger_message_id: t.trigger_message_id } : {}),
     ...(t.gate?.locked ? { gate_locked: true, gate_reason: t.gate.reason || '' } : {}),
     ...(t.waiting_reason ? { waiting_reason: t.waiting_reason } : {}),
+    ...(t.waiting_on ? { waiting_on: t.waiting_on } : {}),
     ...(t.live_summary ? { live_summary: t.live_summary } : {}),
     active_sessions: (sessionsByTask.get(t.id) || []).slice(-4),
     recent_deliverables: (deliverablesByTask.get(t.id) || []).slice(-3),
   }));
+
+  const allPendingGovernance = platform.tasks?.listPendingGovernanceNotices?.(roomId) || [];
+  const governanceSnapshotAt = new Date().toISOString();
+  const pendingGovernanceNotices = allPendingGovernance
+    .map(n => ({
+      id: n.id,
+      kind: n.kind || 'proposal',
+      task_id: n.task_id || null,
+      task_title: n.task_title || n.title || null,
+      by: n.bot_name || n.actor_id || n.bot_id || null,
+      requested_status: n.requested_status || null,
+      ...(n.waiting_on ? { waiting_on: n.waiting_on } : {}),
+      summary: n.summary || n.live_summary || null,
+      at: n.at || n.createdAt || null,
+    }));
 
   const rawDecisions = platform.cognitionStore?.listDecisions?.({ room_id: roomId, limit: null }) || [];
   const decisions = rawDecisions
@@ -209,6 +225,7 @@ export function buildRoomStateSummary(platform, roomId, { actor = null, maxMatte
     openQuestions.map(q => `${q.id}:${q.status}`),
     openPrompts.map(p => p.message_id),
     blockedDispatches.map(b => `${b.id}:${b.status}`),
+    pendingGovernanceNotices.map(n => n.id),
   ]);
 
   return {
@@ -227,6 +244,11 @@ export function buildRoomStateSummary(platform, roomId, { actor = null, maxMatte
     },
     members,
     matters,
+    ...(pendingGovernanceNotices.length ? {
+      pending_governance_notices: pendingGovernanceNotices,
+      pending_governance_notices_total: allPendingGovernance.length,
+      governance_snapshot_at: governanceSnapshotAt,
+    } : {}),
     ...(orphanSessions.length ? { standalone_sessions: orphanSessions.slice(-4) } : {}),
     ...(decisions.length ? { decisions } : {}),
     ...(openQuestions.length ? { open_questions: openQuestions } : {}),

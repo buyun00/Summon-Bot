@@ -88,20 +88,42 @@ export function authorizeInput(executions, args, context, { target, kind, curren
         stopEpoch: Number.isSafeInteger(Number(args.stop_epoch)) ? Number(args.stop_epoch) : null,
         liveStopEpoch,
       });
-      if (proposalBoundary && !proposalBoundary.allowed) {
-        reject(proposalBoundary.code || 'proposal_review_pending', proposalBoundary.reason, 409, proposalBoundary);
+      if (proposalBoundary && !proposalBoundary.allowed && proposalBoundary.code === 'stop_epoch_stale') {
+        reject(proposalBoundary.code, proposalBoundary.reason, 409, proposalBoundary);
       }
-      if (proposalBoundary?.notices?.length) proposalNotices = proposalBoundary.notices;
+      if (proposalBoundary?.notices?.length) {
+        proposalNotices = proposalBoundary.notices;
+        if (sessionRoomId) {
+          executions.platform.tasks?.enqueueGovernanceNotice?.(sessionRoomId, {
+            kind: 'proposal_soft_notice',
+            task_id: current.task_id || null,
+            actor_id: context.actor?.id || null,
+            summary: proposalNotices.map(n => n.message).join('；'),
+          });
+        }
+      }
     }
     capturedGoalRevision = liveGoalRevision;
     if (kind !== 'reply' && context.actor.kind === 'bot' && sessionRoomId && current.access !== 'read') {
       const lockedGate = executions.platform.tasks?.findLockedGateForRoom?.(sessionRoomId, current.task_id || null);
       if (lockedGate && !release_message_id) {
-        reject('gate_locked', `目标「${lockedGate.title}」已命中用户确认门禁，正在等待用户验收放行，暂不可继续写型执行或改道（如用户已在群内明确放行，请附带 release_message_id）。`, 409, {
+        const notice = {
+          code: 'soft_gate_notice',
           gate_id: lockedGate.gate?.gate_id,
+          task_id: lockedGate.id,
+          message: `软提醒：目标「${lockedGate.title}」标记有待用户确认点，平台已放行本次输入并通知任务管理核对。`,
+        };
+        proposalNotices = [...proposalNotices, notice];
+        executions.platform.tasks?.enqueueGovernanceNotice?.(sessionRoomId, {
+          kind: 'soft_gate_bypass',
+          task_id: lockedGate.id,
+          task_title: lockedGate.title,
+          actor_id: context.actor.id,
+          summary: notice.message,
         });
+      } else if (lockedGate) {
+        lockedGateAtPrep = lockedGate;
       }
-      if (lockedGate) lockedGateAtPrep = lockedGate;
     }
     return { sessionRoomId, capturedGoalRevision, lockedGateAtPrep, proposalNotices };
   }
@@ -151,29 +173,43 @@ function assertCurrentSession(executions, latest, { sessionRoomId, callStopEpoch
 function releaseInputGate(executions, latest, { kind, context, sessionRoomId, release_message_id, lockedGateAtPrep }) {
   if (kind !== 'reply' && context.actor.kind === 'bot' && sessionRoomId && latest.access !== 'read') {
     const liveLocked = executions.platform.tasks?.findLockedGateForRoom?.(sessionRoomId, latest.task_id || null);
-    if (liveLocked) {
-      if (release_message_id && lockedGateAtPrep && lockedGateAtPrep.id === liveLocked.id) {
-        const consumed = executions.platform.tasks.consumeAndUnlockGateInTx({
-          roomId: sessionRoomId,
-          task: liveLocked,
-          releaseMessageId: release_message_id,
-          actor: context.actor,
-        });
-        if (!consumed.approved) {
-          reject('gate_locked', `目标「${liveLocked.title}」提交前门禁复核未通过：${consumed.reason}`, 409, { gate_id: liveLocked.gate?.gate_id, reason_code: consumed.code });
-        }
-        if (!consumed.idempotent) return liveLocked.id;
-      } else {
-        reject('gate_locked', `目标「${liveLocked.title}」处于阶段门禁锁定状态，提交前复核拒绝执行。`, 409, { gate_id: liveLocked.gate?.gate_id });
+    if (liveLocked && release_message_id && lockedGateAtPrep && lockedGateAtPrep.id === liveLocked.id) {
+      const consumed = executions.platform.tasks.consumeAndUnlockGateInTx({
+        roomId: sessionRoomId,
+        task: liveLocked,
+        releaseMessageId: release_message_id,
+        actor: context.actor,
+      });
+      if (consumed.approved && !consumed.idempotent) return { unlockedId: liveLocked.id, notice: null };
+      if (!consumed.approved) {
+        return {
+          unlockedId: null,
+          notice: {
+            code: 'soft_gate_release_unverified',
+            gate_id: liveLocked.gate?.gate_id,
+            task_id: liveLocked.id,
+            reason: consumed.code || 'release_not_approved',
+            message: `软提醒：目标「${liveLocked.title}」的放行消息未能验证（${consumed.reason || consumed.code || '未确认'}），平台已放行本次输入并通知任务管理核对。`,
+          },
+        };
       }
     }
   }
-  return null;
+  return { unlockedId: null, notice: null };
+}
+
+function appendUniqueNotice(list, notice) {
+  if (!Array.isArray(list) || !notice) return;
+  const key = `${notice.code || ''}:${notice.task_id || ''}:${notice.message || ''}`;
+  if (!list.some(item => `${item.code || ''}:${item.task_id || ''}:${item.message || ''}` === key)) {
+    list.push(notice);
+  }
 }
 
 export function submissionGuard(executions, state) {
-  const { target, context, sessionRoomId, kind, callStopEpoch, callGoalRevision, call } = state;
+  const { target, context, sessionRoomId, kind, callStopEpoch, callGoalRevision, call, submitNotices = [] } = state;
   let unlockedInSubmitTaskId = null;
+  const queuedGovNotices = [];
   return () => {
     executions.store.transaction(() => {
       const latest = executions.require(target, context);
@@ -201,12 +237,32 @@ export function submissionGuard(executions, state) {
             stopEpoch: callStopEpoch,
             liveStopEpoch: sessionRoomId ? (executions.platform.deliveries?.roomStopEpoch?.(sessionRoomId) ?? 0) : null,
           });
-          if (boundary && !boundary.allowed) {
-            reject(boundary.code || 'proposal_review_pending', boundary.reason, 409, boundary);
+          if (boundary && !boundary.allowed && boundary.code === 'stop_epoch_stale') {
+            reject(boundary.code, boundary.reason, 409, boundary);
+          }
+          if (Array.isArray(boundary?.notices) && boundary.notices.length) {
+            for (const notice of boundary.notices) {
+              appendUniqueNotice(submitNotices, notice);
+              queuedGovNotices.push({
+                kind: notice.code || 'proposal_soft_notice',
+                task_id: latest.task_id || null,
+                actor_id: context.actor?.id || null,
+                summary: notice.message || notice.code,
+              });
+            }
           }
         }
-        const unlockedId = releaseInputGate(executions, latest, state);
-        if (unlockedId !== null) unlockedInSubmitTaskId = unlockedId;
+        const gateRes = releaseInputGate(executions, latest, state);
+        if (gateRes.unlockedId !== null) unlockedInSubmitTaskId = gateRes.unlockedId;
+        if (gateRes.notice) {
+          appendUniqueNotice(submitNotices, gateRes.notice);
+          queuedGovNotices.push({
+            kind: gateRes.notice.code,
+            task_id: gateRes.notice.task_id || latest.task_id || null,
+            actor_id: context.actor?.id || null,
+            summary: gateRes.notice.message,
+          });
+        }
       }
       // #06: Do NOT advance delivered_goal_revision inside beforeSubmit before actual stdin/process submission succeeds!
       if (target.kind === 'session' && kind === 'next' && !executions.platform.isActiveSession(latest)) {
@@ -223,6 +279,11 @@ export function submissionGuard(executions, state) {
       }
       executions.bindSubmission(call.id, target.kind === 'session' ? latest : null, context);
     });
+    if (queuedGovNotices.length && sessionRoomId) {
+      for (const gn of queuedGovNotices) {
+        try { executions.platform.tasks?.enqueueGovernanceNotice?.(sessionRoomId, gn); } catch {}
+      }
+    }
     if (unlockedInSubmitTaskId && sessionRoomId) {
       try { executions.platform.room?.closeTaskPrompts?.(sessionRoomId, unlockedInSubmitTaskId, { reason: '用户已在对话中确认放行' }); } catch {}
       executions.platform.emit('room', { id: sessionRoomId });

@@ -28,6 +28,12 @@ private func cleanSummaryLine(_ raw: String?, fallback: String = "") -> String {
 }
 
 @MainActor
+@MainActor func executionTitle(_ value: SummonJSONValue, store: SummonStore) -> String {
+    let role = value["bot_id"].string.map { store.name(for: $0) }
+    let title = value["kind"].string == "conversation" ? "内部对话" : value["engine"].string ?? "执行会话"
+    return role.map { title + " · " + $0 } ?? title
+}
+
 func executionReadableSummary(_ item: SummonJSONValue) -> String {
     let status = item["status"].stringValue
     if status == "needs_input" || status == "awaiting_input" {
@@ -419,25 +425,19 @@ private struct WorkspaceOverviewList: View {
             Text("执行对话（\(execs.count)）")
                 .summonFont(.caption, weight: .semibold).foregroundStyle(.secondary)
             ForEach(Array(execs.prefix(8).enumerated()), id: \.offset) { _, ex in
-                if let ref = SummonReference(ex["execution_ref"]) {
-                    let status = ex["status"].stringValue
-                    NavigationLink {
-                        SummonExecutionView(ref: ref)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 6) {
-                                Text(SummonFormat.status(status))
-                                    .summonFont(.caption2, weight: .semibold)
-                                    .foregroundStyle(overviewLiveStatuses.contains(status) ? SummonTheme.ok : status == "failed" ? SummonTheme.warn : .secondary)
-                                Text(ex["kind"].string == "conversation" ? "内部对话" : (ex["engine"].string ?? "执行"))
-                                    .summonFont(.caption2).foregroundStyle(.secondary)
-                            }
-                            Text(executionReadableSummary(ex))
-                                .summonFont(.footnote).foregroundStyle(.primary).lineLimit(2)
-                        }
-                        .padding(.vertical, 2)
+                let status = ex["status"].stringValue
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(SummonFormat.status(status))
+                            .summonFont(.caption2, weight: .semibold)
+                            .foregroundStyle(overviewLiveStatuses.contains(status) ? SummonTheme.ok : status == "failed" ? SummonTheme.warn : .secondary)
+                        Text(ex["kind"].string == "conversation" ? "内部对话" : (ex["engine"].string ?? "执行"))
+                            .summonFont(.caption2).foregroundStyle(.secondary)
                     }
+                    Text(executionReadableSummary(ex))
+                        .summonFont(.footnote).foregroundStyle(.primary).lineLimit(2)
                 }
+                .padding(.vertical, 2)
             }
         }
     }

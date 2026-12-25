@@ -104,7 +104,7 @@ test('archiving stops the room before notifying webhook listeners, restoring doe
   assert.deepEqual(events.slice(1), [['room', group], ['webhooks', { room_id: room.id, action: 'room_restored' }]]);
 });
 
-test('retry checks the room epoch, gate and mandate version before resuming the owning conversation', t => {
+test('retry checks the room epoch and mandate version before resuming the owning conversation', t => {
   const { platform, runtime, emit, events, session, store } = fixture(t);
   session('s', { conversation_id: 'thread', stop_epoch: 0, origin_room: room, task_id: 'work' });
   platform.deliveries.bumpRoomStopEpoch(room.id);
@@ -119,8 +119,6 @@ test('retry checks the room epoch, gate and mandate version before resuming the 
   runtime.retrySuspended = (...args) => { emit('retry', ...args); return true; };
   assert.throws(retry, { code: 'stop_epoch_stale' });
   store.save(sessionRecords, { id: 's', stop_epoch: 1 });
-  assert.throws(retry, { code: 'gate_locked' });
-  task.gate.locked = false;
   assert.throws(retry, { code: 'mandate_expired' });
   assert.deepEqual(events, []);
   allowed = true;

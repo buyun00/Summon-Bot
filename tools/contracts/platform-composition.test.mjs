@@ -418,7 +418,7 @@ test('an inherited project checks both principals and publishes observations usi
   assert.equal(platform.canReadEvent(observations[0], { actor: worker }), true);
 });
 
-test('task release is checked outside the write transaction and denied before task update', async t => {
+test('task release is checked outside the write transaction and proceeds cleanly under soft lock', async t => {
   const { store, platform, chat } = fixture(t);
   const order = [];
   const task = { id: 'locked', room_id: room.id, gate: { gate_id: 'gate', locked: true } };
@@ -436,10 +436,11 @@ test('task release is checked outside the write transaction and denied before ta
   const update = id => platform.executeTool('update_task', {
     task_id: task.id, room: room.id, release_message_id: id, status: 'waiting',
   }, botInput(store, id));
-  await assert.rejects(update('no'), { code: 'gate_locked' });
+  const softRes = await update('no');
+  assert.equal(softRes.result.id, task.id);
   const { result } = await update('yes');
   assert.match(result.prompt_warning, /send.prompt/);
-  assert.deepEqual(order, [['check', 'no', false], ['check', 'yes', false], ['write', true]]);
+  assert.deepEqual(order, [['check', 'no', false], ['write', true], ['check', 'yes', false], ['write', true]]);
   assert.deepEqual(platform.calls.get('yes').target, room);
 });
 

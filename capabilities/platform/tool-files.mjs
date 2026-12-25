@@ -41,8 +41,16 @@ export class ToolFileWrites {
       stopEpoch: Number.isSafeInteger(context.session?.stop_epoch) ? context.session.stop_epoch : null,
       liveStopEpoch: this.deliveries?.roomStopEpoch?.(roomId) ?? 0,
     });
-    if (boundary && !boundary.allowed) {
-      reject(boundary.code || 'proposal_review_pending', boundary.reason, 409, boundary);
+    if (boundary && !boundary.allowed && boundary.code === 'stop_epoch_stale') {
+      reject(boundary.code, boundary.reason, 409, boundary);
+    }
+    if (boundary?.notices?.length) {
+      this.tasks?.enqueueGovernanceNotice?.(roomId, {
+        kind: 'proposal_soft_notice',
+        task_id: liveTask?.id || null,
+        actor_id: context.actor?.id || null,
+        summary: boundary.notices.map(n => n.message).join('；'),
+      });
     }
   }
 

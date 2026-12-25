@@ -55,10 +55,13 @@ export class RecordStore {
     try { const value = fn(); if (value?.then) throw new Error('Transactions must be synchronous'); this.db.exec('COMMIT'); return value; }
     catch (error) { this.db.exec('ROLLBACK'); throw error; } finally { this.inTransaction = false; }
   }
-  reclaimFreePages(maxPages = 256) {
+  reclaimFreePages(maxPages = 256, { checkpoint = false } = {}) {
     if (this.closed) return;
     const pages = Math.max(1, Math.min(4096, Math.floor(Number(maxPages) || 256)));
     try { this.db.exec(`PRAGMA incremental_vacuum(${pages})`); } catch {}
+    if (checkpoint) {
+      try { this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch {}
+    }
   }
   close() { if (!this.closed) { this.db.close(); this.closed = true; } }
 }

@@ -532,6 +532,7 @@ function createAuxContext(roomId, streamOptions, platform, effectiveActor) {
       run_id: auxRunId,
       event_ids: [],
       space: auxSpace,
+      ...(streamOptions?.usageContext?.hostUsageId ? { parent_lease_id: streamOptions.usageContext.hostUsageId } : {}),
     },
     call_id: randomUUID(),
     signal: streamOptions.signal,
@@ -644,13 +645,18 @@ function appendAuxiliaryCheckpoint({ budgetHint, messages, toolCallsUsed, totalT
   }
 }
 
-function checkAuxiliaryBudget({ platform, lastMessage, toolCallsUsed, totalTokens, hasTokenUsage, autonomousPurpose, executedToolCallIds,
-  step }) {
+function checkAuxiliaryBudget({ platform, lastMessage, toolCallsUsed, totalTokens, hasTokenUsage, totalCostUsd, hasCostUsage, unknownCostTurns, autonomousPurpose, executedToolCallIds,
+  step, parentLeaseId }) {
   if (step > 0 && autonomousPurpose && platform?.resources?.checkAutonomousBudget) {
     const settings = platform.nerves?.readProactiveSettings?.() || {};
     const caps = settings.user_configured_limits || {};
     if (caps.daily_autonomous_token_limit != null || caps.daily_autonomous_cost_usd != null) {
-      const check = platform.resources.checkAutonomousBudget({ settings, reserveTokens: 2000 });
+      const check = platform.resources.checkAutonomousBudget({
+        settings,
+        parentLeaseId: parentLeaseId || null,
+        reserveTokens: (hasTokenUsage ? totalTokens : 0) + 2000,
+        estimatedCostUsd: hasCostUsage ? totalCostUsd : 0,
+      });
       if (!check.allowed && ['user_daily_token_cap', 'user_daily_cost_cap'].includes(check.code)) {
         return {
           text: extractTextFromMessage(lastMessage) || '',
@@ -658,6 +664,9 @@ function checkAuxiliaryBudget({ platform, lastMessage, toolCallsUsed, totalToken
           toolCallsUsed,
           executedToolCallIds,
           totalTokens: hasTokenUsage ? totalTokens : undefined,
+          totalCostUsd: hasCostUsage ? totalCostUsd : undefined,
+          costUnknown: unknownCostTurns > 0,
+          unknownCostTurns,
           aborted: false,
           budgetStopped: check.code,
         };
@@ -690,13 +699,17 @@ function requestFinalAnswer(model, streamOptions, provider, messages) {
   return provider.stream(model, { messages }, streamOptions);
 }
 
-function completeAuxiliaryAnswer({ streamOptions, lastMessage, toolCallsUsed, totalTokens, hasTokenUsage, executedToolCallIds }) {
+function completeAuxiliaryAnswer({ streamOptions, lastMessage, toolCallsUsed, totalTokens, hasTokenUsage, totalCostUsd, hasCostUsage, unknownCostTurns, executedToolCallIds, turnMessages = null }) {
   return {
     text: extractTextFromMessage(lastMessage),
     message: lastMessage,
+    ...(Array.isArray(turnMessages) ? { turnMessages } : {}),
     toolCallsUsed,
     executedToolCallIds,
     totalTokens: hasTokenUsage ? totalTokens : undefined,
+    totalCostUsd: hasCostUsage ? totalCostUsd : undefined,
+    costUnknown: unknownCostTurns > 0,
+    unknownCostTurns,
     aborted: Boolean(streamOptions?.signal?.aborted),
   };
 }
@@ -707,6 +720,23 @@ function recordAuxiliaryUsage(usage, msg) {
   if (typeof inp === 'number' && typeof out === 'number') {
     usage.totalTokens += inp + out;
     usage.hasTokenUsage = true;
+  } else if (typeof msg?.usage?.totalTokens === 'number' && Number.isFinite(msg.usage.totalTokens)) {
+    usage.totalTokens += msg.usage.totalTokens;
+    usage.hasTokenUsage = true;
+  }
+  const pricingKnown = msg?.generationBudget?.pricingKnown;
+  if (pricingKnown === false) {
+    usage.unknownCostTurns += 1;
+    return;
+  }
+  const rawCost = msg?.generationBudget?.costUsd !== undefined
+    ? msg.generationBudget.costUsd
+    : (msg?.usage?.cost?.total ?? msg?.usage?.cost ?? null);
+  if (rawCost !== null && rawCost !== undefined && Number.isFinite(Number(rawCost)) && Number(rawCost) >= 0) {
+    usage.totalCostUsd += Number(rawCost);
+    usage.hasCostUsage = true;
+  } else if (msg) {
+    usage.unknownCostTurns += 1;
   }
 }
 
@@ -757,6 +787,7 @@ export async function runAuxModelWithTools({
   const { provider, platform, engine, effectiveActor, canUseTools, specsByName, declarations } = resolveAuxTools({ runtime, model, actor, allowReadOnlyEngine, shadowMode, enableTools });
 
   const messages = prepareAuxMessages({ systemPrompt, initialMessages, userText, allowReadOnlyEngine, shadowMode, readOnlyMode, canUseTools, declarations });
+  const initialCount = messages.length;
 
   const makePlatformCtx = createAuxContext(roomId, streamOptions, platform, effectiveActor);
 
@@ -764,7 +795,7 @@ export async function runAuxModelWithTools({
   const spillDir = platform?.dataRoot ? join(platform.dataRoot, 'capabilities', 'tool-spills') : null;
   let lastMessage = null;
   let toolCallsUsed = 0;
-  const usage = { totalTokens: 0, hasTokenUsage: false };
+  const usage = { totalTokens: 0, hasTokenUsage: false, totalCostUsd: 0, hasCostUsage: false, unknownCostTurns: 0 };
   const maxTurns = Math.max(1, Number(maxSteps) || AUX_SAFETY_MAX_STEPS);
   const reflectEvery = Math.max(4, Number(checkpointInterval) || AUX_REFLECTION_CHECKPOINT_INTERVAL);
 
@@ -772,43 +803,71 @@ export async function runAuxModelWithTools({
     .includes(streamOptions?.usageContext?.purpose);
   const executedToolCallIds = [];
 
-  for (let step = 0; step < maxTurns; step++) {
-    if (streamOptions.signal?.aborted) {
-      return { text: '', message: lastMessage, toolCallsUsed, executedToolCallIds, totalTokens: usage.hasTokenUsage ? usage.totalTokens : undefined, aborted: true };
-    }
-    const stop = checkAuxiliaryBudget({ platform, lastMessage, toolCallsUsed, ...usage, autonomousPurpose, executedToolCallIds,
-      step });
-    if (stop) return stop;
-    const stream = provider.stream(model, { messages }, streamOptions);
-    const result = await stream.result();
-    lastMessage = result;
-    recordAuxiliaryUsage(usage, result);
-    if (!result || result.stopReason === 'aborted') {
-      return { text: '', message: result, toolCallsUsed, executedToolCallIds, totalTokens: usage.hasTokenUsage ? usage.totalTokens : undefined, aborted: true };
-    }
-    const toolCalls = (result.content || []).filter(p => p?.type === 'toolCall');
-    if (!toolCalls.length || !canUseTools) {
-      return completeAuxiliaryAnswer({ toolCallsUsed, ...usage, executedToolCallIds, lastMessage: result });
+  try {
+    for (let step = 0; step < maxTurns; step++) {
+      if (streamOptions.signal?.aborted) {
+        return {
+          text: '', message: lastMessage, toolCallsUsed, executedToolCallIds,
+          totalTokens: usage.hasTokenUsage ? usage.totalTokens : undefined,
+          totalCostUsd: usage.hasCostUsage ? usage.totalCostUsd : undefined,
+          costUnknown: usage.unknownCostTurns > 0,
+          unknownCostTurns: usage.unknownCostTurns,
+          aborted: true,
+        };
+      }
+      const stop = checkAuxiliaryBudget({ platform, lastMessage, toolCallsUsed, ...usage, autonomousPurpose, executedToolCallIds,
+        step, parentLeaseId: streamOptions?.usageContext?.hostUsageId || null });
+      if (stop) return stop;
+      const stream = provider.stream(model, { messages }, streamOptions);
+      const result = await stream.result();
+      lastMessage = result;
+      recordAuxiliaryUsage(usage, result);
+      if (!result || result.stopReason === 'aborted') {
+        return {
+          text: '', message: result, toolCallsUsed, executedToolCallIds,
+          totalTokens: usage.hasTokenUsage ? usage.totalTokens : undefined,
+          totalCostUsd: usage.hasCostUsage ? usage.totalCostUsd : undefined,
+          costUnknown: usage.unknownCostTurns > 0,
+          unknownCostTurns: usage.unknownCostTurns,
+          aborted: true,
+        };
+      }
+      const toolCalls = (result.content || []).filter(p => p?.type === 'toolCall');
+      if (!toolCalls.length || !canUseTools) {
+        const turnMessages = [...messages.slice(initialCount), result];
+        return completeAuxiliaryAnswer({ streamOptions, toolCallsUsed, ...usage, executedToolCallIds, lastMessage: result, turnMessages });
+      }
+
+      messages.push(result);
+      for (const part of toolCalls) {
+        toolCallsUsed++;
+        const { callId, obs } = await executeAuxiliaryTool({ model, roomId, shadowMode, streamOptions, platform, engine, effectiveActor, specsByName, makePlatformCtx,
+          obsLimit, spillDir, part });
+        appendAuxiliaryObservation({ messages, executedToolCallIds, part, callId, obs });
+      }
+
+      appendAuxiliaryCheckpoint({ budgetHint, messages, toolCallsUsed, ...usage, maxTurns, reflectEvery, step });
     }
 
-    messages.push(result);
-    for (const part of toolCalls) {
-      toolCallsUsed++;
-      const { callId, obs } = await executeAuxiliaryTool({ model, roomId, shadowMode, streamOptions, platform, engine, effectiveActor, specsByName, makePlatformCtx,
-        obsLimit, spillDir, part });
-      appendAuxiliaryObservation({ messages, executedToolCallIds, part, callId, obs });
+    // If maxSteps reached while still calling tools, ask once more cleanly for final output without forcing another tool loop.
+    if (lastMessage?.content?.some(p => p?.type === 'toolCall') && !streamOptions.signal?.aborted) {
+      const finalStream = requestFinalAnswer(model, streamOptions, provider, messages);
+      const finalMsg = await finalStream.result();
+      recordAuxiliaryUsage(usage, finalMsg);
+      lastMessage = finalMsg || lastMessage;
     }
 
-    appendAuxiliaryCheckpoint({ budgetHint, messages, toolCallsUsed, ...usage, maxTurns, reflectEvery, step });
+    const turnMessages = lastMessage ? [...messages.slice(initialCount), lastMessage] : messages.slice(initialCount);
+    return completeAuxiliaryAnswer({ streamOptions, lastMessage, toolCallsUsed, ...usage, executedToolCallIds, turnMessages });
+  } catch (err) {
+    if (err && typeof err === 'object') {
+      err.partialUsage = {
+        totalTokens: usage.hasTokenUsage ? usage.totalTokens : undefined,
+        totalCostUsd: usage.hasCostUsage ? usage.totalCostUsd : undefined,
+        costUnknown: usage.unknownCostTurns > 0,
+        unknownCostTurns: usage.unknownCostTurns,
+      };
+    }
+    throw err;
   }
-
-  // If maxSteps reached while still calling tools, ask once more cleanly for final output without forcing another tool loop.
-  if (lastMessage?.content?.some(p => p?.type === 'toolCall') && !streamOptions.signal?.aborted) {
-    const finalStream = requestFinalAnswer(model, streamOptions, provider, messages);
-    const finalMsg = await finalStream.result();
-    recordAuxiliaryUsage(usage, finalMsg);
-    lastMessage = finalMsg || lastMessage;
-  }
-
-  return completeAuxiliaryAnswer({ streamOptions, lastMessage, toolCallsUsed, ...usage, executedToolCallIds });
 }

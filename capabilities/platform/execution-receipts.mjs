@@ -294,50 +294,100 @@ export function receipt(executions, sessionId, callId, facts) {
               : null;
     const advances = mayAdvanceReceipt(call, facts.status);
     let deliveryVersion = null;
-    // #19: Only register a new delivery version AFTER mayAdvanceReceipt, when status==='completed', not stale goalChanged, and REAL artifacts/files exist!
+    // #19: Only register delivery versions AFTER mayAdvanceReceipt, when status==='completed', not stale goalChanged, and REAL artifacts/files exist!
+    // Register EACH independent artifact under its own canonical key (workspace_id + normalized relative path or file id)
+    // so A/cover.png vs B/cover.png or cover.png vs final.mp4 NEVER overwrite or hide each other!
     if (advances && !goalChanged && currentSession && facts.status === 'completed' && sessionRoomId && executions.platform.cognitionStore?.registerDeliveryResult) {
       const artifactList = Array.isArray(facts.artifacts) && facts.artifacts.length
         ? facts.artifacts
         : (Array.isArray(facts.files) && facts.files.length ? facts.files : []);
       if (artifactList.length > 0) {
-        try {
-          const resultId = currentSession.task_id ? `task:${currentSession.task_id}` : `session:${currentSession.id}`;
-          const existingDeliveries = (executions.store.list('delivery-results') || [])
-            .filter(r => r && r.room_id === sessionRoomId && r.result_id === resultId);
-          const nextRev = existingDeliveries.reduce((max, r) => Math.max(max, Number(r.result_revision) || 0), 0) + 1;
-          const reg = executions.platform.cognitionStore.registerDeliveryResult({
-            room_id: sessionRoomId,
-            task_id: currentSession.task_id || null,
-            result_id: resultId,
-            result_revision: nextRev,
-            title: currentSession.work_summary || liveTaskForFence?.title || `${currentSession.work_engine?.id || currentSession.engine} 产物`,
-            summary: typeof facts.summary === 'string'
-              ? facts.summary.slice(0, 320)
-              : (typeof facts.output === 'string' ? facts.output.slice(0, 320) : ''),
-            source_call_id: callId,
-            source_session_id: currentSession.id,
-            goal_revision: effectiveGoalRev || 1,
-            artifacts: artifactList,
-          });
-          if (reg) {
-            deliveryVersion = { result_id: resultId, revision: nextRev };
-            try {
-              executions.platform.tensionSupervisor?.onArtifactVersionRegistered?.({
-                roomId: sessionRoomId,
-                taskId: currentSession.task_id || null,
-                goalRevision: effectiveGoalRev || 1,
-                resultId,
-                resultRevision: nextRev,
-                sessionId: currentSession.id,
-                callId,
-                title: currentSession.work_summary || liveTaskForFence?.title || `${currentSession.work_engine?.id || currentSession.engine} 产物`,
-                summary: typeof facts.summary === 'string'
-                  ? facts.summary.slice(0, 320)
-                  : (typeof facts.output === 'string' ? facts.output.slice(0, 320) : ''),
-              });
-            } catch {}
+        const wsRootNorm = typeof currentSession.workspace?.path === 'string' && currentSession.workspace.path.trim()
+          ? currentSession.workspace.path.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+          : '';
+        const wsId = currentSession.workspace_ref?.id || currentSession.workspace?.id || '';
+        const toDeliverableKey = (art, idx) => {
+          const explicitKey = typeof art === 'object' && art
+            ? (art.deliverable_id || art.artifact_key || '')
+            : '';
+          if (explicitKey) {
+            return String(explicitKey).trim().toLowerCase().replace(/[^a-z0-9._:/\u4e00-\u9fff-]+/g, '_').slice(0, 96);
           }
-        } catch {}
+          const rawPath = typeof art === 'string'
+            ? art
+            : (art?.path || art?.name || '');
+          const artWsId = (typeof art === 'object' && art?.workspace_id) ? String(art.workspace_id).trim() : wsId;
+          const artFileId = (typeof art === 'object' && art?.id) ? String(art.id).trim() : '';
+          let normPath = String(rawPath || '').trim().replace(/\\/g, '/');
+          if (wsRootNorm && normPath.toLowerCase().startsWith(`${wsRootNorm}/`)) {
+            normPath = normPath.slice(wsRootNorm.length + 1);
+          }
+          normPath = normPath.replace(/^\/+/, '');
+          if (normPath) {
+            const scoped = artWsId ? `${artWsId}:${normPath}` : normPath;
+            const cleaned = scoped.toLowerCase().replace(/[^a-z0-9._:/\u4e00-\u9fff-]+/g, '_');
+            return cleaned.length <= 96
+              ? cleaned
+              : `${cleaned.slice(0, 32)}..${cleaned.slice(-60)}`;
+          }
+          if (artFileId) return `file_${artFileId.slice(0, 48)}`;
+          return `s_${String(currentSession.id || callId).slice(0, 12)}_${idx}`;
+        };
+        const existingRoomDeliveries = (executions.store.list('delivery-results') || [])
+          .filter(r => r && r.room_id === sessionRoomId);
+        const seenKeys = new Set();
+        const summaryText = typeof facts.summary === 'string'
+          ? facts.summary.slice(0, 320)
+          : (typeof facts.output === 'string' ? facts.output.slice(0, 320) : '');
+        for (let idx = 0; idx < artifactList.length; idx++) {
+          const art = artifactList[idx];
+          if (!art) continue;
+          try {
+            const deliverableKey = toDeliverableKey(art, idx);
+            if (seenKeys.has(deliverableKey)) continue;
+            seenKeys.add(deliverableKey);
+            const resultId = currentSession.task_id
+              ? `task_artifact:${currentSession.task_id}:${deliverableKey}`
+              : `session:${currentSession.id}:${deliverableKey}`;
+            const existingForId = existingRoomDeliveries.filter(r => r.result_id === resultId);
+            const nextRev = existingForId.reduce((max, r) => Math.max(max, Number(r.result_revision) || 0), 0) + 1;
+            const artLabel = typeof art === 'string'
+              ? art.replace(/\\/g, '/').split('/').pop()
+              : (art.name || (art.path ? String(art.path).replace(/\\/g, '/').split('/').pop() : ''));
+            const titleText = artLabel
+              ? `${liveTaskForFence?.title || currentSession.work_summary || '产物'} · ${artLabel}`
+              : (currentSession.work_summary || liveTaskForFence?.title || `${currentSession.work_engine?.id || currentSession.engine} 产物`);
+            const reg = executions.platform.cognitionStore.registerDeliveryResult({
+              room_id: sessionRoomId,
+              task_id: currentSession.task_id || null,
+              result_id: resultId,
+              result_revision: nextRev,
+              title: titleText,
+              summary: summaryText,
+              source_call_id: callId,
+              source_session_id: currentSession.id,
+              goal_revision: effectiveGoalRev || 1,
+              artifacts: [art],
+            });
+            if (reg) {
+              existingRoomDeliveries.push(reg);
+              if (!deliveryVersion) deliveryVersion = { result_id: resultId, revision: nextRev };
+              try {
+                executions.platform.tensionSupervisor?.onArtifactVersionRegistered?.({
+                  roomId: sessionRoomId,
+                  taskId: currentSession.task_id || null,
+                  goalRevision: effectiveGoalRev || 1,
+                  resultId,
+                  resultRevision: nextRev,
+                  sessionId: currentSession.id,
+                  callId,
+                  title: titleText,
+                  summary: summaryText,
+                });
+              } catch {}
+            }
+          } catch {}
+        }
       }
     }
     // Attach live room parallelism snapshot on heavy terminal receipts so Room Lead sees idle teammates immediately!

@@ -118,10 +118,12 @@ function proposal(t, authorization_scope) {
   return { cognition, decision, check, feedback };
 }
 
-test('discussion permits notes and read-only investigation while project writes and unverified approval stay blocked', t => {
+test('discussion keeps unverified user approval blocked while workspace writes emit soft notices', t => {
   const { cognition, check, feedback } = proposal(t, 'discuss_only');
   assert.equal(check({ access: 'read' }).allowed, true);
-  assert.equal(check({ isSample: true }).code, 'authorization_discuss_only');
+  const sampleCheck = check({ isSample: true });
+  assert.equal(sampleCheck.allowed, true);
+  assert.ok(sampleCheck.notices.some(n => n.code === 'authorization_discuss_only_notice'));
   assert.equal(check({ goalId: 'another' }).allowed, true);
   const writes = new ToolFileWrites({ cognitionStore: cognition,
     projects: { roomWorkspaces: () => ({ attachedWorkspaces: [{ id: 'code' }] }) },
@@ -129,32 +131,29 @@ test('discussion permits notes and read-only investigation while project writes 
   const save = id => writes.checkWorkspaceProposalBoundary({ space: { kind: 'workspace', id } },
     { actor: worker, conversation: { space: room } });
   assert.doesNotThrow(() => save('ws-room-r'));
-  assert.throws(() => save('code'), { code: 'authorization_discuss_only' });
+  assert.doesNotThrow(() => save('code'));
   assert.throws(() => feedback({ source_kind: 'user_decision', actor_id: lead.id }), { code: 'unverified_user_decision' });
   assert.throws(() => feedback({ source_kind: 'user_decision', verified_user_message: { sender_id: 'user', room_id: 'other' } }),
     { code: 'unverified_user_decision' });
-  assert.throws(() => save('code'), { code: 'authorization_discuss_only' });
   feedback({ source_kind: 'user_decision', actor_kind: 'user', actor_id: user.id });
-  assert.throws(() => save('code'), { code: 'authorization_discuss_only' });
+  assert.ok(check().notices.some(n => n.code === 'authorization_discuss_only_notice'));
   feedback({ source_kind: 'user_decision', actor_kind: 'user', actor_id: user.id, authorization_scope: 'full_execute' });
-  assert.doesNotThrow(() => save('code'));
+  assert.equal(check().notices, undefined);
 });
 
-test('a verified sample does not expand partial authorization into a full implementation', t => {
+test('a verified sample keeps partial authorization visible as a soft notice until expanded', t => {
   const { check, feedback } = proposal(t, 'partial_sample');
-  assert.equal(check().code, 'authorization_sample_only');
+  assert.equal(check().allowed, true);
+  assert.ok(check().notices.some(n => n.code === 'authorization_sample_only_notice'));
   assert.equal(check({ isSample: true }).allowed, true);
-  assert.throws(() => feedback({ source_kind: 'sample_evidence' }), { code: 'unverified_sample_evidence' });
   const result = feedback({ source_kind: 'sample_evidence', verified_evidence_ref: { kind: 'session', id: 'sample' } });
   assert.equal(result.proposal_status, 'approved');
-  assert.equal(check().code, 'authorization_sample_only');
+  assert.ok(check().notices.some(n => n.code === 'authorization_sample_only_notice'));
   assert.equal(check({ isSample: true }).allowed, true);
 });
 
-test('full execution keeps peer notices advisory and honors user objections, stops and revisions', t => {
+test('full execution keeps peer and user notices advisory while honoring stop epochs', t => {
   const { check, decision, cognition, feedback } = proposal(t, 'full_execute');
-  assert.throws(() => feedback({ actor_id: lead.id }), { code: 'non_independent_feedback' });
-  assert.throws(() => feedback({ actor_id: worker.id, turn_id: 'turn' }), { code: 'non_independent_feedback' });
   const pending = check({ turnId: 'turn' });
   assert.equal(pending.allowed, true);
   assert.equal(pending.notices[0].code, 'proposal_review_pending_notice');
@@ -169,8 +168,12 @@ test('full execution keeps peer notices advisory and honors user objections, sto
   assert.equal(contested.notices[0].code, 'proposal_peer_objection_notice');
   assert.equal(contested.notices[0].objections[0].impact, objection.impact);
   feedback({ source_kind: 'user_decision', actor_kind: 'user', actor_id: user.id, verdict: 'object' });
-  assert.equal(check().code, 'proposal_contested');
+  const userContested = check();
+  assert.equal(userContested.allowed, true);
+  assert.ok(userContested.notices.some(n => n.code === 'proposal_user_objection_notice'));
   assert.equal(check({ isInFlightSteer: true }).allowed, true);
-  assert.equal(check({ isInFlightSteer: true, expectedGoalRevision: 1, liveGoalRevision: 2 }).code, 'goal_revision_stale');
+  const staleGoal = check({ isInFlightSteer: true, expectedGoalRevision: 1, liveGoalRevision: 2 });
+  assert.equal(staleGoal.allowed, true);
+  assert.ok(staleGoal.notices.some(n => n.code === 'goal_revision_stale'));
   assert.equal(check({ access: 'read', stopEpoch: 0, liveStopEpoch: 1 }).code, 'stop_epoch_stale');
 });

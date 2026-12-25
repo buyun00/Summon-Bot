@@ -119,42 +119,65 @@ extension ChatView {
     @ViewBuilder
     var pendingExecutionInputs: some View {
         if !chatData.pendingInputExecutions.isEmpty {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(chatData.pendingInputExecutions, id: \.executionPromptIdentity) { pendingExec in
-                        let pendingRequests = pendingExec["pending_requests"].array ?? []
-                        if !pendingRequests.isEmpty {
-                            ForEach(pendingRequests, id: \.pendingRequestID) { request in
-                                ExecutionPendingPromptCard(exec: pendingExec, request: request) { localError = $0 }
-                                    .padding(.horizontal, 14)
-                                    .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 6)))
-                            }
-                        } else if let ref = SummonReference(pendingExec["execution_ref"]) {
-                            Button { activeExecutionRef = ref } label: {
-                                HStack(spacing: 10) {
-                                    Image(systemName: "questionmark.circle.fill")
-                                        .foregroundStyle(SummonTheme.warn)
-                                    Text("有待处理的确认或输入请求")
-                                        .summonFont(.caption, weight: .medium)
-                                        .foregroundStyle(.primary)
-                                    Spacer()
-                                    Text("去回复")
-                                        .summonFont(.caption, weight: .semibold)
-                                        .foregroundStyle(SummonTheme.warn)
-                                }
+            let pendingBody = VStack(alignment: .leading, spacing: 8) {
+                ForEach(chatData.pendingInputExecutions, id: \.executionPromptIdentity) { pendingExec in
+                    let pendingRequests = pendingExec["pending_requests"].array ?? []
+                    if !pendingRequests.isEmpty {
+                        ForEach(pendingRequests, id: \.pendingRequestID) { request in
+                            ExecutionPendingPromptCard(exec: pendingExec, request: request) { localError = $0 }
                                 .padding(.horizontal, 14)
-                                .padding(.vertical, 9)
-                                .glassEffect(.regular, in: .rect(cornerRadius: 16))
-                            }
-                            .buttonStyle(.plain)
-                            .padding(.horizontal, 14)
-                            .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 6)))
+                                .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 6)))
                         }
+                    } else {
+                        let targetIdentity = pendingExec.executionPromptIdentity
+                        Button {
+                            Task {
+                                await store.refresh()
+                                if let err = store.errorMessage, !err.isEmpty {
+                                    localError = "刷新待处理请求失败：\(err)"
+                                } else {
+                                    let latest = chatData.pendingInputExecutions.first { $0.executionPromptIdentity == targetIdentity }
+                                    if latest == nil {
+                                        localError = nil
+                                    } else if (latest?["pending_requests"].array ?? []).isEmpty {
+                                        localError = "已刷新，该待确认请求仍暂无详情（可能已过期或需在桌面端查看）"
+                                    } else {
+                                        localError = nil
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "arrow.clockwise.circle.fill")
+                                    .foregroundStyle(SummonTheme.warn)
+                                Text("待处理确认正在同步，点击刷新查看")
+                                    .summonFont(.caption, weight: .medium)
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                Text("刷新")
+                                    .summonFont(.caption, weight: .semibold)
+                                    .foregroundStyle(SummonTheme.warn)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .glassEffect(.regular, in: .rect(cornerRadius: 16))
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.horizontal, 14)
+                        .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 6)))
                     }
                 }
             }
+
+            ViewThatFits(in: .vertical) {
+                pendingBody
+                ScrollView {
+                    pendingBody
+                }
+                .frame(height: 240)
+                .scrollBounceBehavior(.basedOnSize)
+            }
             .frame(maxHeight: 240)
-            .scrollBounceBehavior(.basedOnSize)
         }
     }
 }

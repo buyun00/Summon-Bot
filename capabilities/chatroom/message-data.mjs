@@ -274,7 +274,8 @@ export function rowMessage(row, userName) {
   const { id, roomId, senderId, senderName, content, details, createdAt, clientId, replyTo, replyAuthorId, callId,
     forSessionId, originMessageId, taskId, awaitingReply, prompt, promptResponse, promptAnswer, card, excludeFromContext,
     roomKickoff, handoffSourceRoomId, detachedFromMessageId, foldedIntoRoomId,
-    presentation, supersedes, correctionNote, directed, quiet, canvasDesign, delegatedBy } = message;
+    presentation, supersedes, correctionNote, directed, quiet, canvasDesign, delegatedBy,
+    delivery_meta, delivery_metas } = message;
   const author = message.author ?? message.source ?? identity(senderId);
   const resolvedSenderName = senderId === 'user'
     ? (typeof userName === 'string' && userName.trim() ? userName.trim() : '用户')
@@ -285,6 +286,8 @@ export function rowMessage(row, userName) {
     ...(normalizedDetails ? { details: normalizedDetails } : {}),
     ...(internalOnly ? { internalOnly: true } : {}),
     ...(card ? { card } : {}),
+    ...(delivery_meta ? { delivery_meta } : {}),
+    ...(Array.isArray(delivery_metas) && delivery_metas.length ? { delivery_metas } : {}),
     ...(excludeFromContext ? { excludeFromContext: true } : {}),
     ...(roomKickoff ? { roomKickoff: true } : {}),
     ...(handoffSourceRoomId ? { handoffSourceRoomId } : {}),

@@ -30,14 +30,19 @@ import { taskView, roomWorkItems } from './task-views.mjs';
 export { taskRecords };
 
 const MAX_MILESTONES = 12;
-const MAX_STAGED_PER_ROOM = 32;
+const GOVERNANCE_QUEUE_KIND = 'task-governance-queue';
 
 export class TaskManager {
   constructor(platform) {
     this.platform = platform;
     this.migrated = false;
-    this.stagedByRoom = new Map(); // roomId -> Proposal[]
     Object.assign(this, createTaskQueries(platform.store.db));
+    platform.store.db.exec(`CREATE INDEX IF NOT EXISTS task_governance_room_pending
+      ON records(json_extract(data,'$.room_id'), created_at)
+      WHERE kind='${GOVERNANCE_QUEUE_KIND}' AND json_extract(data,'$.status')='pending'`);
+    this._pendingGovernanceByRoom = platform.store.db.prepare(`SELECT data FROM records
+      WHERE kind='${GOVERNANCE_QUEUE_KIND}' AND json_extract(data,'$.status')='pending' AND json_extract(data,'$.room_id')=?
+      ORDER BY created_at,rowid`);
   }
 
   ensureMigrated() {
@@ -79,30 +84,96 @@ export class TaskManager {
       AND json_extract(data,'$.room_id')=? ORDER BY created_at,rowid`).all(roomId).map(row => JSON.parse(row.data));
   }
 
+  listPendingGovernanceNotices(roomId) {
+    if (!roomId) return [];
+    return this._pendingGovernanceByRoom.all(roomId).map(row => JSON.parse(row.data));
+  }
+
   listStagedProposals(roomId) {
-    return this.stagedByRoom.get(roomId) || [];
+    return this.listPendingGovernanceNotices(roomId);
+  }
+
+  enqueueGovernanceNotice(roomId, notice = {}, { notifySupervisor = true } = {}) {
+    if (!roomId || !notice) return null;
+    const nowIso = new Date().toISOString();
+    const id = String(notice.id || `gov_${randomUUID().slice(0, 12)}`);
+    const record = this.platform.store.save(GOVERNANCE_QUEUE_KIND, {
+      ...notice,
+      id,
+      room_id: roomId,
+      kind: notice.kind || 'proposal',
+      status: 'pending',
+      at: notice.at || nowIso,
+      updated_at: nowIso,
+    });
+    if (notifySupervisor) {
+      try {
+        this.platform.tensionSupervisor?.enqueueTrigger?.(roomId, {
+          kind: 'task_governance_notice',
+          anchor: `gov:${roomId}:${record.task_id || record.id}`,
+          task_id: record.task_id || null,
+          summary: String(record.summary || record.live_summary || `任务治理提醒 (${record.kind})`).slice(0, 260),
+        }, { activate: false });
+      } catch {}
+    }
+    return record;
+  }
+
+  ackGovernanceNotices(roomId, { ids = null, taskId = null, beforeIso = null, includeUnscoped = false, actor = null } = {}) {
+    if (!roomId) return 0;
+    const pending = this.listPendingGovernanceNotices(roomId);
+    if (!pending.length) return 0;
+    const idSet = Array.isArray(ids) && ids.length ? new Set(ids.map(v => String(v || '').trim()).filter(Boolean)) : null;
+    const nowIso = new Date().toISOString();
+    let acked = 0;
+    for (const item of pending) {
+      if (idSet) {
+        if (!idSet.has(item.id)) continue;
+      } else if (taskId) {
+        // NEVER sweep room-wide unscoped proposals (task_id == null) when saving an unrelated existing task!
+        if (!item.task_id && !includeUnscoped) continue;
+        if (item.task_id && item.task_id !== taskId) continue;
+        // Strict `<` comparison against caller's read-time snapshot so notices arriving during/at save are never swallowed!
+        if (beforeIso && item.at && String(item.at) >= beforeIso) continue;
+      } else if (!includeUnscoped) {
+        continue;
+      }
+      this.platform.store.save(GOVERNANCE_QUEUE_KIND, {
+        id: item.id,
+        status: 'handled',
+        handled_at: nowIso,
+        handled_by: actor || null,
+        updated_at: nowIso,
+      });
+      acked++;
+    }
+    return acked;
+  }
+
+  clearRoomGovernanceQueue(roomId) {
+    if (!roomId) return 0;
+    return this.ackGovernanceNotices(roomId, { includeUnscoped: true, actor: { kind: 'platform', id: 'room_clear' } });
   }
 
   stageProposal(roomId, proposal) {
     if (!roomId || !proposal) return proposal;
-    const list = this.stagedByRoom.get(roomId) || [];
-    list.push(proposal);
-    if (list.length > MAX_STAGED_PER_ROOM) list.splice(0, list.length - MAX_STAGED_PER_ROOM);
-    this.stagedByRoom.set(roomId, list);
+    const persisted = this.enqueueGovernanceNotice(roomId, {
+      ...proposal,
+      kind: proposal.kind || 'task_proposal',
+    });
 
     const observer = this.platform.runtime?.taskObserver;
     const hasObserverModel = Boolean(this.platform.models?.resolveTaskObserver?.()?.id);
     if (observer?.onStagedProposal && hasObserverModel) {
-      observer.onStagedProposal(roomId, proposal);
+      observer.onStagedProposal(roomId, persisted);
     } else if (proposal.requested_status === 'completed' || proposal.clear || proposal.title) {
-      // Fallback when no TaskObserver model is configured: escalate major proposals directly to Steward
       this.escalateToSteward(roomId, {
         kind: proposal.requested_status === 'completed' ? 'stage_ready' : 'scope_change',
         task_id: proposal.task_id || null,
-        summary: `${proposal.bot_name} 暂存了任务变更请求（${proposal.task_title || proposal.title || '当前目标'}：${proposal.requested_status || '更新'}）`,
+        summary: `${proposal.bot_name} 提交了任务变更请求（${proposal.task_title || proposal.title || '当前目标'}：${proposal.requested_status || '更新'}）`,
       });
     }
-    return proposal;
+    return persisted;
   }
 
   liveSessionsForTask(task, activeSessions = null) {
@@ -456,65 +527,90 @@ export class TaskManager {
     if (explicitId && !existing) {
       reject('task_not_found', `Task not found in this Room: ${explicitId}`, 404);
     }
-    if (existing && ['completed', 'cancelled'].includes(existing.status)) {
-      const requestedStatus = String(args.status || '').trim().toLowerCase();
-      const isAdoptionUpdate = existing.status === 'completed' && args.user_adopted === true;
-      const isClearPanel = args.clear === true;
-      const isIdempotentComplete = existing.status === 'completed' && requestedStatus === 'completed';
-      const isExplicitCancel = requestedStatus === 'cancelled' || requestedStatus === 'stopped';
-      if (!isReopeningWithFeedback && !isExplicitReopen && !isAdoptionUpdate && !isClearPanel && !isIdempotentComplete && !isExplicitCancel) {
-        reject(
-          'task_already_completed',
-          `目标「${existing.title || explicitId}」已处于终态（${existing.status}）；若需原地重开请附带 reopen_reason / rejection_reason / rejected_artifact_version 或显式 status:"active"；若开启全新交付请不传旧 task_id。`,
-          409,
-          { task_id: existing.id, terminal_status: existing.status },
-        );
-      }
-    }
+    // Soft reopen: only switch a completed/cancelled task back to 'active' on explicit reopen or rework intent!
+    // Pure metadata updates (e.g. live_summary, done_criteria) preserve the existing terminal status.
+    const effectiveArgs = (existing && ['completed', 'cancelled'].includes(existing.status)
+      && args.clear !== true && args.user_adopted !== true && !args.status
+      && isReopeningWithFeedback)
+      ? { ...args, status: 'active' }
+      : args;
 
     const isSteward = this.isStewardActor(room, context.actor, existing);
 
     if (!isSteward && context.actor.kind === 'bot') {
-      return proposeTaskChange(this, roomId, existing, args, context.actor);
+      return proposeTaskChange(this, roomId, existing, effectiveArgs, context.actor);
     }
-    if (args.clear === true) return clearTasks(this, roomId, existing, context.actor);
+    if (effectiveArgs.clear === true) return clearTasks(this, roomId, existing, context.actor);
     if (!existing && context.actor.kind === 'bot') {
-      existing = matchExistingGoal(args, this.rawForRoom(roomId));
+      existing = matchExistingGoal(effectiveArgs, this.rawForRoom(roomId));
     }
 
     const nowIso = new Date().toISOString();
     const isCreating = !existing;
-    if (isCreating && !args.title) {
+    if (isCreating && !effectiveArgs.title) {
       reject('invalid_task', 'Creating a Room task requires a non-empty title');
     }
 
     // Evidence consumption stays within the caller's transaction, before the dependent plan is validated.
     const { actor } = context;
-    let unlocked = isCreating ? releasePriorGate(this, args, roomId, actor) : null;
-    const details = taskDetails(this, args, room, actor, existing);
-    if (existing?.gate?.locked && actor.kind === 'bot' && args.release_message_id) {
-      unlocked = releaseExistingGate(this, args, roomId, existing, actor);
+    let unlocked = isCreating ? releasePriorGate(this, effectiveArgs, roomId, actor) : null;
+    const details = taskDetails(this, effectiveArgs, room, actor, existing);
+    if (existing?.gate?.locked && actor.kind === 'bot' && effectiveArgs.release_message_id) {
+      unlocked = releaseExistingGate(this, effectiveArgs, roomId, existing, actor);
       existing = this.get(existing.id) || existing;
     }
 
-    const plan = taskPlan(args, existing, {
+    const plan = taskPlan(effectiveArgs, existing, {
       ...details, actor, room, nowIso, hasLiveSessions: task => this.taskHasLiveSessions(task),
     });
-    if (plan.status === 'completed') checkTaskCompletion(this.platform, roomId, existing, actor);
+    const unresolvedObjections = plan.status === 'completed'
+      ? checkTaskCompletion(this.platform, roomId, existing, actor)
+      : [];
     if (plan.status === 'cancelled' && existing) {
       void this.cancel(roomId, existing.id, context.actor).catch(() => {});
       return { room_id: roomId, task_id: existing.id, cancelled: true, task: null };
     }
 
     const { record, goalScopeChanged } = taskChange({
-      args, existing, details, plan, actor, roomId, nowIso,
+      args: effectiveArgs, existing, details, plan, actor, roomId, nowIso,
       appendMilestone: (task, text, kind) => this.appendMilestone(task, text, kind),
     });
     const saved = this.platform.store.save(taskRecords, record);
-    notifyTaskChange(this, saved, existing, goalScopeChanged, unlocked, args);
+    // Ack ONLY explicit notice IDs or an explicit caller read-time snapshot (`ack_notices_before`),
+    // and ALWAYS run ack BEFORE enqueueing new softNotices produced by this save!
+    // Omitting ack_notice_ids or passing [] NEVER silently swallows unread governance notices.
+    const explicitAckIds = Array.isArray(effectiveArgs.ack_notice_ids) && effectiveArgs.ack_notice_ids.length
+      ? effectiveArgs.ack_notice_ids
+      : null;
+    const explicitAckBefore = typeof effectiveArgs.ack_notices_before === 'string' && effectiveArgs.ack_notices_before.trim()
+      ? effectiveArgs.ack_notices_before.trim()
+      : null;
+    if (explicitAckIds) {
+      this.ackGovernanceNotices(roomId, { ids: explicitAckIds, actor });
+    } else if (explicitAckBefore && !isCreating) {
+      this.ackGovernanceNotices(roomId, { taskId: saved.id, beforeIso: explicitAckBefore, actor });
+    }
+    // Persist any soft notices generated by Steward task updates into the unified governance queue.
+    if (plan.softNotices?.length) {
+      for (const sn of plan.softNotices) {
+        this.enqueueGovernanceNotice(roomId, {
+          kind: sn.code || 'soft_gate_notice',
+          task_id: saved.id,
+          task_title: saved.title,
+          actor_id: actor?.id || null,
+          summary: sn.message || sn.code,
+        });
+      }
+    }
+    notifyTaskChange(this, saved, existing, goalScopeChanged, unlocked, effectiveArgs, actor);
     notifyTaskState(this.platform, roomId, record.id);
     const view = this.view(saved);
-    return plan.status === 'completed' ? completionView(this, roomId, record.id, view) : view;
+    const enriched = {
+      ...view,
+      ...(plan.softNotices?.length ? { notices: plan.softNotices } : {}),
+      ...(unresolvedObjections.length ? { unresolved_objections: unresolvedObjections } : {}),
+    };
+    return plan.status === 'completed' ? completionView(this, roomId, record.id, enriched) : enriched;
   }
 
   findIdleWaitingTasks(roomId, excludeTaskId = null) {

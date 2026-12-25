@@ -119,6 +119,7 @@
       onInstallRequested: callback => listenEvent('summon:request-install', () => callback()),
       onUpdate: callback => listenEvent('summon:update-state', callback),
       onWindowActive: callback => listenEvent('summon:window-active', active => callback(Boolean(active))),
+      onWindowOccluded: callback => listenEvent('summon:window-occluded', occluded => callback(Boolean(occluded))),
       onPreviewOnboarding: callback => listenEvent('summon:preview-onboarding', () => callback()),
     });
   }

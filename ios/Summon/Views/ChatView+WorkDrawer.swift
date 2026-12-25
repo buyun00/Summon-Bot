@@ -9,7 +9,7 @@ extension ChatView {
         return ChatWorkDrawer(
             store: store, roomID: roomID, reduceMotion: reduceMotion, data: data,
             localError: $localError, expandedDoneStageTaskIDs: $expandedDoneStageTaskIDs,
-            activeExecutionRef: $activeExecutionRef, confirmStopRoom: $confirmStopRoom,
+            confirmStopRoom: $confirmStopRoom,
             onStop: { task in
                 confirmStopTask = task
                 showStopTaskConfirm = true
@@ -31,7 +31,6 @@ private struct ChatWorkDrawer {
     let data: WorkDrawerData
     @Binding var localError: String?
     @Binding var expandedDoneStageTaskIDs: Set<String>
-    @Binding var activeExecutionRef: SummonReference?
     @Binding var confirmStopRoom: Bool
     let onStop: (SummonRoomTask) -> Void
     let onPrompt: (SummonOpenPrompt) -> Void
@@ -52,12 +51,22 @@ private struct ChatWorkDrawer {
             return "\(min(total, task.gate?.current ?? 0))/\(total)"
         }
         if task.steps.count > 1 {
-            if task.status == "completed" { return "\(task.steps.count)/\(task.steps.count) 阶段" }
+            if task.status == "completed" {
+                let doneOnly = task.steps.filter { $0.status == "done" }.count
+                let skippedOnly = task.steps.filter { $0.status == "skipped" }.count
+                if doneOnly == task.steps.count { return "\(task.steps.count)/\(task.steps.count) 阶段" }
+                return skippedOnly > 0
+                    ? "已结案 · 完成 \(doneOnly)/\(task.steps.count)（跳过 \(skippedOnly)）"
+                    : "已结案 · 完成 \(doneOnly)/\(task.steps.count)"
+            }
             let activeIdx = task.progress?.current_step_index ?? min(task.steps.count, task.doneCount + 1)
             return "阶段 \(activeIdx)/\(task.steps.count)"
         }
         if let total = task.progress?.total, total > 1 {
-            if task.status == "completed" { return "\(total)/\(total) 阶段" }
+            if task.status == "completed" {
+                let done = task.progress?.done ?? total
+                return done >= total ? "\(total)/\(total) 阶段" : "已结案 · 完成 \(done)/\(total)"
+            }
             let activeIdx = task.progress?.current_step_index ?? min(total, (task.progress?.done ?? 0) + 1)
             return "阶段 \(activeIdx)/\(total)"
         }
@@ -77,12 +86,18 @@ private struct ChatWorkDrawer {
                     workPromptButton(prompt)
                 }
 
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        workGoalSections(data, multiGoal: multiGoal, singleGoal: singleGoal,
-                                         singleGoalIdle: singleGoalIdle, hasMoreThanOne: hasMoreThanOne)
-                        otherExecutions(data, hasMoreThanOne: hasMoreThanOne)
+                let drawerBody = VStack(alignment: .leading, spacing: 8) {
+                    workGoalSections(data, multiGoal: multiGoal, singleGoal: singleGoal,
+                                     singleGoalIdle: singleGoalIdle, hasMoreThanOne: hasMoreThanOne)
+                    otherExecutions(data, hasMoreThanOne: hasMoreThanOne)
+                }
+
+                ViewThatFits(in: .vertical) {
+                    drawerBody
+                    ScrollView {
+                        drawerBody
                     }
+                    .frame(height: 280)
                 }
                 .frame(maxHeight: 280)
                 scheduledWakeups(data.wakeups)
@@ -298,7 +313,7 @@ private struct ChatWorkDrawer {
 
     @ViewBuilder
     private func workLiveExecRowView(_ exec: WorkLiveExecItem, indented: Bool) -> some View {
-        let rowContent = HStack(spacing: 6) {
+        HStack(spacing: 6) {
             WorkStatusDot(isWarn: exec.isWarn, isLive: exec.isLive, reduceMotion: reduceMotion)
             Text("\(exec.actorName) · \(exec.summaryText)")
                 .summonFont(.caption)
@@ -308,22 +323,9 @@ private struct ChatWorkDrawer {
             if exec.isLive, let startedAt = exec.startedAtMs, startedAt > 0 {
                 WorkElapsedClockText(startedAtMs: startedAt)
             }
-            if exec.execRef != nil {
-                Text("日志 ›")
-                    .summonFont(.caption2)
-                    .foregroundStyle(.tertiary)
-            }
         }
         .padding(.vertical, 3)
         .padding(.leading, indented ? 12 : 2)
-        .contentShape(Rectangle())
-
-        if let ref = exec.execRef {
-            Button { activeExecutionRef = ref } label: { rowContent }
-                .buttonStyle(.plain)
-        } else {
-            rowContent
-        }
     }
 
     @ViewBuilder
@@ -377,10 +379,14 @@ private struct ChatWorkDrawer {
             }
 
             if task.status == "completed" {
-                Text("✓ 已完成交付")
+                let hasIncomplete = steps.contains { $0.status != "done" }
+                Text(hasIncomplete && !steps.isEmpty ? "✓ 已结案（保留未完成/跳过阶段真实状态）" : "✓ 已完成交付")
                     .summonFont(.caption)
                     .foregroundStyle(SummonTheme.ok)
                     .padding(.leading, 13)
+                if hasIncomplete && !steps.isEmpty {
+                    workStages(model, isGoalWarn: false, livenessState: livenessState)
+                }
             } else if steps.count > 1 {
                 workStages(model, isGoalWarn: isGoalWarn, livenessState: livenessState)
             } else {
@@ -395,19 +401,17 @@ private struct ChatWorkDrawer {
     private func workStages(_ model: WorkGoalModel, isGoalWarn: Bool, livenessState: String) -> some View {
         let task = model.task
         let steps = task.steps
-        let doneStages = steps.filter { $0.status == "done" || $0.status == "skipped" }
-        let activeStage = steps.first { $0.status == "in_progress" }
-            ?? steps.first { $0.status == "waiting" || $0.status == "blocked" }
-            ?? steps.first { $0.status == "pending" }
-        let pendingStages = steps.filter { step in
-            step.id != activeStage?.id && step.status != "done" && step.status != "skipped"
-        }
+        let doneStages = steps.filter { $0.status == "done" }
+        let skippedStages = steps.filter { $0.status == "skipped" }
+        let inProgressStages = steps.filter { $0.status == "in_progress" }
+        let blockedOrWaitingStages = steps.filter { $0.status == "waiting" || $0.status == "blocked" }
+        let activeStages = inProgressStages + blockedOrWaitingStages
+        let pendingStages = steps.filter { $0.status == "pending" }
         let doneExpanded = expandedDoneStageTaskIDs.contains(task.id)
 
         VStack(alignment: .leading, spacing: 5) {
-            completedStages(doneStages, for: task.id, expanded: doneExpanded)
-            if let activeStage {
-                currentStage(activeStage, model: model, isGoalWarn: isGoalWarn, livenessState: livenessState)
+            if !activeStages.isEmpty {
+                currentStages(activeStages, model: model, isGoalWarn: isGoalWarn, livenessState: livenessState)
             } else {
                 workActiveStageInnerView(task: task, displayExecs: model.displayExecs, livenessState: livenessState)
             }
@@ -435,6 +439,24 @@ private struct ChatWorkDrawer {
                 }
                 .padding(.top, 1)
             }
+
+            if !skippedStages.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(skippedStages) { st in
+                        HStack(spacing: 5) {
+                            Text("⊘")
+                                .foregroundStyle(.tertiary)
+                            Text("\(st.title)（已跳过）")
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        .summonFont(.caption)
+                    }
+                }
+                .padding(.top, 1)
+            }
+
+            completedStages(doneStages, for: task.id, expanded: doneExpanded)
         }
         .padding(.leading, 12)
     }
@@ -487,35 +509,39 @@ private struct ChatWorkDrawer {
     }
 
     @ViewBuilder
-    private func currentStage(_ activeStage: SummonTaskStep, model: WorkGoalModel,
-                              isGoalWarn: Bool, livenessState: String) -> some View {
-        let ownerLabel: String = {
-            guard let oid = activeStage.owner, !oid.isEmpty, oid != "user" else { return "" }
-            return store.name(for: oid)
-        }()
+    private func currentStages(_ activeStages: [SummonTaskStep], model: WorkGoalModel,
+                               isGoalWarn: Bool, livenessState: String) -> some View {
+        let hasAnyWarn = isGoalWarn || activeStages.contains { $0.status == "waiting" || $0.status == "blocked" }
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Text("●")
-                    .font(.system(size: 8))
-                    .foregroundStyle(isGoalWarn ? SummonTheme.warn : SummonTheme.ok)
-                Text(activeStage.title)
-                    .summonFont(.caption, weight: .semibold)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                if !ownerLabel.isEmpty {
-                    Text(ownerLabel)
-                        .summonFont(.caption2)
-                        .foregroundStyle(.secondary)
+            ForEach(activeStages) { stage in
+                let ownerLabel: String = {
+                    guard let oid = stage.owner, !oid.isEmpty, oid != "user" else { return "" }
+                    return store.name(for: oid)
+                }()
+                let stageWarn = stage.status != "in_progress" || isGoalWarn
+                HStack(spacing: 6) {
+                    Text("●")
+                        .font(.system(size: 8))
+                        .foregroundStyle(stageWarn ? SummonTheme.warn : SummonTheme.ok)
+                    Text(stage.title)
+                        .summonFont(.caption, weight: .semibold)
+                        .foregroundStyle(.primary)
                         .lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                if let hint = activeStage.gate_hint, !hint.isEmpty {
-                    Text(hint)
-                        .summonFont(.caption2)
-                        .foregroundStyle(SummonTheme.warn)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(SummonTheme.warn.opacity(0.12), in: Capsule())
+                    if !ownerLabel.isEmpty {
+                        Text(ownerLabel)
+                            .summonFont(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    if let hint = stage.gate_hint, !hint.isEmpty {
+                        Text(hint)
+                            .summonFont(.caption2)
+                            .foregroundStyle(SummonTheme.warn)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(SummonTheme.warn.opacity(0.12), in: Capsule())
+                    }
                 }
             }
             workActiveStageInnerView(task: model.task, displayExecs: model.displayExecs, livenessState: livenessState)
@@ -525,7 +551,7 @@ private struct ChatWorkDrawer {
         .background(SummonTheme.background.opacity(0.55), in: RoundedRectangle(cornerRadius: 10))
         .overlay {
             RoundedRectangle(cornerRadius: 10)
-                .stroke(isGoalWarn ? SummonTheme.warn.opacity(0.32) : SummonTheme.bubbleStroke, lineWidth: 0.7)
+                .stroke(hasAnyWarn ? SummonTheme.warn.opacity(0.32) : SummonTheme.bubbleStroke, lineWidth: 0.7)
         }
     }
 

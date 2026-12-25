@@ -1,7 +1,10 @@
 import { botRecords } from '../bot-management/service.mjs';
 import { groupLeadRole } from '../bot-management/roles.mjs';
 import { reject, sameIdentity } from './contract.mjs';
-import { materializeSessionResources, materializeSessionResourcesBatch } from './session-work.mjs';
+import {
+  materializeSessionResources, materializeSessionResourcesBatch,
+  mergeSessionMaterializedManifest, restoreMissingSessionResources,
+} from './session-work.mjs';
 import { indexExecutionPages } from './execution-pages.mjs';
 import { sessionRecords, terminal, settledStop, deduplicateSessionOutput, slimStopControl } from './execution-records.mjs';
 import * as queries from './execution-queries.mjs';
@@ -294,18 +297,12 @@ export class Executions {
       const explicitTaskId = typeof args.task_id === 'string' && args.task_id.trim() ? args.task_id.trim() : (context.session?.task_id || null);
       const lockedGate = this.platform.tasks?.findLockedGateForRoom?.(originRoomId, explicitTaskId);
       if (lockedGate) {
-        const verified = await this.platform.tasks.prepareNaturalLanguageReleaseAsync({
+        await this.platform.tasks.prepareNaturalLanguageReleaseAsync({
           roomId: originRoomId,
           task: lockedGate,
           releaseMessageId: args.release_message_id,
           actor: context.actor,
-        });
-        if (!verified.approved) {
-          reject('gate_locked', `目标「${lockedGate.title}」的阶段门禁放行核验未通过：${verified.reason}`, 409, {
-            gate_id: lockedGate.gate?.gate_id,
-            reason_code: verified.code,
-          });
-        }
+        }).catch(() => {});
       }
     }
 
@@ -365,12 +362,24 @@ export class Executions {
     });
     const target = { kind: 'session', id: session.id };
     let facts;
-    let proposalNotices = [];
+    const mergeNotices = (base, extra) => {
+      const seen = new Set();
+      const out = [];
+      for (const n of [...(base || []), ...(extra || [])]) {
+        if (!n) continue;
+        const k = `${n.code || ''}:${n.message || ''}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        out.push(n);
+      }
+      return out;
+    };
+    let proposalNotices = Array.isArray(session.soft_notices) ? [...session.soft_notices] : [];
     let started = false;
     try {
       const beforeSubmit = () => {
         const notices = opening.assertCanStart(this, target, context);
-        if (Array.isArray(notices) && notices.length) proposalNotices = notices;
+        if (Array.isArray(notices) && notices.length) proposalNotices = mergeNotices(proposalNotices, notices);
         if (started) return;
         if (session.experiment_id) {
           const attached = this.platform.attentionScheduler?.attachPendingSession?.(session.experiment_id, session.id);
@@ -387,6 +396,10 @@ export class Executions {
         const prepared = opening.prepareEngineInput(this, session, args);
         session = prepared.session;
         const matBatch = await materializeSessionResourcesBatch(this.platform, session, context);
+        if (matBatch.materialized?.length) {
+          const manifest = mergeSessionMaterializedManifest(session.materialized_manifest, matBatch.materialized);
+          session = this.store.save(sessionRecords, { id: session.id, materialized_manifest: manifest });
+        }
         execInput = opening.withSessionResources(this, prepared, matBatch, context);
         preparedGoalRevision = execInput._prepared_goal_revision ?? null;
         delete execInput._prepared_goal_revision;
@@ -478,21 +491,22 @@ export class Executions {
       target, kind, current, release_message_id,
     });
     if (lockedGateAtPrep) {
-      const verified = await this.platform.tasks.prepareNaturalLanguageReleaseAsync({
+      await this.platform.tasks.prepareNaturalLanguageReleaseAsync({
         roomId: sessionRoomId,
         task: lockedGateAtPrep,
         releaseMessageId: release_message_id,
         actor: context.actor,
-      });
-      if (!verified.approved) {
-        reject('gate_locked', `目标「${lockedGateAtPrep.title}」的阶段门禁放行核验未通过：${verified.reason}`, 409, {
-          gate_id: lockedGateAtPrep.gate?.gate_id,
-          reason_code: verified.code,
-        });
-      }
+      }).catch(() => {});
     }
 
     let materialized_resources = [];
+    let missing_session_resources = [];
+    if (target.kind === 'session' && current.engine !== 'pi' && kind === 'next') {
+      const restoreResult = await restoreMissingSessionResources(this.platform, current, context);
+      if (restoreResult?.failed?.length) {
+        missing_session_resources = restoreResult.failed;
+      }
+    }
     if (target.kind === 'session' && Array.isArray(resource_refs) && resource_refs.length) {
       for (const ref of resource_refs) {
         if (!this.platform.canReadReference(ref, context)) {
@@ -501,14 +515,19 @@ export class Executions {
       }
       if (current.engine !== 'pi') {
         materialized_resources = await materializeSessionResources(this.platform, current, context, resource_refs);
+        if (materialized_resources.length) {
+          const manifest = mergeSessionMaterializedManifest(current.materialized_manifest, materialized_resources);
+          this.store.save(sessionRecords, { id: current.id, materialized_manifest: manifest });
+        }
       }
     }
 
     const { callStopEpoch, callGoalRevision } = submission.bindInput(this, call, {
       target, current, sessionRoomId, capturedGoalRevision,
     });
+    const submitNotices = [];
     const beforeSubmit = submission.submissionGuard(this, {
-      args, context, call, target, kind, sessionRoomId, callStopEpoch, callGoalRevision, release_message_id, lockedGateAtPrep,
+      args, context, call, target, kind, sessionRoomId, callStopEpoch, callGoalRevision, release_message_id, lockedGateAtPrep, submitNotices,
     });
 
     try {
@@ -541,12 +560,20 @@ export class Executions {
         ? { ...result, delivered_goal_revision: Math.max(current.delivered_goal_revision ?? 0, preparedGoalRevision) }
         : result;
       const facts = this.applyResponse(target.kind === 'session' ? current : null, call.id, enrichedResult);
+      const mergedNotices = [];
+      for (const n of [...(proposalNotices || []), ...submitNotices]) {
+        const k = `${n.code || ''}:${n.task_id || ''}:${n.message || ''}`;
+        if (!mergedNotices.some(x => `${x.code || ''}:${x.task_id || ''}:${x.message || ''}` === k)) {
+          mergedNotices.push(n);
+        }
+      }
       return {
         ...facts,
         call_id: call.id,
         target,
         execution_ref: target,
-        ...(proposalNotices?.length ? { proposal_notices: proposalNotices } : {}),
+        ...(mergedNotices.length ? { proposal_notices: mergedNotices } : {}),
+        ...(missing_session_resources.length ? { missing_session_resources } : {}),
       };
     } catch (error) {
       this.failedSubmission(target.kind === 'session' ? current : null, call.id, error);

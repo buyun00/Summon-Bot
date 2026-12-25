@@ -362,8 +362,12 @@ export class BotRuntime {
     return this.jobs.activeRuns();
   }
 
-  reclaimFreePages(maxPages = 128) {
-    this.directory.reclaimFreePages(maxPages);
+  runMaintenance() {
+    this.directory.runMaintenance?.();
+  }
+
+  reclaimFreePages(maxPages = 128, options = undefined) {
+    this.directory.reclaimFreePages(maxPages, options);
   }
 
   async close() {

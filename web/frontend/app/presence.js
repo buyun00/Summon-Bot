@@ -15,10 +15,15 @@ const PRESENCE_ROOM_REENTRY_MS = 12 * 3600 * 1000;
 let presenceIdleTimer = null;
 let presenceLastFocusReturnAt = 0;
 let desktopWindowActive = true;
+let desktopWindowOccluded = false;
+let lastWindowOccluded = false;
 let presenceLastInteractionAt = Date.now();
 let presenceReportedIdle = false;
+export function isWindowOccluded() {
+  return Boolean(document.hidden || desktopWindowOccluded);
+}
 export function isPresenceWindowFocused() {
-  return desktopWindowActive && !document.hidden && (typeof document.hasFocus === 'function' ? document.hasFocus() : true);
+  return desktopWindowActive && !isWindowOccluded() && (typeof document.hasFocus === 'function' ? document.hasFocus() : true);
 }
 function isPresenceActivelyViewing() {
   return isPresenceWindowFocused() && (Date.now() - presenceLastInteractionAt < PRESENCE_USER_IDLE_MS);
@@ -118,17 +123,27 @@ function savePendingVisibilityMap(map) {
 function collectVisibleDeliveryResults(roomId) {
   const results = [];
   const scroller = $('.messages');
-  if (!scroller || !roomId || document.hidden || ui.messagesRoomId !== roomId) return results;
+  if (!scroller || !roomId || isWindowOccluded() || ui.messagesRoomId !== roomId) return results;
   const viewRect = scroller.getBoundingClientRect();
   if (viewRect.height <= 0) return results;
   const isNodeVisible = node => {
     const rect = node.getBoundingClientRect();
     return rect.height > 0 && rect.bottom > viewRect.top + 8 && rect.top < viewRect.bottom - 8;
   };
-  for (const node of $$('[data-result-id]', scroller)) {
+  for (const node of $$('[data-result-id], [data-result-items]', scroller)) {
     const foldParent = node.closest('details.bubble-fold');
     if (foldParent && !foldParent.open) continue; // Unexpanded fold items never count as displayed!
     if (!isNodeVisible(node)) continue;
+    if (node.dataset.resultItems) {
+      try {
+        const parsed = JSON.parse(node.dataset.resultItems);
+        if (Array.isArray(parsed)) {
+          for (const it of parsed) {
+            if (it?.result_id) results.push({ result_id: String(it.result_id), result_revision: Number(it.result_revision || 1), room_id: roomId });
+          }
+        }
+      } catch {}
+    }
     const result_id = node.dataset.resultId;
     const result_revision = Number(node.dataset.resultRevision || 1);
     if (result_id) results.push({ result_id, result_revision, room_id: roomId });
@@ -136,17 +151,22 @@ function collectVisibleDeliveryResults(roomId) {
   return results;
 }
 export function scheduleVisibilitySnapshot(roomId = ui.roomId) {
-  if (!roomId || ui.view !== 'chat' || document.hidden) return;
+  if (!roomId || ui.view !== 'chat' || isWindowOccluded()) return;
   if (visibilityFlushTimer) clearTimeout(visibilityFlushTimer);
   visibilityFlushTimer = setTimeout(() => {
     visibilityFlushTimer = null;
+    if (isWindowOccluded()) return;
     void flushVisibilitySnapshot(roomId);
   }, 800);
 }
 export async function flushVisibilitySnapshot(roomId = ui.roomId) {
   if (!roomId || !ui.protocolReady) return;
-  const visibleResults = collectVisibleDeliveryResults(roomId);
-  const lastSeq = ui.messages.at(-1)?.sequence ?? null;
+  const occludedNow = isWindowOccluded();
+  const isCurrentRoomLoaded = !occludedNow && ui.messagesRoomId === roomId;
+  const visibleResults = isCurrentRoomLoaded ? collectVisibleDeliveryResults(roomId) : [];
+  // CRITICAL: Only sample new DOM/sequence when NOT occluded and roomId matches the loaded room!
+  // Already-queued offline results in localStorage can still flush safely.
+  const lastSeq = isCurrentRoomLoaded ? (ui.messages.at(-1)?.sequence ?? null) : null;
   const pending = readPendingVisibilityMap();
   const bucket = pending[roomId] || { last_read_seq: 0, results: {} };
   if (Number.isSafeInteger(lastSeq) && lastSeq > (bucket.last_read_seq || 0)) bucket.last_read_seq = lastSeq;
@@ -245,8 +265,17 @@ export function handleWindowPresenceChange(visible) {
 let lastPresenceActive;
 function syncWindowActivity() {
   const focusedNow = isPresenceWindowFocused();
+  const occludedNow = isWindowOccluded();
+  const wasOccluded = lastWindowOccluded;
+  lastWindowOccluded = occludedNow;
   document.documentElement.classList.toggle('summon-inactive', !focusedNow);
-  window.SummonAvatars?.setActive?.(!document.hidden);
+  document.documentElement.classList.toggle('summon-occluded', occludedNow);
+  // Keep avatars 100% animated whenever the window is visible (even unfocused!);
+  // pause only when genuinely occluded (minimized to taskbar, hidden in tray, or background browser tab).
+  window.SummonAvatars?.setActive?.(!occludedNow);
+  if (wasOccluded && !occludedNow && ui.view === 'chat' && ui.roomId) {
+    scheduleVisibilitySnapshot(ui.roomId);
+  }
   if (focusedNow !== lastPresenceActive) {
     lastPresenceActive = focusedNow;
     if (focusedNow) {
@@ -291,6 +320,7 @@ export function installPresence() {
   window.addEventListener('focus', syncWindowActivity);
   document.addEventListener('visibilitychange', syncWindowActivity);
   window.SummonDesktop?.onWindowActive?.(active => { desktopWindowActive = Boolean(active); syncWindowActivity(); });
+  window.SummonDesktop?.onWindowOccluded?.(occluded => { desktopWindowOccluded = Boolean(occluded); syncWindowActivity(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) syncActiveView(); else persistClientSession(); });
   syncWindowActivity();
 }

@@ -88,15 +88,6 @@ test('file append rejects revision mismatch before updating content or cursor', 
   sequence(file, 'store.attachmentFileURL(attachment)', 'store.downloadFile(id: ref.id', 'revision: selectedRevision)');
 });
 
-test('execution command retries keep the request ID only for identical target and payload', () => {
-  const exec = block('struct SummonExecutionView:');
-  sequence(block('func command(', exec), 'execution == ref', 'detail["control_version"].int', 'if kind == "stop", let scope',
-    'body["scope"]', 'body["request_id"]', '$0.kind == kind && $0.body == payload', 'SummonStore.newID()', 'pendingCommand = request',
-    'clientID: request.id', '["unknown", "prepared", "not_submitted", "failed", "unsupported"]', 'pendingCommand = nil',
-    'stopResults = result["targets"].array ?? result["results"].array', 'await store.read(ref)', 'logPages = [next]');
-  sequence(exec, 'scope: "target"', 'scope: "target_and_owned_calls"');
-});
-
 test('wakeup editors preserve millisecond precision, event reference pairs and revisions', () => {
   const wake = block('func save(', block('struct SummonWakeupEditor:'));
   sequence(wake, 'case "time":', 'initial == interval ? stored.map(Double.init)', '($0 * 60_000).rounded()',

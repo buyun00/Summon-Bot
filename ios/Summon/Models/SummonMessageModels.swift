@@ -75,16 +75,50 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
     var promptAnswer: SummonJSONValue?
     var card: SummonJSONValue? = nil
     var delivery_meta: SummonDeliveryMeta? = nil
+    var delivery_metas: [SummonDeliveryMeta]? = nil
     var foldedIntoRoomId: String? = nil
     var detachedFromMessageId: String? = nil
 
     var effectiveDeliveryMeta: SummonDeliveryMeta? {
-        if let delivery_meta { return delivery_meta }
-        if let rid = card?["delivery_meta"]["result_id"].string, !rid.isEmpty {
+        if let cardRid = card?["delivery_meta"]["result_id"].string, !cardRid.isEmpty {
             let rev = card?["delivery_meta"]["result_revision"].int ?? 1
-            return SummonDeliveryMeta(result_id: rid, result_revision: rev)
+            return SummonDeliveryMeta(result_id: cardRid, result_revision: rev)
         }
+        if let delivery_meta { return delivery_meta }
+        if let first = delivery_metas?.first { return first }
         return nil
+    }
+
+    var effectiveDeliveryMetas: [SummonDeliveryMeta] {
+        var out: [SummonDeliveryMeta] = []
+        var seen = Set<String>()
+        let appendUnique: (SummonDeliveryMeta) -> Void = { item in
+            guard !item.result_id.isEmpty else { return }
+            let key = "\(item.result_id):v\(item.resolvedRevision)"
+            if seen.insert(key).inserted { out.append(item) }
+        }
+        let appendJsonMeta: (SummonJSONValue) -> Void = { raw in
+            if let rid = raw["result_id"].string, !rid.isEmpty {
+                let rev = raw["result_revision"].int ?? 1
+                appendUnique(SummonDeliveryMeta(result_id: rid, result_revision: rev))
+            }
+        }
+        if let cardList = card?["delivery_metas"].array {
+            for raw in cardList { appendJsonMeta(raw) }
+        }
+        if let cardItems = card?["items"].array {
+            for foldItem in cardItems {
+                if let subList = foldItem["delivery_metas"].array {
+                    for raw in subList { appendJsonMeta(raw) }
+                }
+                appendJsonMeta(foldItem["delivery_meta"])
+            }
+        }
+        if let list = delivery_metas {
+            for item in list { appendUnique(item) }
+        }
+        if let single = effectiveDeliveryMeta { appendUnique(single) }
+        return out
     }
 
     var isOwn: Bool { senderId == "user" }
@@ -178,6 +212,7 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
         promptAnswer = try c.decodeIfPresent(SummonJSONValue.self, forKey: .promptAnswer)
         card = try c.decodeIfPresent(SummonJSONValue.self, forKey: .card)
         delivery_meta = try c.decodeIfPresent(SummonDeliveryMeta.self, forKey: .delivery_meta)
+        delivery_metas = try c.decodeIfPresent([SummonDeliveryMeta].self, forKey: .delivery_metas)
         foldedIntoRoomId = try c.decodeIfPresent(String.self, forKey: .foldedIntoRoomId)
         detachedFromMessageId = try c.decodeIfPresent(String.self, forKey: .detachedFromMessageId)
     }

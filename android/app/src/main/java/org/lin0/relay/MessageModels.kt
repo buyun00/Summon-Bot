@@ -128,11 +128,27 @@ data class SummonMessage(
     val senderName: String? = null,
     val card: SummonJson? = null,
     val deliveryMeta: SummonDeliveryMeta? = null,
+    val deliveryMetas: List<SummonDeliveryMeta> = emptyList(),
     val foldedIntoRoomId: String? = null,
     val detachedFromMessageId: String? = null,
 ) {
     val effectiveDeliveryMeta: SummonDeliveryMeta?
-        get() = deliveryMeta ?: card?.get("delivery_meta")?.let(SummonDeliveryMeta::parse)
+        get() = card?.get("delivery_meta")?.let(SummonDeliveryMeta::parse) ?: deliveryMeta ?: deliveryMetas.firstOrNull()
+    val effectiveDeliveryMetas: List<SummonDeliveryMeta>
+        get() = buildList {
+            val seen = mutableSetOf<String>()
+            fun push(item: SummonDeliveryMeta?) {
+                if (item == null || item.resultId.isBlank()) return
+                if (seen.add("${item.resultId}:v${item.resultRevision}")) add(item)
+            }
+            card?.get("delivery_metas")?.array.orEmpty().mapNotNull(SummonDeliveryMeta::parse).forEach(::push)
+            card?.get("items")?.array.orEmpty().forEach { foldItem ->
+                foldItem["delivery_metas"].array.orEmpty().mapNotNull(SummonDeliveryMeta::parse).forEach(::push)
+                push(SummonDeliveryMeta.parse(foldItem["delivery_meta"]))
+            }
+            deliveryMetas.forEach(::push)
+            push(effectiveDeliveryMeta)
+        }
     val isOwn: Boolean get() = senderId == "user"
     val stableListID: String get() = if (isOwn) (clientId ?: id) else id
     val trimmedDetails: String? get() = details?.trim()?.takeIf { it.isNotEmpty() }
@@ -157,6 +173,7 @@ data class SummonMessage(
         "promptAnswer" to (promptAnswer ?: SummonJson.Null),
         "card" to (card ?: SummonJson.Null),
         "delivery_meta" to (deliveryMeta?.toJson() ?: SummonJson.Null),
+        "delivery_metas" to SummonJson.Arr(deliveryMetas.map(SummonDeliveryMeta::toJson)),
         "foldedIntoRoomId" to foldedIntoRoomId.strOrNull(),
         "detachedFromMessageId" to detachedFromMessageId.strOrNull(),
         "taskId" to taskId.strOrNull(),
@@ -186,6 +203,7 @@ data class SummonMessage(
             promptAnswer = json["promptAnswer"].takeIf { it.obj != null },
             card = json["card"].takeIf { it.obj != null },
             deliveryMeta = SummonDeliveryMeta.parse(json["delivery_meta"]),
+            deliveryMetas = json["delivery_metas"].array.orEmpty().mapNotNull(SummonDeliveryMeta::parse),
             foldedIntoRoomId = json["foldedIntoRoomId"].string,
             detachedFromMessageId = json["detachedFromMessageId"].string,
             taskId = json["taskId"].string ?: json["task_id"].string,
@@ -226,27 +244,6 @@ data class SummonMessageSummary(val botId: String, val summary: String, val upda
 data class SummonReceipt(val message: SummonMessage, val deliveries: List<SummonDelivery>) {
     companion object {
         fun parse(json: SummonJson): SummonReceipt = SummonReceipt(SummonMessage.parse(json["message"]), SummonDelivery.list(json["deliveries"]))
-    }
-}
-
-data class SummonInputOption(val kind: String, val requestId: String? = null, val question: String? = null, val choices: List<SummonJson> = emptyList()) {
-    val label: String get() = when (kind) {
-        "reply" -> "回答"
-        "steer" -> "运行中补充"
-        else -> "发送下一轮输入"
-    }
-
-    companion object {
-        fun options(detail: SummonJson): List<SummonInputOption> = buildList {
-            val pending = detail["pending_requests"].array ?: detail["pending_input"].array.orEmpty()
-            pending.forEach { req ->
-                val rid = req["request_id"].string ?: req["id"].string
-                val question = req["question"].string ?: req["text"].string ?: req["prompt"].string
-                add(SummonInputOption("reply", rid, question, req["choices"].array.orEmpty()))
-            }
-            if (detail["can_steer"].bool == true) add(SummonInputOption("steer"))
-            if (detail["can_continue"].bool == true) add(SummonInputOption("next"))
-        }
     }
 }
 

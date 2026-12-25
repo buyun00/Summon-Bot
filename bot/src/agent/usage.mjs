@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { existsSync, mkdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 const nonNegNumber = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
@@ -60,6 +60,7 @@ export function referenceCost(usage, model, official) {
 /** Billing survives conversation cleanup and deletion of a temporary Bot. */
 export class UsageLedger {
   constructor(path) {
+    this.path = path;
     mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
     try {
@@ -113,6 +114,40 @@ export class UsageLedger {
       );
       CREATE INDEX IF NOT EXISTS model_usage_started ON model_usage(started_at);
       CREATE INDEX IF NOT EXISTS model_usage_room ON model_usage(room_id, started_at);
+      CREATE TABLE IF NOT EXISTS model_usage_daily (
+        day TEXT NOT NULL,
+        bot_id TEXT NOT NULL,
+        room_id TEXT NOT NULL,
+        purpose TEXT NOT NULL,
+        model TEXT NOT NULL,
+        calls INTEGER NOT NULL DEFAULT 0,
+        succeeded INTEGER NOT NULL DEFAULT 0,
+        failed INTEGER NOT NULL DEFAULT 0,
+        cancelled INTEGER NOT NULL DEFAULT 0,
+        pending INTEGER NOT NULL DEFAULT 0,
+        unknown INTEGER NOT NULL DEFAULT 0,
+        reported_calls INTEGER NOT NULL DEFAULT 0,
+        unreported_calls INTEGER NOT NULL DEFAULT 0,
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        input_reported_calls INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        total_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_hit_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_miss_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_known_input_tokens INTEGER NOT NULL DEFAULT 0,
+        reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+        reasoning_reported_calls INTEGER NOT NULL DEFAULT 0,
+        priced_calls INTEGER NOT NULL DEFAULT 0,
+        cost_min REAL NOT NULL DEFAULT 0,
+        cost_max REAL NOT NULL DEFAULT 0,
+        latency_ms INTEGER NOT NULL DEFAULT 0,
+        timed_calls INTEGER NOT NULL DEFAULT 0,
+        historical_calls INTEGER NOT NULL DEFAULT 0,
+        first_started_at TEXT NOT NULL,
+        last_started_at TEXT NOT NULL,
+        PRIMARY KEY (day, bot_id, room_id, purpose, model)
+      );
+      CREATE INDEX IF NOT EXISTS model_usage_daily_day ON model_usage_daily(day);
       CREATE TABLE IF NOT EXISTS usage_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS provider_usage(id TEXT PRIMARY KEY,day TEXT NOT NULL,data TEXT NOT NULL);`);
       const existingCols = new Set(this.db.prepare('PRAGMA table_info(model_usage)').all().map(c => c.name));
@@ -263,10 +298,157 @@ export class UsageLedger {
     catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
 
-  reclaimFreePages(maxPages = 256) {
+  rollupOldUsage({ maxAgeDays = 30 } = {}) {
+    if (this.closed || !this.path || this.path === ':memory:') return { rolledUp: 0 };
+    const daysKeep = Math.max(7, Math.floor(Number(maxAgeDays) || 30));
+    const cutoffDay = new Date(Date.now() + 8 * 3600_000 - daysKeep * 86400_000).toISOString().slice(0, 10);
+    const oldRows = this.db.prepare(`
+      SELECT
+        id, bot_id, started_at, purpose, model, status, room_id,
+        usage_reported, input_tokens, output_tokens, total_tokens,
+        cache_hit_tokens, cache_miss_tokens, reasoning_tokens,
+        cost_min, cost_max, latency_ms, finish_reason,
+        message_count, tool_count, system_chars, tool_def_chars,
+        historical, session_id, run_id, response_id,
+        connection_id, http_status, sent_model, response_model, usage_source,
+        requested_effort, policy_effort, user_requested_effort, sent_effort, sent_effort_source,
+        reasoning_status, turn_kind, prune_stage, requested_speed, sent_speed, reported_speed, speed_reason, error
+      FROM model_usage
+      WHERE status != 'pending' AND COALESCE(date(started_at, '+8 hours'), '') != '' AND date(started_at, '+8 hours') < ?
+      ORDER BY started_at ASC
+    `).all(cutoffDay);
+    if (!oldRows.length) return { rolledUp: 0 };
+
+    // Phase 1: Losslessly copy raw >30d detail rows into sibling usage-archive.sqlite FIRST and commit!
+    const archivePath = join(dirname(this.path), 'usage-archive.sqlite');
+    const archiveDb = new DatabaseSync(archivePath);
+    try {
+      archiveDb.exec(`PRAGMA auto_vacuum=INCREMENTAL; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+      CREATE TABLE IF NOT EXISTS model_usage (
+        id TEXT NOT NULL, bot_id TEXT NOT NULL, started_at TEXT NOT NULL, purpose TEXT NOT NULL, model TEXT NOT NULL,
+        status TEXT NOT NULL, room_id TEXT, usage_reported INTEGER NOT NULL DEFAULT 0,
+        input_tokens INTEGER, output_tokens INTEGER, total_tokens INTEGER,
+        cache_hit_tokens INTEGER, cache_miss_tokens INTEGER, reasoning_tokens INTEGER,
+        cost_min REAL, cost_max REAL, latency_ms INTEGER, finish_reason TEXT,
+        message_count INTEGER, tool_count INTEGER, system_chars INTEGER, tool_def_chars INTEGER,
+        historical INTEGER NOT NULL DEFAULT 0, session_id TEXT, run_id TEXT, response_id TEXT,
+        connection_id TEXT, http_status INTEGER, sent_model TEXT, response_model TEXT, usage_source TEXT,
+        requested_effort TEXT, policy_effort TEXT, user_requested_effort TEXT, sent_effort TEXT, sent_effort_source TEXT,
+        reasoning_status TEXT, turn_kind TEXT, prune_stage INTEGER,
+        requested_speed TEXT, sent_speed TEXT, reported_speed TEXT, speed_reason TEXT, error TEXT,
+        PRIMARY KEY (bot_id, id)
+      );
+      CREATE INDEX IF NOT EXISTS model_usage_archive_started ON model_usage(started_at);
+      CREATE INDEX IF NOT EXISTS model_usage_archive_room ON model_usage(room_id, started_at);`);
+      const putArchive = archiveDb.prepare(`INSERT OR REPLACE INTO model_usage(
+        id, bot_id, started_at, purpose, model, status, room_id,
+        usage_reported, input_tokens, output_tokens, total_tokens,
+        cache_hit_tokens, cache_miss_tokens, reasoning_tokens,
+        cost_min, cost_max, latency_ms, finish_reason,
+        message_count, tool_count, system_chars, tool_def_chars,
+        historical, session_id, run_id, response_id,
+        connection_id, http_status, sent_model, response_model, usage_source,
+        requested_effort, policy_effort, user_requested_effort, sent_effort, sent_effort_source,
+        reasoning_status, turn_kind, prune_stage, requested_speed, sent_speed, reported_speed, speed_reason, error
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+      archiveDb.exec('BEGIN IMMEDIATE');
+      try {
+        for (const r of oldRows) {
+          putArchive.run(
+            r.id, r.bot_id, r.started_at, r.purpose, r.model, r.status, r.room_id,
+            r.usage_reported, r.input_tokens, r.output_tokens, r.total_tokens,
+            r.cache_hit_tokens, r.cache_miss_tokens, r.reasoning_tokens,
+            r.cost_min, r.cost_max, r.latency_ms, r.finish_reason,
+            r.message_count, r.tool_count, r.system_chars, r.tool_def_chars,
+            r.historical, r.session_id, r.run_id, r.response_id,
+            r.connection_id, r.http_status, r.sent_model, r.response_model, r.usage_source,
+            r.requested_effort, r.policy_effort, r.user_requested_effort, r.sent_effort, r.sent_effort_source,
+            r.reasoning_status, r.turn_kind, r.prune_stage, r.requested_speed, r.sent_speed, r.reported_speed, r.speed_reason, r.error,
+          );
+        }
+        archiveDb.exec('COMMIT');
+      } catch (err) {
+        try { archiveDb.exec('ROLLBACK'); } catch {}
+        throw err;
+      }
+    } finally {
+      archiveDb.close();
+    }
+
+    // Phase 2: Only AFTER archive DB committed cleanly, roll up into daily summary and prune hot rows!
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare(`
+        INSERT INTO model_usage_daily (
+          day, bot_id, room_id, purpose, model,
+          calls, succeeded, failed, cancelled, pending, unknown,
+          reported_calls, unreported_calls, input_tokens, input_reported_calls,
+          output_tokens, total_tokens, cache_hit_tokens, cache_miss_tokens, cache_known_input_tokens,
+          reasoning_tokens, reasoning_reported_calls, priced_calls, cost_min, cost_max,
+          latency_ms, timed_calls, historical_calls, first_started_at, last_started_at
+        )
+        SELECT
+          date(started_at, '+8 hours') AS day,
+          bot_id,
+          COALESCE(room_id, '') AS room_id,
+          purpose,
+          model,
+          ${AGGREGATE_COLUMNS},
+          MIN(started_at) AS first_started_at,
+          MAX(started_at) AS last_started_at
+        FROM model_usage
+        WHERE status != 'pending'
+          AND COALESCE(date(started_at, '+8 hours'), '') != ''
+          AND date(started_at, '+8 hours') < ?
+        GROUP BY day, bot_id, COALESCE(room_id, ''), purpose, model
+        ON CONFLICT(day, bot_id, room_id, purpose, model) DO UPDATE SET
+          calls = model_usage_daily.calls + excluded.calls,
+          succeeded = model_usage_daily.succeeded + excluded.succeeded,
+          failed = model_usage_daily.failed + excluded.failed,
+          cancelled = model_usage_daily.cancelled + excluded.cancelled,
+          pending = model_usage_daily.pending + excluded.pending,
+          unknown = model_usage_daily.unknown + excluded.unknown,
+          reported_calls = model_usage_daily.reported_calls + excluded.reported_calls,
+          unreported_calls = model_usage_daily.unreported_calls + excluded.unreported_calls,
+          input_tokens = model_usage_daily.input_tokens + excluded.input_tokens,
+          input_reported_calls = model_usage_daily.input_reported_calls + excluded.input_reported_calls,
+          output_tokens = model_usage_daily.output_tokens + excluded.output_tokens,
+          total_tokens = model_usage_daily.total_tokens + excluded.total_tokens,
+          cache_hit_tokens = model_usage_daily.cache_hit_tokens + excluded.cache_hit_tokens,
+          cache_miss_tokens = model_usage_daily.cache_miss_tokens + excluded.cache_miss_tokens,
+          cache_known_input_tokens = model_usage_daily.cache_known_input_tokens + excluded.cache_known_input_tokens,
+          reasoning_tokens = model_usage_daily.reasoning_tokens + excluded.reasoning_tokens,
+          reasoning_reported_calls = model_usage_daily.reasoning_reported_calls + excluded.reasoning_reported_calls,
+          priced_calls = model_usage_daily.priced_calls + excluded.priced_calls,
+          cost_min = model_usage_daily.cost_min + excluded.cost_min,
+          cost_max = model_usage_daily.cost_max + excluded.cost_max,
+          latency_ms = model_usage_daily.latency_ms + excluded.latency_ms,
+          timed_calls = model_usage_daily.timed_calls + excluded.timed_calls,
+          historical_calls = model_usage_daily.historical_calls + excluded.historical_calls,
+          first_started_at = MIN(model_usage_daily.first_started_at, excluded.first_started_at),
+          last_started_at = MAX(model_usage_daily.last_started_at, excluded.last_started_at)
+      `).run(cutoffDay);
+      const deleted = Number(this.db.prepare(`
+        DELETE FROM model_usage
+        WHERE status != 'pending'
+          AND COALESCE(date(started_at, '+8 hours'), '') != ''
+          AND date(started_at, '+8 hours') < ?
+      `).run(cutoffDay).changes);
+      this.db.exec('COMMIT');
+      return { rolledUp: deleted, archivePath };
+    } catch (error) {
+      try { this.db.exec('ROLLBACK'); } catch {}
+      throw error;
+    }
+  }
+
+  reclaimFreePages(maxPages = 256, { checkpoint = false } = {}) {
     if (this.closed) return;
     const pages = Math.max(1, Math.min(4096, Math.floor(Number(maxPages) || 256)));
     try { this.db.exec(`PRAGMA incremental_vacuum(${pages})`); } catch {}
+    if (checkpoint) {
+      try { this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch {}
+    }
   }
 
   close() { if (!this.closed) { this.db.close(); this.closed = true; } }
@@ -410,10 +592,89 @@ function rowToRequest(row) {
   };
 }
 
+const DAILY_AGGREGATE_COLUMNS = `
+  COALESCE(SUM(calls), 0) AS calls,
+  COALESCE(SUM(succeeded), 0) AS succeeded,
+  COALESCE(SUM(failed), 0) AS failed,
+  COALESCE(SUM(cancelled), 0) AS cancelled,
+  COALESCE(SUM(pending), 0) AS pending,
+  COALESCE(SUM(unknown), 0) AS unknown,
+  COALESCE(SUM(reported_calls), 0) AS reportedCalls,
+  COALESCE(SUM(unreported_calls), 0) AS unreportedCalls,
+  COALESCE(SUM(input_tokens), 0) AS inputTokens,
+  COALESCE(SUM(input_reported_calls), 0) AS inputReportedCalls,
+  COALESCE(SUM(output_tokens), 0) AS outputTokens,
+  COALESCE(SUM(total_tokens), 0) AS totalTokens,
+  COALESCE(SUM(cache_hit_tokens), 0) AS cacheHitTokens,
+  COALESCE(SUM(cache_miss_tokens), 0) AS cacheMissTokens,
+  COALESCE(SUM(cache_known_input_tokens), 0) AS cacheKnownInputTokens,
+  COALESCE(SUM(reasoning_tokens), 0) AS reasoningTokens,
+  COALESCE(SUM(reasoning_reported_calls), 0) AS reasoningReportedCalls,
+  COALESCE(SUM(priced_calls), 0) AS pricedCalls,
+  COALESCE(SUM(cost_min), 0.0) AS costMin,
+  COALESCE(SUM(cost_max), 0.0) AS costMax,
+  COALESCE(SUM(latency_ms), 0) AS latencyMs,
+  COALESCE(SUM(timed_calls), 0) AS timedCalls,
+  COALESCE(SUM(historical_calls), 0) AS historicalCalls
+`;
+
+function mergeRawTotals(a, b) {
+  if (!a || !a.calls) return rowToTotals(b);
+  if (!b || !b.calls) return rowToTotals(a);
+  return rowToTotals({
+    calls: Number(a.calls || 0) + Number(b.calls || 0),
+    succeeded: Number(a.succeeded || 0) + Number(b.succeeded || 0),
+    failed: Number(a.failed || 0) + Number(b.failed || 0),
+    cancelled: Number(a.cancelled || 0) + Number(b.cancelled || 0),
+    pending: Number(a.pending || 0) + Number(b.pending || 0),
+    unknown: Number(a.unknown || 0) + Number(b.unknown || 0),
+    reportedCalls: Number(a.reportedCalls || 0) + Number(b.reportedCalls || 0),
+    unreportedCalls: Number(a.unreportedCalls || 0) + Number(b.unreportedCalls || 0),
+    inputTokens: Number(a.inputTokens || 0) + Number(b.inputTokens || 0),
+    inputReportedCalls: Number(a.inputReportedCalls || 0) + Number(b.inputReportedCalls || 0),
+    outputTokens: Number(a.outputTokens || 0) + Number(b.outputTokens || 0),
+    totalTokens: Number(a.totalTokens || 0) + Number(b.totalTokens || 0),
+    cacheHitTokens: Number(a.cacheHitTokens || 0) + Number(b.cacheHitTokens || 0),
+    cacheMissTokens: Number(a.cacheMissTokens || 0) + Number(b.cacheMissTokens || 0),
+    cacheKnownInputTokens: Number(a.cacheKnownInputTokens || 0) + Number(b.cacheKnownInputTokens || 0),
+    reasoningTokens: Number(a.reasoningTokens || 0) + Number(b.reasoningTokens || 0),
+    reasoningReportedCalls: Number(a.reasoningReportedCalls || 0) + Number(b.reasoningReportedCalls || 0),
+    pricedCalls: Number(a.pricedCalls || 0) + Number(b.pricedCalls || 0),
+    costMin: Number(a.costMin || 0) + Number(b.costMin || 0),
+    costMax: Number(a.costMax || 0) + Number(b.costMax || 0),
+    latencyMs: Number(a.latencyMs || 0) + Number(b.latencyMs || 0),
+    timedCalls: Number(a.timedCalls || 0) + Number(b.timedCalls || 0),
+    historicalCalls: Number(a.historicalCalls || 0) + Number(b.historicalCalls || 0),
+  });
+}
+
+function mergeGroupedBuckets(liveRows, dailyRows, { mapExtra = null, sortBy = 'totalTokensDesc' } = {}) {
+  const byKey = new Map();
+  for (const row of liveRows || []) {
+    const k = row.key ?? null;
+    byKey.set(k, { key: k, raw: row });
+  }
+  for (const row of dailyRows || []) {
+    const k = row.key ?? null;
+    const prev = byKey.get(k);
+    if (!prev) byKey.set(k, { key: k, raw: row });
+    else byKey.set(k, { key: k, raw: mergeRawTotals(prev.raw, row) });
+  }
+  const out = [...byKey.values()].map(item => ({
+    key: item.key,
+    ...(mapExtra ? mapExtra(item.key) : {}),
+    ...rowToTotals(item.raw),
+  }));
+  if (sortBy === 'keyAsc') out.sort((a, b) => String(a.key || '').localeCompare(String(b.key || '')));
+  else out.sort((a, b) => (b.totalTokens || 0) - (a.totalTokens || 0));
+  return out;
+}
+
 export function readUsage(db, range, { offset = 0, limit = 25, detail = true, roomId, botId, botIds, excludeBotIds } = {}) {
   const empty = { totals: finishUsageTotals(emptyUsageTotals()), purposes: [], models: [], days: [], rooms: [], bots: [], requests: [], offset, limit, hasMore: false, firstRecordAt: null };
   if (!db || !db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_usage'").get()) return empty;
   if (botIds?.length === 0) return empty;
+  const hasDaily = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_usage_daily'").get());
   const cols = new Set(db.prepare('PRAGMA table_info(model_usage)').all().map(c => c.name));
   const optCol = name => (cols.has(name) ? name : `NULL AS ${name}`);
   const allowed = botIds ? ` AND bot_id IN (${botIds.map(() => '?').join(',')})`
@@ -422,29 +683,63 @@ export function readUsage(db, range, { offset = 0, limit = 25, detail = true, ro
   const filterArgs = [...(roomId !== undefined ? [roomId] : []), ...(botId ? [botId] : []), ...(botIds || excludeBotIds || [])];
   const where = 'started_at>=? AND started_at<?' + filter;
   const args = [range.from, range.to, ...filterArgs];
-  const coverage = db.prepare(`SELECT MIN(started_at) AS firstRecordAt FROM model_usage WHERE 1=1${filter}`).get(...filterArgs);
 
-  const totals = rowToTotals(db.prepare(`SELECT ${AGGREGATE_COLUMNS} FROM model_usage WHERE ${where}`).get(...args));
-  const rooms = db.prepare(`SELECT room_id AS key, ${AGGREGATE_COLUMNS} FROM model_usage WHERE ${where} GROUP BY room_id ORDER BY totalTokens DESC`)
-    .all(...args)
-    .map(row => ({ key: row.key ?? null, name: null, kind: null, ...rowToTotals(row) }));
+  const dailyFilter = (roomId !== undefined ? ' AND room_id=?' : '') + (botId ? ' AND bot_id=?' : '') + allowed;
+  const dailyFilterArgs = [...(roomId !== undefined ? [roomId ?? ''] : []), ...(botId ? [botId] : []), ...(botIds || excludeBotIds || [])];
+  const isoToDay = iso => (iso ? new Date(Date.parse(iso) + 8 * 3600_000).toISOString().slice(0, 10) : '');
+  const dailyFrom = range.from ? isoToDay(range.from) : '';
+  const dailyTo = range.to ? isoToDay(new Date(Date.parse(range.to) - 1).toISOString()) : '9999-12-31';
+  const dailyWhere = 'day>=? AND day<=?' + dailyFilter;
+  const dailyArgs = [dailyFrom, dailyTo, ...dailyFilterArgs];
+
+  const liveCoverage = db.prepare(`SELECT MIN(started_at) AS firstRecordAt FROM model_usage WHERE 1=1${filter}`).get(...filterArgs);
+  const dailyCoverage = hasDaily
+    ? db.prepare(`SELECT MIN(first_started_at) AS firstRecordAt FROM model_usage_daily WHERE 1=1${dailyFilter}`).get(...dailyFilterArgs)
+    : null;
+  const firstRecordAt = [liveCoverage?.firstRecordAt, dailyCoverage?.firstRecordAt]
+    .filter(Boolean)
+    .sort()[0] || null;
+  const coverage = { firstRecordAt };
+
+  const liveTotalsRow = db.prepare(`SELECT ${AGGREGATE_COLUMNS} FROM model_usage WHERE ${where}`).get(...args);
+  const dailyTotalsRow = hasDaily
+    ? db.prepare(`SELECT ${DAILY_AGGREGATE_COLUMNS} FROM model_usage_daily WHERE ${dailyWhere}`).get(...dailyArgs)
+    : null;
+  const totals = mergeRawTotals(liveTotalsRow, dailyTotalsRow);
+
+  const liveRooms = db.prepare(`SELECT room_id AS key, ${AGGREGATE_COLUMNS} FROM model_usage WHERE ${where} GROUP BY room_id`).all(...args);
+  const dailyRooms = hasDaily
+    ? db.prepare(`SELECT NULLIF(room_id, '') AS key, ${DAILY_AGGREGATE_COLUMNS} FROM model_usage_daily WHERE ${dailyWhere} GROUP BY room_id`).all(...dailyArgs)
+    : [];
+  const rooms = mergeGroupedBuckets(liveRooms, dailyRooms, { mapExtra: () => ({ name: null, kind: null }) });
 
   if (!detail) return { ...empty, totals, rooms, ...coverage };
 
-  const bots = db.prepare(`SELECT bot_id AS key, ${AGGREGATE_COLUMNS} FROM model_usage WHERE ${where} GROUP BY bot_id ORDER BY totalTokens DESC`)
-    .all(...args)
-    .map(row => ({ key: row.key, name: null, ...rowToTotals(row) }));
-  const purposes = db.prepare(`SELECT purpose AS key, ${AGGREGATE_COLUMNS} FROM model_usage WHERE ${where} GROUP BY purpose ORDER BY totalTokens DESC`)
-    .all(...args)
-    .map(row => ({ key: row.key, ...rowToTotals(row) }));
-  const models = db.prepare(`SELECT model AS key, ${AGGREGATE_COLUMNS} FROM model_usage WHERE ${where} GROUP BY model ORDER BY totalTokens DESC`)
-    .all(...args)
-    .map(row => ({ key: row.key, ...rowToTotals(row) }));
-  const days = db.prepare(`SELECT COALESCE(date(started_at, '+8 hours'), '') AS key, ${AGGREGATE_COLUMNS} FROM model_usage WHERE ${where} GROUP BY key ORDER BY key ASC`)
-    .all(...args)
-    .map(row => ({ key: row.key, ...rowToTotals(row) }));
+  const liveBots = db.prepare(`SELECT bot_id AS key, ${AGGREGATE_COLUMNS} FROM model_usage WHERE ${where} GROUP BY bot_id`).all(...args);
+  const dailyBots = hasDaily
+    ? db.prepare(`SELECT bot_id AS key, ${DAILY_AGGREGATE_COLUMNS} FROM model_usage_daily WHERE ${dailyWhere} GROUP BY bot_id`).all(...dailyArgs)
+    : [];
+  const bots = mergeGroupedBuckets(liveBots, dailyBots, { mapExtra: () => ({ name: null }) });
 
-  const requests = db.prepare(`SELECT
+  const livePurposes = db.prepare(`SELECT purpose AS key, ${AGGREGATE_COLUMNS} FROM model_usage WHERE ${where} GROUP BY purpose`).all(...args);
+  const dailyPurposes = hasDaily
+    ? db.prepare(`SELECT purpose AS key, ${DAILY_AGGREGATE_COLUMNS} FROM model_usage_daily WHERE ${dailyWhere} GROUP BY purpose`).all(...dailyArgs)
+    : [];
+  const purposes = mergeGroupedBuckets(livePurposes, dailyPurposes);
+
+  const liveModels = db.prepare(`SELECT model AS key, ${AGGREGATE_COLUMNS} FROM model_usage WHERE ${where} GROUP BY model`).all(...args);
+  const dailyModels = hasDaily
+    ? db.prepare(`SELECT model AS key, ${DAILY_AGGREGATE_COLUMNS} FROM model_usage_daily WHERE ${dailyWhere} GROUP BY model`).all(...dailyArgs)
+    : [];
+  const models = mergeGroupedBuckets(liveModels, dailyModels);
+
+  const liveDays = db.prepare(`SELECT COALESCE(date(started_at, '+8 hours'), '') AS key, ${AGGREGATE_COLUMNS} FROM model_usage WHERE ${where} GROUP BY key`).all(...args);
+  const dailyDays = hasDaily
+    ? db.prepare(`SELECT day AS key, ${DAILY_AGGREGATE_COLUMNS} FROM model_usage_daily WHERE ${dailyWhere} GROUP BY day`).all(...dailyArgs)
+    : [];
+  const days = mergeGroupedBuckets(liveDays, dailyDays, { sortBy: 'keyAsc' });
+
+  const hotRequests = db.prepare(`SELECT
     id, bot_id, started_at, purpose, model, status, room_id,
     usage_reported, input_tokens, output_tokens, total_tokens,
     cache_hit_tokens, cache_miss_tokens, reasoning_tokens,
@@ -459,6 +754,52 @@ export function readUsage(db, range, { offset = 0, limit = 25, detail = true, ro
     FROM model_usage WHERE ${where} ORDER BY started_at DESC, bot_id, id DESC LIMIT ? OFFSET ?`)
     .all(...args, limit + 1, offset)
     .map(rowToRequest);
+
+  let requests = hotRequests;
+  if (hasDaily && hotRequests.length <= limit) {
+    // Seamlessly paginate into sibling read-only usage-archive.sqlite once hot rows are exhausted!
+    const dbFile = (() => {
+      try { return db.prepare('PRAGMA database_list').all().find(r => r.name === 'main')?.file || ''; }
+      catch { return ''; }
+    })();
+    const archivePath = dbFile ? join(dirname(dbFile), 'usage-archive.sqlite') : '';
+    if (archivePath && existsSync(archivePath)) {
+      let archiveDb;
+      try {
+        archiveDb = new DatabaseSync(archivePath, { readOnly: true });
+        const hotCount = Number(db.prepare(`SELECT COUNT(*) AS cnt FROM model_usage WHERE ${where}`).get(...args)?.cnt || 0);
+        const archiveOffset = Math.max(0, offset - hotCount);
+        const archiveLimit = (limit + 1) - hotRequests.length;
+        if (archiveLimit > 0) {
+          const seenKeys = new Set(hotRequests.map(r => `${r.bot_id}:${r.id}`));
+          // Over-fetch slightly in case a prior interrupted rollup left overlapping rows in both hot & cold DBs.
+          const fetchLimit = archiveLimit + Math.min(hotRequests.length, 64);
+          const coldRows = archiveDb.prepare(`SELECT
+            id, bot_id, started_at, purpose, model, status, room_id,
+            usage_reported, input_tokens, output_tokens, total_tokens,
+            cache_hit_tokens, cache_miss_tokens, reasoning_tokens,
+            cost_min, cost_max, latency_ms, finish_reason,
+            message_count, tool_count, system_chars, tool_def_chars,
+            historical, session_id, run_id, response_id,
+            connection_id, http_status, sent_model, response_model, usage_source,
+            requested_effort, policy_effort, user_requested_effort,
+            sent_effort, sent_effort_source, reasoning_status,
+            turn_kind, prune_stage, requested_speed, sent_speed, reported_speed, speed_reason, error
+            FROM model_usage WHERE ${where} ORDER BY started_at DESC, bot_id, id DESC LIMIT ? OFFSET ?`)
+            .all(...args, fetchLimit, archiveOffset)
+            .map(rowToRequest)
+            .filter(r => {
+              const key = `${r.bot_id}:${r.id}`;
+              if (seenKeys.has(key)) return false;
+              seenKeys.add(key);
+              return true;
+            });
+          requests = [...hotRequests, ...coldRows];
+        }
+      } catch {}
+      finally { try { archiveDb?.close(); } catch {} }
+    }
+  }
 
   return {
     totals,

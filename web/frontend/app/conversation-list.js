@@ -5,7 +5,7 @@ import { collectHubLiveItems, isLegacySupersededHubCard } from './hub-feed.js';
 import { messagePreview, nameOf } from './identity.js';
 import { renderSidebarSpeedBolt } from './inference-speed.js';
 import { stripMarkdown } from './markdown.js';
-import { scheduleVisibilitySnapshot } from './presence.js';
+import { isWindowOccluded, scheduleVisibilitySnapshot } from './presence.js';
 import {
   BOT_MAINTENANCE_ROOM_ID, SUMMON_HUB_ROOM_ID, directRoom, groupRooms, isArchivedRoom,
   isFocusRoom, isShelvedRoom, isSummonHubRoom, roomShelfPolicy, state, ui,
@@ -23,7 +23,7 @@ function roomReadMarkers() {
 }
 function saveRoomReadMarkers() { try { localStorage.setItem('summon:room-read-markers:v1', JSON.stringify({ historyEpoch: ui.historyEpoch ?? null, rooms: ui.readMarkers })); } catch {} }
 export function markCurrentRoomRead() {
-  if (ui.view !== 'chat' || ui.creatingRoom || document.hidden || displayMedia.matches && !ui.mobileRoom || ui.messagesRoomId !== ui.roomId) return;
+  if (ui.view !== 'chat' || ui.creatingRoom || isWindowOccluded() || displayMedia.matches && !ui.mobileRoom || ui.messagesRoomId !== ui.roomId) return;
   const last = ui.messages.at(-1);
   if (!last?.createdAt) return;
   const markers = roomReadMarkers();

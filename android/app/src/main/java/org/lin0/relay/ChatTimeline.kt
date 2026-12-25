@@ -154,7 +154,9 @@ internal fun ChatRoomContext.ObserveTimeline(listState: LazyListState, dragging:
                 if (listState.isScrollInProgress) return@collect
                 val settledKeys = listState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }
                 val visibleMsgs = settledKeys.mapNotNull { byKey[it] }
-                val metas = visibleMsgs.mapNotNull { it.effectiveDeliveryMeta }
+                val metas = visibleMsgs
+                    .flatMap { it.effectiveDeliveryMetas }
+                    .distinctBy { "${it.resultId}:v${it.resultRevision}" }
                 val maxSeq = visibleMsgs.mapNotNull { it.sequence }.maxOrNull()
                 if (metas.isNotEmpty() || (maxSeq != null && maxSeq > 0)) {
                     store.reportVisibilitySnapshot(roomID, lastReadSeq = maxSeq, visibleResults = metas)

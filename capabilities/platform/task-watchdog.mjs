@@ -169,24 +169,30 @@ function cleanupCompleted(manager, room, task, nowMs) {
 
 function auditWaiting(manager, room, task, activeInRoom, nowMs, nowIso) {
   const { platform } = manager;
-  if (activeInRoom.length > 0) return;
-  if (manager.taskHasLiveSessions(task) || manager.taskHasPendingDeliveries(room.id, task) || manager.roomHasPendingTimeWakeup(room.id, task, nowMs)) return;
+  // Wait quietly when explicitly waiting on the user; when waiting on team/external, keep auditing even if another task is active!
+  if (task.waiting_on === 'user') return;
+  if (activeInRoom.length > 0 && task.waiting_on !== 'team' && task.waiting_on !== 'external') return;
+  if ((task.audit_count || 0) >= 1) return;
   const lastMs = Math.max(
     Date.parse(task.last_progress_at || 0) || 0,
     Date.parse(task.updated_at || 0) || 0,
     Date.parse(task.last_audit_at || 0) || 0,
   );
-  if ((task.audit_count || 0) >= 1 || nowMs - lastMs < STALE_WAITING_AUDIT_MS) return;
+  if (nowMs - lastMs < STALE_WAITING_AUDIT_MS) return;
+  if (manager.taskHasLiveSessions(task) || manager.taskHasPendingDeliveries(room.id, task) || manager.roomHasPendingTimeWakeup(room.id, task, nowMs)) return;
   const stewardId = manager.stewardBotId(room, task);
   if (!stewardId) return;
   platform.store.save(taskRecords, { id: task.id, audit_count: 1, last_audit_at: nowIso, updated_at: nowIso });
+  const waitHint = task.waiting_on === 'team'
+    ? '处于等待同伴接手状态超过 15 分钟'
+    : (task.waiting_on === 'external' ? '处于等待外部条件状态超过 15 分钟' : '已搁置在 waiting 超过 15 分钟且无未答确认卡');
   manager.enqueueStewardEvent(room, stewardId, {
     id: keyOf('task.audit', task.id, task.revision, 'waiting', nowMs),
     type: 'task.audit',
     task_id: task.id,
     task_title: task.title,
     revision: task.revision,
-    guidance: `搁置目标收口提醒：本群已无其他活跃任务，但目标「${task.title}」（task_id: ${task.id.slice(0, 8)}）已搁置在 waiting 超过 15 分钟且无未答确认卡。若已收官或不再需要，请调用 summon_update_task(task_id:"${task.id.slice(0, 8)}", clear:true) 清理；若仍需继续请推进或告知用户。`,
+    guidance: `搁置目标收口提醒：目标「${task.title}」（task_id: ${task.id.slice(0, 8)}）${waitHint}。若已收官或不再需要，请调用 summon_update_task(task_id:"${task.id.slice(0, 8)}", clear:true) 清理；若仍需继续请推进或告知用户。`,
   });
   notifyTaskState(platform, room.id, task.id);
 }
@@ -288,11 +294,25 @@ export function checkTaskWatchdog(manager, rows, nowMs, nowIso) {
       auditSilentRunningSessions(manager, task, nowMs);
     }
 
+    // Short-circuit idle waiting tasks BEFORE hitting listOpenPrompts every 500ms!
+    if (task.status === 'waiting') {
+      if (task.waiting_on === 'user') continue;
+      if ((task.audit_count || 0) >= 1) continue;
+      const lastWaitingMs = Math.max(
+        Date.parse(task.last_progress_at || 0) || 0,
+        Date.parse(task.updated_at || 0) || 0,
+        Date.parse(task.last_audit_at || 0) || 0,
+      );
+      if (nowMs - lastWaitingMs < STALE_WAITING_AUDIT_MS) continue;
+    }
+
     if (!roomOpenPromptsCache.has(room.id)) {
       roomOpenPromptsCache.set(room.id, platform.room?.listOpenPrompts?.(room.id) || []);
     }
-    // If the room has an unanswered user prompt, wait patiently for the user instead of auditing
-    if (roomOpenPromptsCache.get(room.id).length > 0) continue;
+    // Match open user prompts scoped to this task (or room-wide unlinked prompts) so a prompt for Task A
+    // never silences auditing for an independent Task B waiting on team/external!
+    const blockingPrompts = roomOpenPromptsCache.get(room.id).filter(p => !p.task_id || p.task_id === task.id);
+    if (blockingPrompts.length > 0) continue;
 
     if (!roomActivitiesCache.has(room.id)) roomActivitiesCache.set(room.id, platform.runtime.roomActivities?.(room.id) || []);
     if (!roomTasksCache.has(room.id)) roomTasksCache.set(room.id, manager.rawForRoom(room.id));

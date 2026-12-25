@@ -47,31 +47,18 @@ export function clearTasks(manager, roomId, existing, actor) {
   return { room_id: roomId, cleared: true, cleared_count: clearable.length, task: null };
 }
 
-// Both paths run inside the tool's transaction. A later validation failure must undo consumption.
+// Soft lock: unlock prior gate when explicit release_message_id is approved; never block creating another task.
 export function releasePriorGate(manager, args, roomId, actor) {
-  if (actor.kind !== 'bot' || args.intent === 'inquiry') return null;
+  if (actor.kind !== 'bot' || args.intent === 'inquiry' || !args.release_message_id) return null;
   const locked = manager.findLockedGateForRoom(roomId);
   if (!locked) return null;
-  if (!args.release_message_id) {
-    reject('gate_locked', `目标「${locked.title}」已命中用户确认门禁，正在等待用户验收放行，暂不可开启下一阶段执行任务（如用户已在群内明确放行，请附带 release_message_id）。`, 409, { gate_id: locked.gate?.gate_id });
-  }
   const check = manager.consumeAndUnlockGateInTx({ roomId, task: locked, releaseMessageId: args.release_message_id, actor });
-  if (!check.approved) {
-    reject('gate_locked', `目标「${locked.title}」的阶段门禁核验未通过（${check.reason}），暂不可开启下一阶段执行任务。`, 409, { gate_id: locked.gate?.gate_id, reason_code: check.code });
-  }
-  return check.idempotent ? null : locked.id;
+  return check.approved && !check.idempotent ? locked.id : null;
 }
 
 export function releaseExistingGate(manager, args, roomId, existing, actor) {
   const check = manager.consumeAndUnlockGateInTx({ roomId, task: existing, releaseMessageId: args.release_message_id, actor });
-  if (!check.approved) {
-    reject('gate_locked', `目标「${existing.title}」的阶段门禁放行核验未通过：${check.reason}`, 409, {
-      gate_id: existing.gate.gate_id,
-      goal_revision: existing.goal_revision || 1,
-      reason_code: check.code,
-    });
-  }
-  return check.idempotent ? null : existing.id;
+  return check.approved && !check.idempotent ? existing.id : null;
 }
 
 export function taskDetails(manager, args, room, actor, existing) {
@@ -282,7 +269,7 @@ function mergeRejectedRoutes(existingRoutes, existingWithdrawn, incomingRoutes, 
 export function taskChange({ args, existing, details, plan, actor, roomId, nowIso, appendMilestone }) {
   const isCreating = !existing;
   const { title, done_criteria, owner_bot_id, origin_message_id, goal_origin_message_id, trigger_message_id, original_request_snapshot, original_request_gap } = details;
-  const { intent, steps, status, waiting_reason } = plan;
+  const { intent, steps, status, waiting_reason, waiting_on } = plan;
   const live_summary = args.live_summary !== undefined
     ? cleanText(args.live_summary, 140)
     : (existing?.live_summary || '');
@@ -367,6 +354,7 @@ export function taskChange({ args, existing, details, plan, actor, roomId, nowIs
           ? { ...existing.alert, resolved: true, resolved_at: nowIso }
           : (existing?.alert ?? null)),
     waiting_reason,
+    ...(waiting_on ? { waiting_on } : { waiting_on: null }),
     audit_count: substantiveChange ? 0 : (existing?.audit_count ?? 0),
     last_audit_at: substantiveChange ? null : (existing?.last_audit_at ?? null),
     stalled: substantiveChange ? false : (existing?.stalled ?? false),
@@ -380,65 +368,124 @@ export function taskChange({ args, existing, details, plan, actor, roomId, nowIs
   return { record, goalScopeChanged };
 }
 
-function recordFeedback(platform, existing, saved, goalScopeChanged, args = {}) {
+function verifyUserMessageForTask(platform, userMessageId, saved) {
+  if (!userMessageId) return null;
+  const msg = platform.room?.getMessage?.(userMessageId) || platform.store?.get?.('messages', userMessageId);
+  if (!msg || msg.senderId !== 'user' || msg.delegatedBy || msg.roomId !== saved.room_id) return null;
+  // Structural replyTo conflict guard: if the user explicitly replied to a message/delivery belonging to a DIFFERENT task,
+  // never misattribute that reply to this task! (When there is no replyTo or no conflicting taskId, leave semantic judgment to AI.)
+  if (msg.replyTo) {
+    const replied = platform.room?.getMessage?.(msg.replyTo) || platform.store?.get?.('messages', msg.replyTo);
+    if (replied?.taskId && replied.taskId !== saved.id) return null;
+    const replyMetas = [
+      ...(Array.isArray(replied?.delivery_metas) ? replied.delivery_metas : []),
+      ...(replied?.delivery_meta ? [replied.delivery_meta] : []),
+      ...(replied?.card?.delivery_meta ? [replied.card.delivery_meta] : []),
+    ].filter(m => m?.result_id);
+    if (replyMetas.length && platform.store?.list) {
+      const allDelivs = platform.store.list('delivery-results') || [];
+      const linkedTaskIds = new Set();
+      for (const m of replyMetas) {
+        const hit = allDelivs.find(r =>
+          r && r.room_id === saved.room_id && r.result_id === m.result_id
+          && (Number(r.result_revision) || 1) === (Number(m.result_revision) || 1),
+        );
+        if (hit?.task_id) linkedTaskIds.add(hit.task_id);
+      }
+      if (linkedTaskIds.size > 0 && !linkedTaskIds.has(saved.id)) return null;
+    }
+  }
+  return msg;
+}
+
+function recordFeedback(platform, existing, saved, goalScopeChanged, args = {}, actor = null) {
   const { status, goal_revision } = saved;
-  const rejectReason = cleanText(args.rejection_reason || args.reopen_reason || '', 320);
+  const explicitRejectReason = cleanText(args.rejection_reason || '', 320);
+  const reopenOnlyReason = cleanText(args.reopen_reason || '', 320);
   const rejectedVersion = typeof args.rejected_artifact_version === 'string' && args.rejected_artifact_version.trim()
     ? cleanText(args.rejected_artifact_version, 64)
     : null;
   const userMessageId = args.user_message_id ? idOf(args.user_message_id, 'event') : null;
+  const verifiedUserMsg = verifyUserMessageForTask(platform, userMessageId, saved);
 
-  if (rejectReason || rejectedVersion) {
+  // Strictly separate continuation reopen (`reopen_reason`) from real rejection (`rejection_reason` / `rejected_artifact_version`).
+  // Never fabricate `actor_id: 'user'` or negative user rejection from bot self-rework!
+  if (explicitRejectReason || rejectedVersion) {
     const priorGoalRev = Number.isSafeInteger(existing?.goal_revision)
       ? existing.goal_revision
       : Math.max(1, (goal_revision || 1) - 1);
     const effectiveRejectedVersion = rejectedVersion || `g${priorGoalRev}`;
-    // P4.4: Explicit artifact/direction rejection reopens affected decisions and binds feedback to the rejected (prior) version
+    const isVerifiedUser = Boolean(verifiedUserMsg);
     try {
       platform.cognitionStore?.recordWorkCaseFeedback?.(saved.id, {
         aspect: 'direction',
-        polarity: 'negative',
-        summary: rejectReason || `版本 ${effectiveRejectedVersion} 被否决，重开相关选择`,
-        source_kind: userMessageId ? 'user_message' : 'user_action',
-        source_id: userMessageId || `reopen:${saved.id}:${effectiveRejectedVersion}`,
+        polarity: isVerifiedUser ? 'negative' : 'correction',
+        summary: explicitRejectReason || `版本 ${effectiveRejectedVersion} 需返修调整`,
+        source_kind: isVerifiedUser ? 'user_message' : 'bot_review',
+        source_id: verifiedUserMsg?.id || `rework:${saved.id}:${effectiveRejectedVersion}`,
+        actor_id: isVerifiedUser ? 'user' : (actor?.id || 'bot'),
         artifact_version: effectiveRejectedVersion,
-        rejection_reason: rejectReason || null,
+        rejection_reason: isVerifiedUser ? (explicitRejectReason || null) : null,
         usability_status: 'needs_rework',
-        user_message_id: userMessageId,
+        user_message_id: verifiedUserMsg?.id || null,
       });
     } catch {}
-    try {
-      platform.cognitionStore?.reopenDecisionsForGoal?.({
-        roomId: saved.room_id,
-        goalId: saved.id,
-        reason: rejectReason || `版本 ${effectiveRejectedVersion} 被否决`,
-        artifactVersion: effectiveRejectedVersion,
-        userMessageId,
-      });
-    } catch {}
+    if (isVerifiedUser) {
+      try {
+        platform.cognitionStore?.reopenDecisionsForGoal?.({
+          roomId: saved.room_id,
+          goalId: saved.id,
+          reason: explicitRejectReason || `版本 ${effectiveRejectedVersion} 被否决`,
+          artifactVersion: effectiveRejectedVersion,
+          userMessageId: verifiedUserMsg.id,
+          actor: { kind: 'user', id: 'user' },
+        });
+      } catch {}
+    }
     if (rejectedVersion && platform.cognitionStore?.markResultConfirmed) {
       try {
-        // #11: NEVER blindly reject the latest delivery when a non-numeric label (e.g. "蓝色那版") is passed (could overwrite a newer accepted version!).
-        // Only update delivery-results on an explicit numeric version (v2 / 2) OR a unique title/summary match.
-        const parsedMatch = /^v?(\d+)$/i.exec(rejectedVersion.trim());
-        let revNum = parsedMatch ? Number(parsedMatch[1]) : null;
-        const resultId = `task:${saved.id}`;
-        if (!revNum && platform.store) {
-          const needle = rejectedVersion.trim().toLowerCase();
-          const labelMatches = (platform.store.list('delivery-results') || [])
-            .filter(r => r && r.room_id === saved.room_id && r.result_id === resultId
-              && (String(r.title || '').toLowerCase().includes(needle) || String(r.summary || '').toLowerCase().includes(needle)));
-          if (labelMatches.length === 1) revNum = Number(labelMatches[0].result_revision) || null;
+        const needleRaw = rejectedVersion.trim();
+        const parsedMatch = /^v?(\d+)$/i.exec(needleRaw);
+        const revNum = parsedMatch ? Number(parsedMatch[1]) : null;
+        const roomDelivs = (platform.store?.list?.('delivery-results') || [])
+          .filter(r => r && r.room_id === saved.room_id && (
+            r.task_id === saved.id
+            || String(r.result_id || '').startsWith(`task_artifact:${saved.id}`)
+            || r.result_id === `task:${saved.id}`
+          ));
+        let matched = null;
+        // Exact result_id match first (e.g., task_artifact:<id>:<name>:v2 or exact result_id)
+        const exactById = roomDelivs.filter(r => r.result_id === needleRaw || `${r.result_id}:v${r.result_revision}` === needleRaw);
+        if (exactById.length === 1) {
+          matched = exactById[0];
+        } else if (revNum) {
+          // Only match numeric version when unambiguous (preferring artifact records; never blindly picking first on collision!)
+          const artifactHits = roomDelivs.filter(r =>
+            String(r.result_id || '').startsWith('task_artifact:') && Number(r.result_revision) === revNum,
+          );
+          if (artifactHits.length === 1) {
+            matched = artifactHits[0];
+          } else if (artifactHits.length === 0) {
+            const legacyHits = roomDelivs.filter(r => Number(r.result_revision) === revNum);
+            if (legacyHits.length === 1) matched = legacyHits[0];
+          }
+        } else if (roomDelivs.length) {
+          const needle = needleRaw.toLowerCase();
+          const labelMatches = roomDelivs.filter(r =>
+            String(r.title || '').toLowerCase().includes(needle) || String(r.summary || '').toLowerCase().includes(needle));
+          if (labelMatches.length === 1) matched = labelMatches[0];
         }
-        if (Number.isSafeInteger(revNum) && revNum > 0) {
+        if (matched) {
           platform.cognitionStore.markResultConfirmed({
-            result_id: resultId,
-            result_revision: revNum,
+            result_id: matched.result_id,
+            result_revision: Number(matched.result_revision) || 1,
             room_id: saved.room_id,
             task_id: saved.id,
-            adopted_state: 'rejected',
-            rejection_reason: rejectReason || '用户否决此版本',
-            user_message_id: userMessageId,
+            adopted_state: isVerifiedUser ? 'rejected' : 'needs_revision',
+            rejection_reason: explicitRejectReason || '需返修此版本',
+            user_message_id: verifiedUserMsg?.id || null,
+            confirmed_by_user: isVerifiedUser,
+            actor_id: isVerifiedUser ? 'user' : (actor?.id || 'bot'),
           });
         }
       } catch {}
@@ -446,16 +493,78 @@ function recordFeedback(platform, existing, saved, goalScopeChanged, args = {}) 
     return;
   }
 
+  if (reopenOnlyReason) {
+    // Pure continuation/iteration reopen: record neutral progression with true author, never poisoning decisions as user rejection!
+    try {
+      platform.cognitionStore?.recordWorkCaseFeedback?.(saved.id, {
+        aspect: 'scope',
+        polarity: 'neutral',
+        summary: `继续迭代（g${goal_revision}）：${reopenOnlyReason}`,
+        source_kind: verifiedUserMsg ? 'user_message' : 'task_reopen',
+        source_id: verifiedUserMsg?.id || `continue:${saved.id}:g${goal_revision}`,
+        actor_id: verifiedUserMsg ? 'user' : (actor?.id || 'bot'),
+        user_message_id: verifiedUserMsg?.id || null,
+      });
+    } catch {}
+    return;
+  }
+
   const postCompletionAdoption = status === 'completed' && existing?.status === 'completed' && args.user_adopted === true && Boolean(userMessageId);
   if (status === 'completed' && (existing?.status !== 'completed' || postCompletionAdoption)) {
-    // #21: Verify user_message_id actually belongs to a direct user message (not a delegated proxy) in this room before recording 'adopted'!
-    const verifiedUserMsg = args.user_adopted === true && userMessageId
-      ? (() => {
-          const msg = platform.room?.getMessage?.(userMessageId) || platform.store?.get?.('messages', userMessageId);
-          return (msg && msg.senderId === 'user' && !msg.delegatedBy && msg.roomId === saved.room_id) ? msg : null;
-        })()
-      : null;
-    const explicitAdoption = Boolean(verifiedUserMsg);
+    // #21 & #08: Verify user_message_id belongs to a direct user message in this room without structural replyTo task conflict,
+    // AND resolve the exact delivered version BEFORE recording 'adopted' on the work case!
+    const adoptionUserMsg = args.user_adopted === true ? verifyUserMessageForTask(platform, userMessageId, saved) : null;
+    if (postCompletionAdoption && !adoptionUserMsg) return;
+
+    const defaultResultId = `task:${saved.id}`;
+    const savedGoalRev = saved.goal_revision || 1;
+    const existingDeliveries = (platform.store?.list?.('delivery-results') || [])
+      .filter(r => r && r.room_id === saved.room_id && (r.task_id === saved.id || (!r.task_id && r.result_id === defaultResultId)));
+    const sent = d => d?.status === 'delivered' || d?.status === 'displayed';
+    const isDeliveredRecord = r => Boolean(r.delivered_at || (Array.isArray(r.deliveries) && r.deliveries.some(sent)));
+    const deliveredInMessage = (r, msgId) => Boolean(
+      msgId && Array.isArray(r.deliveries) && r.deliveries.some(d => sent(d) && d.message_id === msgId),
+    );
+
+    let matchedRecord = null;
+    let deliveryConflict = false;
+    if (adoptionUserMsg) {
+      if (adoptionUserMsg.replyTo) {
+        const byReplyDelivery = existingDeliveries.filter(r =>
+          deliveredInMessage(r, adoptionUserMsg.replyTo)
+          && (r.goal_revision == null || Number(r.goal_revision) === savedGoalRev),
+        );
+        if (byReplyDelivery.length === 1) {
+          matchedRecord = byReplyDelivery[0];
+        } else if (byReplyDelivery.length === 0) {
+          const repliedMsg = platform.room?.getMessage?.(adoptionUserMsg.replyTo)
+            || platform.store?.get?.('messages', adoptionUserMsg.replyTo);
+          const replyMeta = repliedMsg?.delivery_meta || repliedMsg?.card?.delivery_meta || null;
+          if (replyMeta?.result_id) {
+            const revNum = Number(replyMeta.result_revision) || 1;
+            const candidate = existingDeliveries.find(r =>
+              r.result_id === replyMeta.result_id
+              && (Number(r.result_revision) || 1) === revNum
+              && r.task_id === saved.id
+              && (r.goal_revision == null || Number(r.goal_revision) === savedGoalRev)
+              && isDeliveredRecord(r)
+              && !r.deliveries?.some(d => d?.message_id === adoptionUserMsg.replyTo && !sent(d)),
+            );
+            if (candidate) matchedRecord = candidate;
+            else deliveryConflict = true;
+          }
+        }
+      } else {
+        const delivered = existingDeliveries.filter(r =>
+          isDeliveredRecord(r) && (r.goal_revision == null || Number(r.goal_revision) === savedGoalRev),
+        );
+        if (delivered.length === 1) {
+          matchedRecord = delivered[0];
+        }
+      }
+    }
+
+    const explicitAdoption = Boolean(adoptionUserMsg && !deliveryConflict && (matchedRecord || existingDeliveries.length === 0));
     if (postCompletionAdoption && !explicitAdoption) return;
     try {
       platform.cognitionStore?.recordWorkCaseFeedback?.(saved.id, {
@@ -463,83 +572,38 @@ function recordFeedback(platform, existing, saved, goalScopeChanged, args = {}) 
         polarity: explicitAdoption ? 'positive' : 'unknown',
         summary: explicitAdoption ? `任务「${saved.title}」已交付并获用户明确采纳` : `任务「${saved.title}」已执行完结交付`,
         source_kind: explicitAdoption ? 'user_message' : 'engine_receipt',
-        source_id: explicitAdoption ? verifiedUserMsg.id : `task_done:${saved.id}:r${saved.revision}`,
-        user_message_id: explicitAdoption ? verifiedUserMsg.id : null,
+        source_id: explicitAdoption ? adoptionUserMsg.id : `task_done:${saved.id}:r${saved.revision}`,
+        actor_id: explicitAdoption ? 'user' : (actor?.id || 'bot'),
+        user_message_id: explicitAdoption ? adoptionUserMsg.id : null,
         usability_status: explicitAdoption ? 'adopted' : 'delivered',
       });
     } catch {}
-    if (explicitAdoption && platform.cognitionStore?.markResultConfirmed) {
+    if (explicitAdoption && matchedRecord && platform.cognitionStore?.markResultConfirmed) {
       try {
-        const defaultResultId = `task:${saved.id}`;
-        const savedGoalRev = saved.goal_revision || 1;
-        const existingDeliveries = (platform.store?.list?.('delivery-results') || [])
-          .filter(r => r && r.room_id === saved.room_id && (r.task_id === saved.id || (!r.task_id && r.result_id === defaultResultId)));
-
-        const sent = d => d?.status === 'delivered' || d?.status === 'displayed';
-        const isDeliveredRecord = r => Boolean(r.delivered_at || (Array.isArray(r.deliveries) && r.deliveries.some(sent)));
-        const deliveredInMessage = (r, msgId) => Boolean(
-          msgId && Array.isArray(r.deliveries) && r.deliveries.some(d => sent(d) && d.message_id === msgId),
-        );
-
-        // Priority 1: follow verifiedUserMsg.replyTo to locate the EXACT delivered version for THIS task (never reassign Task A's delivery to Task B!)
-        let matchedRecord = null;
-        if (verifiedUserMsg.replyTo) {
-          const byReplyDelivery = existingDeliveries.filter(r =>
-            deliveredInMessage(r, verifiedUserMsg.replyTo)
-            && (r.goal_revision == null || Number(r.goal_revision) === savedGoalRev),
-          );
-          if (byReplyDelivery.length === 1) {
-            matchedRecord = byReplyDelivery[0];
-          } else if (byReplyDelivery.length === 0) {
-            const repliedMsg = platform.room?.getMessage?.(verifiedUserMsg.replyTo)
-              || platform.store?.get?.('messages', verifiedUserMsg.replyTo);
-            const replyMeta = repliedMsg?.delivery_meta || repliedMsg?.card?.delivery_meta || null;
-            if (replyMeta?.result_id) {
-              const revNum = Number(replyMeta.result_revision) || 1;
-              const candidate = existingDeliveries.find(r =>
-                r.result_id === replyMeta.result_id
-                && (Number(r.result_revision) || 1) === revNum
-                && r.task_id === saved.id
-                && (r.goal_revision == null || Number(r.goal_revision) === savedGoalRev)
-                && isDeliveredRecord(r)
-                && !r.deliveries?.some(d => d?.message_id === verifiedUserMsg.replyTo && !sent(d)),
-              );
-              if (candidate) matchedRecord = candidate;
-            }
-          }
-        } else {
-          // Priority 2: when not replying to a specific message, ONLY adopt if strictly 1 delivered version exists for this task (never guess across multiple versions or stamp unsent V3!)
-          const delivered = existingDeliveries.filter(r =>
-            isDeliveredRecord(r) && (r.goal_revision == null || Number(r.goal_revision) === savedGoalRev),
-          );
-          if (delivered.length === 1) {
-            matchedRecord = delivered[0];
-          }
-        }
-
-        // Only confirm an already-verified existing delivery record; NEVER fabricate or overwrite ownership via registerDeliveryResult!
-        if (matchedRecord) {
-          platform.cognitionStore.markResultConfirmed({
-            user_id: 'user',
-            result_id: matchedRecord.result_id,
-            result_revision: Number(matchedRecord.result_revision) || 1,
-            task_id: matchedRecord.task_id || saved.id,
-            goal_revision: matchedRecord.goal_revision ?? savedGoalRev,
-            adopted_state: 'adopted',
-            user_message_id: verifiedUserMsg.id,
-          });
-        }
+        platform.cognitionStore.markResultConfirmed({
+          user_id: 'user',
+          result_id: matchedRecord.result_id,
+          result_revision: Number(matchedRecord.result_revision) || 1,
+          task_id: matchedRecord.task_id || saved.id,
+          goal_revision: matchedRecord.goal_revision ?? savedGoalRev,
+          adopted_state: 'adopted',
+          user_message_id: adoptionUserMsg.id,
+          confirmed_by_user: true,
+          actor_id: 'user',
+        });
       } catch {}
     }
   } else if (goalScopeChanged && existing) {
-    // Record substantive scope revision signal on the work case for the learning loop
+    // Record substantive scope revision signal with true actor attribution (never hardcoded user_action for bots!)
+    const isUser = actor?.kind === 'user';
     try {
       platform.cognitionStore?.recordWorkCaseFeedback?.(saved.id, {
         aspect: 'scope',
         polarity: 'correction',
         summary: `目标范围调整至 g${goal_revision}：${saved.title}`,
-        source_kind: 'user_action',
+        source_kind: isUser ? 'user_action' : 'bot_update',
         source_id: `goal_rev:${saved.id}:g${goal_revision}`,
+        actor_id: isUser ? 'user' : (actor?.id || 'bot'),
       });
     } catch {}
   }
@@ -566,7 +630,7 @@ function completeTask(manager, saved, existing) {
   }
 }
 
-export function notifyTaskChange(manager, saved, existing, goalScopeChanged, unlockedPriorGateTaskId, args = {}) {
+export function notifyTaskChange(manager, saved, existing, goalScopeChanged, unlockedPriorGateTaskId, args = {}, actor = null) {
   const { platform } = manager;
   const { room_id: roomId, status } = saved;
   const isCreating = !existing;
@@ -578,7 +642,7 @@ export function notifyTaskChange(manager, saved, existing, goalScopeChanged, unl
   if (unlockedPriorGateTaskId) {
     try { platform.room?.closeTaskPrompts?.(roomId, unlockedPriorGateTaskId, { reason: '用户已在对话中确认放行' }); } catch {}
   }
-  recordFeedback(platform, existing, saved, goalScopeChanged, args);
+  recordFeedback(platform, existing, saved, goalScopeChanged, args, actor);
   if (status === 'completed') completeTask(manager, saved, existing);
   else {
     if (isCreating || goalScopeChanged) {

@@ -33,12 +33,18 @@ export function assertCanStart(executions, target, context) {
     const roomEpoch = executions.platform.deliveries?.roomStopEpoch?.(liveRoomId) ?? 0;
     if (liveSession.stop_epoch < roomEpoch) reject('stop_epoch_stale', 'Room was stopped before submission', 409);
   }
-  if (liveSession?.task_id && Number.isSafeInteger(liveSession?.goal_revision)) {
+  const notices = [];
+  const expectedGoalRev = Number.isSafeInteger(liveSession?.requested_goal_revision)
+    ? liveSession.requested_goal_revision
+    : (Number.isSafeInteger(liveSession?.goal_revision) ? liveSession.goal_revision : null);
+  if (liveSession?.task_id && expectedGoalRev != null) {
     const liveTask = executions.platform.tasks?.get?.(liveSession.task_id);
-    if (liveTask && (liveTask.goal_revision || 1) > liveSession.goal_revision) {
-      reject('goal_revision_stale', `目标范围已更新至 g${liveTask.goal_revision}（会话原版本为 g${liveSession.goal_revision}），拒绝沿用旧版本启动。`, 409, {
-        expected_goal_revision: liveSession.goal_revision,
+    if (liveTask && (liveTask.goal_revision || 1) > expectedGoalRev) {
+      notices.push({
+        code: 'goal_revision_stale',
+        expected_goal_revision: expectedGoalRev,
         live_goal_revision: liveTask.goal_revision,
+        message: `软提醒：目标范围已更新至 g${liveTask.goal_revision}（请求原版本为 g${expectedGoalRev}），请核对最新目标原话。`,
       });
     }
   }
@@ -54,12 +60,12 @@ export function assertCanStart(executions, target, context) {
       stopEpoch: Number.isSafeInteger(liveSession.stop_epoch) ? liveSession.stop_epoch : null,
       liveStopEpoch: liveRoomId ? (executions.platform.deliveries?.roomStopEpoch?.(liveRoomId) ?? 0) : null,
     });
-    if (boundary && !boundary.allowed) {
-      reject(boundary.code || 'proposal_review_pending', boundary.reason, 409, boundary);
+    if (boundary && !boundary.allowed && boundary.code === 'stop_epoch_stale') {
+      reject(boundary.code, boundary.reason, 409, boundary);
     }
-    return boundary?.notices || [];
+    if (boundary?.notices?.length) notices.push(...boundary.notices);
   }
-  return [];
+  return notices;
 }
 
 export function prepareEngineInput(executions, session, args) {
@@ -159,7 +165,16 @@ export function withSessionResources(executions, prepared, matBatch, context) {
       if (refCases.length || refCounters.length) {
         const refSummary = [
           ...refCounters.slice(0, 3).map(c => `[反例参考 ${c.origin?.room_name || c.origin?.room_id || '全局'}] ${c.subject}: ${c.proposition}`),
-          ...refCases.slice(0, 3).map(rc => `[历史案例参考 ${rc.origin?.room_name || rc.room_id || '跨群'}#${String(rc.id || '').slice(0, 8)}] ${rc.title}（${rc.terminal_status || rc.usability_status || 'ref'}${rc.rejected_versions?.length ? `，含 ${rc.rejected_versions.length} 条历史否决记录` : ''}）`),
+          ...refCases.slice(0, 3).map(rc => {
+            const userRej = (rc.rejected_versions || []).filter(rv => rv?.source_kind !== 'bot_review').length;
+            const botRework = (rc.bot_rework_notes || []).length + (rc.rejected_versions || []).filter(rv => rv?.source_kind === 'bot_review').length;
+            const tags = [
+              rc.terminal_status || rc.usability_status || 'ref',
+              ...(userRej ? [`含 ${userRej} 条用户否决记录`] : []),
+              ...(botRework ? [`含 ${botRework} 条自检返修记录`] : []),
+            ].join('，');
+            return `[历史案例参考 ${rc.origin?.room_name || rc.room_id || '跨群'}#${String(rc.id || '').slice(0, 8)}] ${rc.title}（${tags}）`;
+          }),
         ];
         handoffLines.push(`- 可查阅的历史案例与反例参考（use:"reference"，非本目标自动禁令，须结合本群环境与版本独立判断，详情见快照或认知查询通道）：${refSummary.join('；')}`);
       }

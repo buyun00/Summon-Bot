@@ -78,7 +78,7 @@ test('chat timeline keeps room, message, quote and paging anchors independent', 
   ordered(chat, '.task(id: roomID)', 'await store.selectRoom(roomID)', 'store.ensureRoomActive(roomID)', 'store.deactivateRoom(roomID)');
   assert.ok(chat.includes('chatScrollTimeline.id(roomID)'));
   ordered(body(chat, 'func timelineRow('), '$0 >= 300', '(0...120).contains($0)', 'lastBotByTask[tid] == message.id', '.id(message.stableListID)');
-  ordered(body(chat, 'var timelineRows:'), 'id: \\.element.stableListID', '.onScrollVisibilityChange(threshold: 0.3)', 'if isVisible, let meta', 'store.noteVisibleDeliveryResult');
+  ordered(body(chat, 'var timelineRows:'), 'id: \\.element.stableListID', '.onScrollVisibilityChange(threshold: 0.3)', 'for meta in item.element.effectiveDeliveryMetas', 'store.noteVisibleDeliveryResult');
   ordered(chat, 'await store.loadRoom(roomID, older: true)', 'gesture == scrollGesture, !nearBottom', 'proxy.scrollTo(first, anchor: .top)');
   ordered(chat, '.onChange(of: quoteScrollID)', 'nearBottom = false', 'proxy.scrollTo(id, anchor: .center)', 'quoteScrollID = nil');
 });

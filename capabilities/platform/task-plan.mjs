@@ -5,7 +5,8 @@ import { cleanText } from './task-display.mjs';
 const TASK_STATUSES = new Set(['active', 'waiting', 'completed', 'cancelled']);
 const TASK_INTENTS = new Set(['inquiry', 'execute']);
 const STEP_STATUSES = new Set(['pending', 'in_progress', 'waiting', 'done', 'blocked', 'skipped']);
-export const MAX_STAGES = 12;
+const WAITING_ON_VALUES = new Set(['user', 'team', 'external']);
+export const MAX_STAGES = 64;
 
 export function normalizeIntent(value, fallback = 'inquiry') {
   return TASK_INTENTS.has(value) ? value : fallback;
@@ -81,8 +82,8 @@ function upsertSteps(existingSteps, incomingSteps, roomMembers, nowIso, memberNa
   let next;
 
   if (replace) {
-    if (!incomingSteps.length || incomingSteps.length > MAX_STAGES) {
-      reject('invalid_task', `Task steps must contain 1 to ${MAX_STAGES} items（长期项目请按里程碑结案后新建下阶段目标）`);
+    if (!incomingSteps.length) {
+      reject('invalid_task', 'Task steps cannot be empty when replace_steps is true');
     }
     const seen = new Set();
     next = incomingSteps.map((raw, idx) => {
@@ -99,9 +100,6 @@ function upsertSteps(existingSteps, incomingSteps, roomMembers, nowIso, memberNa
       if (matchIdx >= 0) {
         next[matchIdx] = normalizeStep(raw, matchIdx, roomMembers, nowIso, next[matchIdx], memberNameMap);
         continue;
-      }
-      if (next.length >= MAX_STAGES) {
-        reject('invalid_task', `Task cannot exceed ${MAX_STAGES} macro stages（请将已完成阶段收口结案，为下一里程碑新建目标）`);
       }
       const existingIds = new Set(next.map(s => s.id));
       const added = normalizeStep(raw, next.length, roomMembers, nowIso, null, memberNameMap);
@@ -195,6 +193,10 @@ function deriveStatus(explicitStatus, steps, existingStatus = null, stepsChanged
   if (explicitStatus === 'waiting') return 'waiting';
   // Explicit active / reopen MUST win over allClosed so reopening a completed task never auto-closes it.
   if (explicitStatus === 'active') return 'active';
+  // Preserve existing terminal status ('completed' / 'cancelled') on metadata-only edits even when incomplete steps were preserved!
+  if ((existingStatus === 'completed' || existingStatus === 'cancelled') && !stepsChangedToActive) {
+    return existingStatus;
+  }
   const hasActionable = steps.some(s => s.status === 'in_progress' || s.status === 'pending');
   const hasWaiting = steps.some(s => s.status === 'waiting' || s.status === 'blocked');
   const allClosed = steps.length > 0 && steps.every(s => s.status === 'done' || s.status === 'skipped');
@@ -247,12 +249,14 @@ export function taskPlan(args, existing, options) {
   const { actor, nowIso, hasLiveSessions } = options;
   const prevGoalRevision = existing?.goal_revision || 1;
   let gate = existing?.gate ?? null;
+  const softNotices = [];
   const gateNewlyLocked = Boolean(args.gate && typeof args.gate === 'object' && args.gate.locked === true && !existing?.gate?.locked);
   if (args.gate !== undefined) {
     if (existing?.gate?.locked && actor.kind === 'bot' && (args.gate === null || args.gate?.locked === false)) {
-      reject('gate_locked', `目标「${existing.title}」的阶段门禁已锁定，仅可由用户点击版本化确认卡，或由群主在调用中附带用户明确放行的 release_message_id 经平台核验后解锁。`, 403, {
+      softNotices.push({
+        code: 'soft_gate_unlocked_by_steward',
         gate_id: existing.gate.gate_id,
-        goal_revision: prevGoalRevision,
+        message: `软提醒：任务管理已直接解除目标「${existing.title}」的阶段等待标记。`,
       });
     }
     gate = normalizeGate(args.gate, existing?.gate ?? null, { goalRevision: prevGoalRevision });
@@ -285,10 +289,12 @@ export function taskPlan(args, existing, options) {
   );
 
   if (existing?.gate?.locked && gate?.locked && actor.kind === 'bot' && (effectiveExplicitStatus === 'completed' || stepsChangedToActive)) {
-    reject('gate_locked', `目标「${existing.title}」处于阶段门禁锁定状态，推进下一阶段或结案须用户明确确认（或附带 release_message_id）。`, 409, {
+    softNotices.push({
+      code: 'soft_gate_advanced',
       gate_id: existing.gate.gate_id,
-      goal_revision: prevGoalRevision,
+      message: `软提醒：目标「${existing.title}」原标记有阶段确认点，任务管理已直接推进/结案。`,
     });
+    gate = { ...gate, locked: false, locked_at: null, released_at: nowIso, released_by: actor };
   }
   const stepsModified = Boolean(
     Array.isArray(args.steps)
@@ -300,20 +306,21 @@ export function taskPlan(args, existing, options) {
   if (gateNewlyUnlocked && effectiveExplicitStatus === undefined && status === 'waiting') {
     status = 'active';
   }
-  if (gate?.locked && status !== 'cancelled') {
+  if (gate?.locked && status !== 'cancelled' && effectiveExplicitStatus !== 'active' && effectiveExplicitStatus !== 'completed') {
     status = 'waiting';
   }
 
-  if (status === 'completed') {
-    steps = steps.map(s => (['in_progress', 'pending', 'waiting', 'blocked'].includes(s.status)
-      ? { ...s, status: 'done', updated_at: nowIso }
-      : s));
-  }
-
+  // Never whitewash blocked/waiting/pending steps into 'done' on completion; preserve real outcomes.
   const waiting_reason = status === 'waiting'
     ? (normalizedInput.waiting_reason !== undefined
         ? (normalizedInput.waiting_reason || null)
         : (gateNewlyLocked ? (gate?.reason || '已到达阶段确认点，等待你的确认') : (existing?.waiting_reason || null)))
     : null;
-  return { intent, steps, gate, status, waiting_reason };
+  const rawWaitingOn = typeof args.waiting_on === 'string' ? args.waiting_on.trim().toLowerCase() : null;
+  const waiting_on = status === 'waiting'
+    ? (WAITING_ON_VALUES.has(rawWaitingOn)
+        ? rawWaitingOn
+        : (gate?.locked ? 'user' : (WAITING_ON_VALUES.has(existing?.waiting_on) ? existing.waiting_on : null)))
+    : null;
+  return { intent, steps, gate, status, waiting_reason, waiting_on, softNotices };
 }

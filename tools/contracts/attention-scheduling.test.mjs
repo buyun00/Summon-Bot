@@ -11,11 +11,18 @@ import { CognitionStore } from '../../capabilities/platform/cognition-store.mjs'
 
 test('budget rejects before consumption, new evidence bypasses the fuse but not an explicit limit', () => {
   const usage = { calls: 40, total_tokens: 64 };
-  const s = new AttentionScheduler({ platform: { resources: { problemUsage: () => usage } } });
+  const s = new AttentionScheduler({
+    platform: {
+      resources: {
+        problemUsage: () => usage,
+        recentAutonomousCallCount: () => 18,
+      },
+    },
+  });
   assert.equal(s.consumeDailyAutonomousBudget(1, 1).count, 1);
   assert.equal(s.consumeDailyAutonomousBudget(2, 1).code, 'daily_autonomous_call_cap');
   assert.equal(s.autonomousModelCalls, 1);
-  assert.equal(s.checkProblemBudget('x').code, 'problem_runaway_fuse');
+  assert.equal(s.checkProblemBudget('x').code, 'problem_short_window_runaway_fuse');
   assert.equal(s.checkProblemBudget('x', { hasNewEvidence: true }).allowed, true);
   assert.equal(s.checkProblemBudget('x', { hasNewEvidence: true, maxCalls: 40 }).code, 'problem_call_cap');
   assert.equal(s.checkProblemBudget('x', { hasNewEvidence: true, maxTokens: 64 }).code, 'problem_token_cap');
@@ -145,18 +152,24 @@ test('follow-ups cancel stopped rooms, retry a busy investigation and count only
   ]);
 });
 
-test('a proposal revision retains sample-only scope until explicit user expansion', t => {
+test('a proposal revision retains sample-only soft notice until explicit user expansion', t => {
   const cognition = new CognitionStore(memory(t));
   const proposal = cognition.recordProposalDecision({ room_id: 'r', ai_introduced_choice: 'original' });
   const update = { actor_kind: 'user', source_kind: 'user_decision', actor_id: 'user', room_id: 'r' };
   const check = () => cognition.checkExecutionProposalBoundary({ roomId: 'r', actor: worker, access: 'write' });
-  assert.equal(check().code, 'authorization_sample_only');
+  const initial = check();
+  assert.equal(initial.allowed, true);
+  assert.ok(initial.notices?.some(n => n.code === 'authorization_sample_only_notice'));
   const revised = cognition.addDecisionFeedback(proposal.id, { ...update, verdict: 'revise', revised_choice: 'new' });
   assert.equal(revised.ai_introduced_choice, 'new');
   assert.equal(revised.original_user_request.authorization_scope, 'partial_sample');
-  assert.equal(check().code, 'authorization_sample_only');
+  const afterRevise = check();
+  assert.equal(afterRevise.allowed, true);
+  assert.ok(afterRevise.notices?.some(n => n.code === 'authorization_sample_only_notice'));
   cognition.addDecisionFeedback(proposal.id, { ...update, verdict: 'approve', authorization_scope: 'full_execute' });
-  assert.equal(check().allowed, true);
+  const expanded = check();
+  assert.equal(expanded.allowed, true);
+  assert.ok(!expanded.notices?.some(n => n.code === 'authorization_sample_only_notice'));
 });
 
 test('worker packets, queries and discovery agree on cross-room question visibility', t => {

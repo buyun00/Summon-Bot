@@ -116,8 +116,12 @@ function buildFtsCandidate(platform, hit, context, scope, queryLower = '', token
     const hasRejections = Array.isArray(wc.rejected_versions) && wc.rejected_versions.length > 0;
     const snippetParts = [
       wc.original_request_snapshot?.text ? redactText(wc.original_request_snapshot.text) : '',
-      ...(wc.rejected_versions || []).map(rv => `[历史否决 ${rv.artifact_version || ''}] ${rv.rejection_reason || ''}`),
-      ...(wc.user_feedback || []).map(f => `[${f.aspect}/${f.polarity}] ${f.summary || ''}`),
+      ...(wc.rejected_versions || []).map(rv => {
+        const tag = rv.source_kind === 'bot_review' ? `Bot自检返修(${rv.actor_id || 'bot'})` : '用户否决';
+        return `[${tag} ${rv.artifact_version || ''}] ${rv.rejection_reason || ''}`;
+      }),
+      ...(wc.bot_rework_notes || []).map(rn => `[Bot自检返修(${rn.actor_id || 'bot'}) ${rn.artifact_version || ''}] ${rn.reason || ''}`),
+      ...(wc.user_feedback || []).map(f => `[${f.source_kind === 'bot_review' ? 'bot_review' : f.aspect}/${f.polarity}] ${f.summary || ''}`),
     ].filter(Boolean);
     return {
       dedupKey: `work_case:${wc.id}:${wc.goal_revision || 1}`,

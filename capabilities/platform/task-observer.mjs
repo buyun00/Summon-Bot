@@ -22,11 +22,14 @@ export function proposeTaskChange(manager, roomId, existing, args, actor) {
     title: args.title ? cleanText(args.title, 100) : null,
     done_criteria: args.done_criteria ? cleanText(args.done_criteria, 240) : null,
     waiting_reason: args.waiting_reason ? cleanText(args.waiting_reason, 200) : null,
+    waiting_on: ['user', 'team', 'external'].includes(String(args.waiting_on || '').trim().toLowerCase())
+      ? String(args.waiting_on).trim().toLowerCase()
+      : null,
     live_summary: args.live_summary ? cleanText(args.live_summary, 140) : null,
-    steps: Array.isArray(args.steps) ? args.steps.slice(0, MAX_STAGES) : null,
-    step_updates: Array.isArray(args.step_updates) ? args.step_updates.slice(0, MAX_STAGES) : null,
+    steps: Array.isArray(args.steps) ? args.steps : null,
+    step_updates: Array.isArray(args.step_updates) ? args.step_updates : null,
     remove_step_ids: Array.isArray(args.remove_step_ids)
-      ? args.remove_step_ids.slice(0, MAX_STAGES).map(v => String(v || '').trim()).filter(Boolean)
+      ? args.remove_step_ids.map(v => String(v || '').trim()).filter(Boolean)
       : null,
     replace_steps: args.replace_steps === true,
     gate: args.gate !== undefined ? args.gate : undefined,
@@ -39,7 +42,7 @@ export function proposeTaskChange(manager, roomId, existing, args, actor) {
     room_id: roomId,
     proposal_id: proposal.id,
     task_id: existing?.id || null,
-    message: '已暂存你的任务进展与变更建议，任务专属快读将自动汇总小状态或升级重大变更给群主裁决。',
+    message: '已持久化登记你的任务进展与变更建议，并同步进入任务管理与监制待看队列。',
   };
 }
 

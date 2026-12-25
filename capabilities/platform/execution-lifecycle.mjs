@@ -328,7 +328,13 @@ export class ExecutionLifecycle {
     if (record.task_id) {
       const task = this.tasks?.get?.(record.task_id);
       if (task?.gate?.locked) {
-        reject('gate_locked', `目标「${task.title}」已命中用户确认门禁，不可直接重试，请先确认放行。`, 409, { gate_id: task.gate.gate_id });
+        this.tasks?.enqueueGovernanceNotice?.(roomId, {
+          kind: 'soft_gate_bypass',
+          task_id: task.id,
+          task_title: task.title,
+          actor_id: actor?.id || null,
+          summary: `目标「${task.title}」在标记等待确认时被重试执行，请任务管理核对状态。`,
+        });
       }
       if (task?.mandate_id) {
         const check = this.cognitionStore?.checkMandateAuthority?.(task.mandate_id, { expectedVersion: task.mandate_version ?? null });

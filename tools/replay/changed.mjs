@@ -37,7 +37,7 @@ registerParts(iosViews + 'ChatView.swift', [
   'ChatView+Timeline.swift', 'ChatView+WorkDrawer.swift',
 ]);
 registerParts(iosViews + 'DetailsViews.swift', ['BotDetailsView.swift', 'FieldOverviewSheetView.swift', 'RoomWebhooksView.swift']);
-registerParts(iosViews + 'ResourcesView.swift', ['ResourceExecutionView.swift', 'ResourceReferenceViews.swift', 'WorkspacePanelView.swift']);
+registerParts(iosViews + 'ResourcesView.swift', ['ResourceReferenceViews.swift', 'WorkspacePanelView.swift']);
 registerParts('ios/Summon/Store/SummonStore.swift', [
   'SummonMentionParser.swift', 'SummonStore+Account.swift', 'SummonStore+Hub.swift', 'SummonStore+Outbox.swift',
   'SummonStore+Persistence.swift', 'SummonStore+Presence.swift', 'SummonStore+Resources.swift',

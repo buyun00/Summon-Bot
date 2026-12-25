@@ -9,6 +9,26 @@ import { probeImageDimensions, rasterType } from '../../../capabilities/shared/m
 
 export { visualShelfRecords, shelfAssetKey, getVisualShelfSummary };
 const MAX_TARGETS_PER_INSPECT = 8;
+// Strict full-input in-flight coalescing registry (per-caller abort isolation; opt-out via args.independent === true).
+const inFlightVisualInspections = new Map();
+
+function buildInFlightCoalesceKey({ model, thinking, detail, question, extraContext, loaded }) {
+  return JSON.stringify([
+    model.connectionId || model.provider || '',
+    model.id || '',
+    thinking || '',
+    detail || 'high',
+    question,
+    extraContext,
+    loaded.map(item => [
+      item.assetKey || '',
+      item.revision ?? null,
+      item.mtimeMs ?? null,
+      item.size ?? null,
+      item.label || '',
+    ]),
+  ]);
+}
 
 const VISUAL_INSPECTOR_SYSTEM_PROMPT = [
   'You are an objective, high-fidelity multimodal visual reviewer running inside a clean, ephemeral side-channel inspection.',
@@ -195,6 +215,7 @@ async function loadTargetForInspection(platform, rawTarget, context, resizeOpts)
       const priorNotes = getVisualShelfSummary(platform.store, assetKey, {
         currentMtimeMs: mtimeMs,
         currentRevision: collected.revision,
+        currentSize: collected.bytes.length,
         limit: 3,
         roomId: callerRoomId,
         canReadRef,
@@ -249,6 +270,7 @@ async function loadTargetForInspection(platform, rawTarget, context, resizeOpts)
       const priorNotes = getVisualShelfSummary(platform.store, assetKey, {
         currentMtimeMs: mtimeMs,
         currentRevision: projection.revision || 1,
+        currentSize: projection.size ?? null,
         limit: 3,
         roomId: callerRoomId,
         canReadRef,
@@ -312,9 +334,15 @@ export async function inspectVisual(runtime, args, context) {
   const loaded = [];
   const failed = [];
   for (const t of rawTargets) {
+    if (context?.signal?.aborted) {
+      reject('execution_interrupted', 'Visual inspection was aborted', 409);
+    }
     const res = await loadTargetForInspection(platform, t, context, resizeOpts);
     if (res.ok) loaded.push(res);
     else failed.push(res);
+  }
+  if (context?.signal?.aborted) {
+    reject('execution_interrupted', 'Visual inspection was aborted', 409);
   }
   if (!loaded.length) {
     return {
@@ -358,10 +386,98 @@ export async function inspectVisual(runtime, args, context) {
   const botId = context?.actor?.kind === 'bot' ? context.actor.id : 'platform-visual';
   const inspectionId = `vis_${randomUUID().slice(0, 10)}`;
   const isAutonomous = Boolean(context?.isAuxCaller);
+  const thinking = pickInspectionThinking(visionModel);
+  const detailLevel = args?.detail === 'standard' ? 'standard' : 'high';
+  const independent = args?.independent === true;
+  const coalesceKey = !independent
+    ? buildInFlightCoalesceKey({ model: visionModel, thinking, detail: detailLevel, question, extraContext, loaded })
+    : null;
+
+  const reverifyCallerAccess = () => {
+    const canReadRef = makeVisualCanReadRef(platform, context);
+    const canReadRoom = makeVisualCanReadRoom(platform, context, roomId);
+    for (const item of loaded) {
+      if (!canReadRef(item.ref)) {
+        reject('resource_forbidden', 'Access to one or more inspected targets was revoked before completion', 403);
+      }
+      // Re-filter historical priorNotes with live permissions so revoked cross-image / cross-room notes never leak after waiting!
+      if (Array.isArray(item.priorNotes) && item.priorNotes.length) {
+        const priorIds = new Set(item.priorNotes.map(n => n.inspection_id).filter(Boolean));
+        const liveNotes = getVisualShelfSummary(platform.store, item.assetKey, {
+          currentMtimeMs: item.mtimeMs,
+          currentRevision: item.revision,
+          currentSize: item.size,
+          limit: Math.max(6, item.priorNotes.length + 3),
+          roomId,
+          canReadRef,
+          canReadRoom,
+        });
+        item.priorNotes = liveNotes.filter(n => !n.inspection_id || priorIds.has(n.inspection_id));
+      }
+    }
+  };
+
+  const waitWithSignal = (entry, callerSignal) => new Promise((resolve, rejectWait) => {
+    const waiter = { aborted: false };
+    entry.waiters.add(waiter);
+    const onAbort = () => {
+      waiter.aborted = true;
+      entry.waiters.delete(waiter);
+      if (entry.waiters.size === 0) {
+        // Immediately detach from coalescing map so an immediate retry never attaches to an aborting request!
+        if (entry.coalesceKey && inFlightVisualInspections.get(entry.coalesceKey) === entry) {
+          inFlightVisualInspections.delete(entry.coalesceKey);
+        }
+        entry.controller.abort();
+      }
+      rejectWait(Object.assign(new Error('Visual inspection was aborted'), { code: 'execution_interrupted', status: 409 }));
+    };
+    if (callerSignal?.aborted) {
+      onAbort();
+      return;
+    }
+    callerSignal?.addEventListener?.('abort', onAbort, { once: true });
+    entry.promise.then(
+      val => {
+        callerSignal?.removeEventListener?.('abort', onAbort);
+        entry.waiters.delete(waiter);
+        if (!waiter.aborted) resolve(val);
+      },
+      err => {
+        callerSignal?.removeEventListener?.('abort', onAbort);
+        entry.waiters.delete(waiter);
+        if (!waiter.aborted) rejectWait(err);
+      },
+    );
+  });
+
+  if (coalesceKey && inFlightVisualInspections.has(coalesceKey)) {
+    const sharedEntry = inFlightVisualInspections.get(coalesceKey);
+    const shared = await waitWithSignal(sharedEntry, context?.signal);
+    reverifyCallerAccess();
+    return {
+      ...shared,
+      coalesced: true,
+      targets: loaded.map(item => ({
+        ref: item.ref,
+        label: item.label,
+        name: item.name,
+        mimeType: item.mimeType,
+        ...(item.width && item.height ? { width: item.width, height: item.height } : {}),
+        ...(item.size != null ? { size: item.size } : {}),
+        revision: item.revision,
+        ...(item.mtimeMs ? { file_updated_at: new Date(item.mtimeMs).toISOString() } : {}),
+        ...(item.priorNotes?.length ? { prior_inspections: item.priorNotes } : {}),
+      })),
+      ...(failed.length ? { failed_targets: failed } : {}),
+    };
+  }
+
+  const parentLeaseId = context?.origin?.parent_lease_id || null;
   let lease = null;
   if (isAutonomous && platform.resources?.checkAutonomousBudget) {
     const settings = platform.nerves?.readProactiveSettings?.() || {};
-    const budget = platform.resources.checkAutonomousBudget({ settings, reserveTokens: 4000 });
+    const budget = platform.resources.checkAutonomousBudget({ settings, reserveTokens: 4000, parentLeaseId });
     if (!budget?.allowed) {
       return {
         inspected: false,
@@ -369,6 +485,9 @@ export async function inspectVisual(runtime, args, context) {
         error: budget?.reason || 'Autonomous visual inspection budget limit reached',
       };
     }
+  }
+  if (context?.signal?.aborted) {
+    reject('execution_interrupted', 'Visual inspection was aborted', 409);
   }
   if (platform.resources?.acquire) {
     try {
@@ -384,6 +503,10 @@ export async function inspectVisual(runtime, args, context) {
         problem_id: roomId || inspectionId,
         purpose: 'visual_inspect',
         priority: isAutonomous ? 'autonomous' : 'foreground',
+        ...(visionModel?.provider ? { connection_id: visionModel.provider } : {}),
+        // Link to parent autonomous lease when nested inside Supervisor/Aux loop so concurrency=1 never deadlocks!
+        ...(parentLeaseId ? { parent_lease_id: parentLeaseId } : {}),
+        count_as_call: !(isAutonomous && parentLeaseId),
       });
     } catch (leaseErr) {
       if (isAutonomous) {
@@ -396,94 +519,130 @@ export async function inspectVisual(runtime, args, context) {
     }
   }
 
-  let answer;
-  try {
-    const stream = provider.stream(visionModel, { messages }, {
-      signal: context?.signal,
-      reasoning: pickInspectionThinking(visionModel),
-      usageContext: {
-        purpose: 'visual_inspect',
-        botId,
+  const sharedController = new AbortController();
+  const runUpstream = async () => {
+    let answer;
+    try {
+      const stream = provider.stream(visionModel, { messages }, {
+        signal: sharedController.signal,
+        reasoning: thinking,
+        usageContext: {
+          purpose: 'visual_inspect',
+          botId,
+          roomId,
+          sessionId: `visual-inspect:${inspectionId}`,
+          runId: inspectionId,
+          chargeAccount: 'host',
+          ...(lease?.id ? { hostUsageId: lease.id } : {}),
+          submittedBy: context?.submitted_by || context?.actor || { kind: 'platform', id: 'platform' },
+        },
+      });
+      answer = await stream.result();
+      const usageTokens = Number(answer?.usage?.totalTokens ?? ((answer?.usage?.input || 0) + (answer?.usage?.output || 0))) || null;
+      const pricingKnown = answer?.generationBudget?.pricingKnown;
+      const rawCost = pricingKnown === false
+        ? null
+        : (answer?.generationBudget?.costUsd !== undefined
+            ? answer.generationBudget.costUsd
+            : (answer?.usage?.cost?.total ?? answer?.usage?.cost ?? null));
+      const measuredCostUsd = rawCost !== null && rawCost !== undefined && Number.isFinite(Number(rawCost)) && Number(rawCost) >= 0
+        ? Number(rawCost)
+        : undefined;
+      lease?.finish?.({
+        tokens: usageTokens,
+        ...(measuredCostUsd !== undefined ? { cost_usd: measuredCostUsd } : { cost_unknown: true }),
+        outcome: answer?.stopReason || 'unknown',
+      });
+    } catch (err) {
+      lease?.finish?.({ outcome: sharedController.signal.aborted ? 'aborted' : 'failed', cost_unknown: true });
+      throw err;
+    }
+
+    if (sharedController.signal.aborted || answer?.stopReason === 'aborted') {
+      reject('execution_interrupted', 'Visual inspection was aborted', 409);
+    }
+    if (answer?.providerFault?.code) {
+      reject(answer.providerFault.code, answer.errorMessage || 'Vision model request failed', answer.providerFault.http_status || 502);
+    }
+
+    const verdict = (answer?.content || [])
+      .filter(p => p?.type === 'text' && typeof p.text === 'string')
+      .map(p => p.text)
+      .join('')
+      .trim();
+
+    if (!verdict) {
+      return {
+        inspected: false,
+        inspection_id: inspectionId,
+        model: visionModel.id,
+        model_source: resolved.source,
+        error: `视觉模型（${visionModel.id}）未返回任何文字审图结论（stopReason=${answer?.stopReason || 'unknown'}），未写入审图记录，请重试或换用支持视觉的工作引擎。`,
+      };
+    }
+
+    const inspectedAt = new Date().toISOString();
+    const inspectorLabel = context?.actor?.kind === 'bot'
+      ? (platform.actorLabel?.(context.actor.id) || context.actor.id)
+      : (context?.origin?.conversation_kind || context?.actor?.kind || 'platform');
+    const allLabels = loaded.map(item => ({ label: item.label, ref: item.ref }));
+    const allTargetRefs = loaded.map(item => item.ref);
+
+    for (const item of loaded) {
+      const comparedWith = allLabels.length > 1
+        ? allLabels.filter(x => x.ref !== item.ref).map(x => x.label)
+        : [];
+      recordVisualInspection(platform.store, item.assetKey, {
+        inspectionId,
+        inspectedAt,
+        inspector: inspectorLabel,
+        modelId: visionModel.id,
         roomId,
-        sessionId: `visual-inspect:${inspectionId}`,
-        runId: inspectionId,
-        chargeAccount: 'host',
-        ...(lease?.id ? { hostUsageId: lease.id } : {}),
-        submittedBy: context?.submitted_by || context?.actor || { kind: 'platform', id: 'platform' },
-      },
-    });
-    answer = await stream.result();
-    const usageTokens = Number(answer?.usage?.totalTokens ?? ((answer?.usage?.input || 0) + (answer?.usage?.output || 0))) || null;
-    lease?.finish?.({ tokens: usageTokens, outcome: answer?.stopReason || 'unknown' });
-  } catch (err) {
-    lease?.finish?.({ outcome: 'failed' });
-    throw err;
-  }
+        question,
+        verdict,
+        fileMtimeMs: item.mtimeMs,
+        fileRevision: item.revision,
+        fileSize: item.size,
+        ref: item.ref,
+        comparedWith,
+        targetRefs: allTargetRefs,
+      });
+      try {
+        const savedShelf = platform.store.get(visualShelfRecords, item.assetKey);
+        if (savedShelf) platform.cognitionStore?.indexVisualNote?.(savedShelf);
+      } catch {}
+    }
 
-  if (context?.signal?.aborted || answer?.stopReason === 'aborted') {
-    reject('execution_interrupted', 'Visual inspection was aborted', 409);
-  }
-  if (answer?.providerFault?.code) {
-    reject(answer.providerFault.code, answer.errorMessage || 'Vision model request failed', answer.providerFault.http_status || 502);
-  }
-
-  const verdict = (answer?.content || [])
-    .filter(p => p?.type === 'text' && typeof p.text === 'string')
-    .map(p => p.text)
-    .join('')
-    .trim();
-
-  if (!verdict) {
     return {
-      inspected: false,
+      inspected: true,
       inspection_id: inspectionId,
+      inspected_at: inspectedAt,
+      inspector: inspectorLabel,
       model: visionModel.id,
       model_source: resolved.source,
-      error: `视觉模型（${visionModel.id}）未返回任何文字审图结论（stopReason=${answer?.stopReason || 'unknown'}），未写入审图记录，请重试或换用支持视觉的工作引擎。`,
-      targets: loaded.map(item => ({ ref: item.ref, label: item.label })),
-      ...(failed.length ? { failed_targets: failed } : {}),
-    };
-  }
-
-  const inspectedAt = new Date().toISOString();
-  const inspectorLabel = context?.actor?.kind === 'bot'
-    ? (platform.actorLabel?.(context.actor.id) || context.actor.id)
-    : (context?.origin?.conversation_kind || context?.actor?.kind || 'platform');
-  const allLabels = loaded.map(item => ({ label: item.label, ref: item.ref }));
-  const allTargetRefs = loaded.map(item => item.ref);
-
-  for (const item of loaded) {
-    const comparedWith = allLabels.length > 1
-      ? allLabels.filter(x => x.ref !== item.ref).map(x => x.label)
-      : [];
-    recordVisualInspection(platform.store, item.assetKey, {
-      inspectionId,
-      inspectedAt,
-      inspector: inspectorLabel,
-      modelId: visionModel.id,
-      roomId,
-      question,
       verdict,
-      fileMtimeMs: item.mtimeMs,
-      fileRevision: item.revision,
-      fileSize: item.size,
-      ref: item.ref,
-      comparedWith,
-      targetRefs: allTargetRefs,
-    });
-    try {
-      const savedShelf = platform.store.get(visualShelfRecords, item.assetKey);
-      if (savedShelf) platform.cognitionStore?.indexVisualNote?.(savedShelf);
-    } catch {}
-  }
+    };
+  };
 
+  const entry = {
+    coalesceKey,
+    controller: sharedController,
+    waiters: new Set(),
+    promise: null,
+  };
+  entry.promise = runUpstream().finally(() => {
+    if (coalesceKey && inFlightVisualInspections.get(coalesceKey) === entry) {
+      inFlightVisualInspections.delete(coalesceKey);
+    }
+  });
+  // Attach inert rejection sink so aborting the sole waiter never produces an UnhandledPromiseRejection!
+  entry.promise.catch(() => {});
+  if (coalesceKey) inFlightVisualInspections.set(coalesceKey, entry);
+
+  const outcome = await waitWithSignal(entry, context?.signal);
+  reverifyCallerAccess();
   return {
-    inspected: true,
-    inspection_id: inspectionId,
-    inspected_at: inspectedAt,
-    model: visionModel.id,
-    model_source: resolved.source,
-    verdict,
+    ...outcome,
     targets: loaded.map(item => ({
       ref: item.ref,
       label: item.label,

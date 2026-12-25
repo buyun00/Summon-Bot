@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { botMaintenanceRoomId, defaultPublicDuty, eggbotRole, groupLeadRole, isBuiltinSystemRoom, summonHubRoomId } from '../../../capabilities/bot-management/roles.mjs';
 import { mediaKindOf } from '../../../capabilities/shared/media-image.mjs';
+import { getVisualShelfSummary } from '../../../capabilities/platform/visual-shelf.mjs';
 import { repairTranscript } from './recovery.mjs';
 import { runtimeFailure } from '../storage/runtime-records.mjs';
 
@@ -269,11 +270,13 @@ export function roomChatMessage(event, displayName, options = {}) {
   };
 }
 
-function collectRoomInputDetails(events, roomMembers, store) {
+function collectRoomInputDetails(events, roomMembers, store, roomId, { platform = null, actor = null, conversation = null } = {}) {
   const memberNameById = new Map(roomMembers.map(member => [member.id, member.name]));
   const resolvedMentions = {};
   const fallbackRequests = {};
   const incomingDetails = [];
+  const visualShelfHints = [];
+  const seenVisualKeys = new Set();
   for (const event of events) {
     if (event.mentions?.length) {
       resolvedMentions[event.id] = event.mentions.map(id => ({ id, name: memberNameById.get(id) || id }));
@@ -296,8 +299,52 @@ function collectRoomInputDetails(events, roomMembers, store) {
         details: rawDetails.trim(),
       });
     }
+    for (const att of (event.attachments || [])) {
+      if (!att || typeof att !== 'object' || !att.id) continue;
+      if (mediaKindOf(att.mimeType, att.name) !== 'image') continue;
+      const key = `file:${att.id}`;
+      if (seenVisualKeys.has(key)) continue;
+      seenVisualKeys.add(key);
+      const readCtx = actor ? { actor, ...(conversation ? { conversation } : {}) } : null;
+      const canReadRef = (platform?.canReadReference && readCtx)
+        ? ref => {
+            if (!ref || typeof ref !== 'object') return false;
+            try { return Boolean(platform.canReadReference(ref, readCtx)); } catch { return false; }
+          }
+        : ref => Boolean(ref?.kind === 'file' && ref.id === att.id);
+      const canReadRoom = rid => {
+        if (!rid || rid === roomId) return true;
+        if (platform?.canReadRoomHistory && actor) {
+          try { return Boolean(platform.canReadRoomHistory(actor, { kind: 'room', id: rid })); } catch { return false; }
+        }
+        const r = store.get('rooms', rid);
+        return Boolean(r && r.mode !== 'direct');
+      };
+      const notes = getVisualShelfSummary(store, { kind: 'file', id: att.id }, {
+        currentRevision: att.revision ?? null,
+        currentSize: Number.isFinite(att.size) ? att.size : null,
+        limit: 1,
+        roomId,
+        canReadRef,
+        canReadRoom,
+      });
+      const latest = notes.at(-1);
+      if (latest) {
+        visualShelfHints.push({
+          ref: { kind: 'file', id: att.id },
+          name: att.name || att.id,
+          inspection_id: latest.inspection_id,
+          inspected_at: latest.inspected_at,
+          inspector: latest.inspector,
+          use: latest.use,
+          ...(latest.total_inspections ? { total_inspections: latest.total_inspections } : { total_inspections: 1 }),
+          ...(latest.file_modified_since_inspection != null ? { file_modified_since_inspection: latest.file_modified_since_inspection } : {}),
+          read_hint: `调 summon_read({ ref: { kind: "file", id: "${att.id}" } }) 查看完整历史审图记录`,
+        });
+      }
+    }
   }
-  return { resolvedMentions, fallbackRequests, incomingDetails };
+  return { resolvedMentions, fallbackRequests, incomingDetails, visualShelfHints };
 }
 
 export function buildRoomMembers(roomRecord, userName, store) {
@@ -314,11 +361,13 @@ export function buildRoomMembers(roomRecord, userName, store) {
   });
 }
 
-export function projectRoomInputs({ events, roomId, userName, store, boundary, viewRevision }) {
+export function projectRoomInputs({ events, roomId, userName, store, boundary, viewRevision, platform = null, actor = null, conversation = null }) {
   const messageIds = events.map(event => event.id);
   const roomRecord = store.get('rooms', roomId);
   const roomMembers = buildRoomMembers(roomRecord, userName, store);
-  const { resolvedMentions, fallbackRequests, incomingDetails } = collectRoomInputDetails(events, roomMembers, store);
+  const { resolvedMentions, fallbackRequests, incomingDetails, visualShelfHints } = collectRoomInputDetails(
+    events, roomMembers, store, roomId, { platform, actor, conversation },
+  );
   const isMaintenanceRoom = roomId === botMaintenanceRoomId;
   const hasSpecialistMember = roomMembers.some(member => member.id !== 'user' && member.role !== groupLeadRole && member.role !== eggbotRole);
   const publicMessageCount = (boundary.history?.length || 0) + (boundary.publicRoom?.tailMessages?.length || 0);
@@ -350,12 +399,28 @@ export function projectRoomInputs({ events, roomId, userName, store, boundary, v
     room_input_pointer: true,
     view_revision: viewRevision,
   };
-  if (!incomingDetails.length) return [pointer];
-  return [pointer, {
-    ...textMessage({ type: 'incoming_message_details', room: roomId, items: incomingDetails }),
-    runtime_fact: true,
-    view_revision: viewRevision,
-  }];
+  if (!incomingDetails.length && !visualShelfHints.length) return [pointer];
+  const out = [pointer];
+  if (incomingDetails.length) {
+    out.push({
+      ...textMessage({ type: 'incoming_message_details', room: roomId, items: incomingDetails }),
+      runtime_fact: true,
+      view_revision: viewRevision,
+    });
+  }
+  if (visualShelfHints.length) {
+    out.push({
+      ...textMessage({
+        type: 'incoming_visual_shelf_hints',
+        room: roomId,
+        note: '本轮消息所附图片在外挂图板已有既有审图摘要（可先参考避免重复审同一原件；若需独立二审、视角不同或原图已更新，直接调 summon_inspect_visual，必要时传 independent:true）。',
+        items: visualShelfHints,
+      }),
+      runtime_fact: true,
+      view_revision: viewRevision,
+    });
+  }
+  return out;
 }
 
 export function roomMessageInput(event) {

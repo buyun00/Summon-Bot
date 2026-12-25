@@ -82,11 +82,17 @@ function renderNotificationFold(card, foldedItems, canJumpSource) {
   return foldedItems
     ? `<details class="bubble-fold">
         <summary>已合并近 20 分钟内 ${foldedItems.length} 条同类动态</summary>
-        <ul class="bubble-fold-list">${foldedItems.map(it => `<li ${it.delivery_meta?.result_id ? `data-result-id="${esc(it.delivery_meta.result_id)}" data-result-revision="${esc(it.delivery_meta.result_revision || 1)}"` : ''}>
+        <ul class="bubble-fold-list">${foldedItems.map(it => {
+          const itemMetas = Array.isArray(it.delivery_metas) && it.delivery_metas.length
+            ? it.delivery_metas.filter(m => m?.result_id)
+            : null;
+          const itemAttrs = `${it.delivery_meta?.result_id ? `data-result-id="${esc(it.delivery_meta.result_id)}" data-result-revision="${esc(it.delivery_meta.result_revision || 1)}"` : ''}${itemMetas ? ` data-result-items="${esc(JSON.stringify(itemMetas))}"` : ''}`;
+          return `<li ${itemAttrs}>
           <span class="bubble-fold-time">${esc(it.at ? formatTime(it.at) : '')}</span>
           <span class="bubble-fold-text">${esc(stripMarkdown(it.summary || ''))}</span>
           ${canJumpSource && it.source_message_id ? `<button type="button" class="text-button" data-action="jump-card-source" data-room="${esc(card.source_room_id)}" data-msg-id="${esc(it.source_message_id)}">定位</button>` : ''}
-        </li>`).join('')}</ul>
+        </li>`;
+        }).join('')}</ul>
       </details>`
     : '';
 }
@@ -199,9 +205,10 @@ export function renderHubNotificationBubble(message, roomId) {
   const footHtml = `${statusNoteHtml}${renderNotificationActions(message, { card, kind, canJumpSource, sourceRoom, isActed })}`;
 
   const cardResultMeta = card.delivery_meta || message.delivery_meta || null;
-  const resultAttrs = cardResultMeta?.result_id
-    ? `data-result-id="${esc(cardResultMeta.result_id)}" data-result-revision="${esc(cardResultMeta.result_revision || 1)}"`
-    : '';
+  const cardResultItems = Array.isArray(card.delivery_metas) && card.delivery_metas.length
+    ? card.delivery_metas.filter(m => m?.result_id)
+    : (Array.isArray(message.delivery_metas) && message.delivery_metas.length ? message.delivery_metas.filter(m => m?.result_id) : null);
+  const resultAttrs = `${cardResultMeta?.result_id ? `data-result-id="${esc(cardResultMeta.result_id)}" data-result-revision="${esc(cardResultMeta.result_revision || 1)}"` : ''}${cardResultItems ? ` data-result-items="${esc(JSON.stringify(cardResultItems))}"` : ''}`;
   return `<article data-message-id="${esc(message.id)}" ${resultAttrs} data-motion-key="message:${esc(message.clientId || message.id)}"
       class="chat-message incoming in-group hub-bubble is-${esc(kind)} ${card.urgent ? 'is-urgent' : ''}">
     ${avatarSlot}

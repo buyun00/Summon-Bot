@@ -255,13 +255,34 @@ private fun ChatRoomContext.PendingExecutions(pendingInputExecutions: List<Summo
                             ExecutionPendingPromptCard(store, pendingInputExec, request) { ui.localError = it }
                         }
                     }
-                } else if (pendingRef != null) {
+                } else {
+                    val targetExecId = pendingRef?.id
+                    val targetCtrlVer = pendingInputExec["control_version"].int
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = palette.glassPill,
                         border = BorderStroke(0.8.dp, palette.warn.copy(alpha = 0.45f)),
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp).clip(RoundedCornerShape(16.dp))
-                            .clickable { ui.activeExecutionRef = pendingRef },
+                            .clickable {
+                                scope.launch {
+                                    val result = runCatching { store.refresh() }
+                                    val storeErr = store.errorMessage?.takeIf(String::isNotBlank)
+                                        ?: store.protocolNotice?.takeIf(String::isNotBlank)
+                                    if (result.isFailure || storeErr != null) {
+                                        ui.localError = "刷新待处理请求失败：${storeErr ?: result.exceptionOrNull()?.localizedMessage ?: "网络异常"}"
+                                    } else {
+                                        val latest = store.executionsForRoom(roomID).firstOrNull { ex ->
+                                            ex["execution_ref"]["id"].string == targetExecId &&
+                                                (targetCtrlVer == null || ex["control_version"].int == targetCtrlVer)
+                                        }
+                                        ui.localError = when {
+                                            latest == null || latest["status"].stringValue !in setOf("needs_input", "awaiting_input") -> null
+                                            latest["pending_requests"].array.orEmpty().isEmpty() -> "已刷新，该待确认请求仍暂无详情（可能已过期或需在桌面端查看）"
+                                            else -> null
+                                        }
+                                    }
+                                }
+                            },
                     ) {
                         Row(
                             Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -269,8 +290,8 @@ private fun ChatRoomContext.PendingExecutions(pendingInputExecutions: List<Summo
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Icon(Icons.AutoMirrored.Filled.HelpOutline, null, tint = palette.warn, modifier = Modifier.size(18.dp))
-                            Text("有待处理的确认或输入请求", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                            Text("去回复", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = palette.warn)
+                            Text("待处理确认正在同步，点击刷新查看", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                            Text("刷新", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = palette.warn)
                         }
                     }
                 }

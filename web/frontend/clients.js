@@ -44,6 +44,9 @@ import { persistClientSession } from './app/session.js';
   }
   function ensureCustomDragRegion() {
     if (customDragBound || !desktop?.customDragRegion) return;
+    // Windows Tauri (WebView2 + wry SetIsNonClientRegionSupportEnabled) handles CSS app-region: drag
+    // natively in the OS compositor with zero JS/IPC lag, even under heavy disk load.
+    if (desktop?.platform === 'win32' && (desktop?.engine || 'tauri') === 'tauri') return;
     customDragBound = true;
     const isMac = desktop?.platform === 'darwin';
     const DRAG_THRESHOLD_PX = 4;

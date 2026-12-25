@@ -109,6 +109,7 @@ export class HostResources {
       ? settled.estimated_cost_usd
       : (settled.measured_cost_usd == null && isUnknownOutcome ? (settled.reserved_cost_usd || 0) : 0);
 
+    const countCall = settled.count_as_call !== false;
     try {
       if (settled.priority === 'autonomous') {
         this.store.save(resourceReservationRecords, {
@@ -116,6 +117,7 @@ export class HostResources {
           status: isUnknownOutcome ? 'unknown_inflight' : 'settled',
           measured_cost_usd: settled.measured_cost_usd ?? null,
           estimated_cost_usd: estimatedCost || null,
+          ...(settled.cost_unknown ? { cost_unknown: true } : {}),
           updated_at: nowIso,
         });
 
@@ -124,7 +126,7 @@ export class HostResources {
         const pKey = settled.purpose || 'autonomous';
         const byPurpose = { ...(daily.by_purpose || {}) };
         const pStat = { ...emptyPurposeStat(), ...(byPurpose[pKey] || {}) };
-        pStat.calls += 1;
+        if (countCall) pStat.calls += 1;
         pStat.measured_tokens += measuredTokens;
         pStat.estimated_tokens += estimatedTokens;
         if (isUnknownOutcome) pStat.unknown_inflight_tokens += (settled.estimated_tokens || 0);
@@ -137,7 +139,8 @@ export class HostResources {
           id: `day:${day}`,
           kind: 'daily',
           day,
-          autonomous_calls: (daily.autonomous_calls || 0) + 1,
+          autonomous_calls: (daily.autonomous_calls || 0) + (countCall ? 1 : 0),
+          unknown_cost_calls: (daily.unknown_cost_calls || 0) + (settled.cost_unknown ? 1 : 0),
           measured_tokens: (daily.measured_tokens || 0) + measuredTokens,
           estimated_tokens: (daily.estimated_tokens || 0) + estimatedTokens,
           measured_cost_usd: roundUsd((daily.measured_cost_usd || 0) + measuredCost),
@@ -161,7 +164,7 @@ export class HostResources {
           };
           const byPurpose = { ...(prev.by_purpose || {}) };
           const pStat = { ...emptyPurposeStat(), ...(byPurpose[pKey] || {}) };
-          pStat.calls += 1;
+          if (countCall) pStat.calls += 1;
           pStat.measured_tokens += measuredTokens;
           pStat.estimated_tokens += estimatedTokens;
           pStat.measured_cost_usd = roundUsd(pStat.measured_cost_usd + measuredCost);
@@ -391,7 +394,9 @@ export class HostResources {
     let reservedTokens = 0;
     let reservedCostUsd = 0;
     for (const item of activeAutonomous) {
-      distinctSlots.add(item.experiment_id ? `exp:${item.experiment_id}` : item.id);
+      if (item.count_as_call !== false) {
+        distinctSlots.add(item.experiment_id ? `exp:${item.experiment_id}` : item.id);
+      }
       reservedTokens += item.reserved_tokens || 0;
       reservedCostUsd += item.reserved_cost_usd || 0;
     }
@@ -451,10 +456,12 @@ export class HostResources {
     };
   }
 
-  checkAutonomousBudget({ settings = null, reserveTokens = 0, estimatedCostUsd = 0, nowMs = Date.now() } = {}) {
+  checkAutonomousBudget({ settings = null, reserveTokens = 0, estimatedCostUsd = 0, nowMs = Date.now(), parentLeaseId = null } = {}) {
     const snap = this.autonomousBudgetSnapshot({ nowMs, settings });
     const caps = snap.user_caps;
-    if (snap.running_autonomous >= caps.max_concurrent_autonomous) {
+    const parentLease = parentLeaseId ? this.active.get(parentLeaseId) : null;
+    const hasLiveParent = Boolean(parentLease);
+    if (!hasLiveParent && snap.running_autonomous >= caps.max_concurrent_autonomous) {
       return {
         allowed: false,
         code: 'autonomous_concurrency_full',
@@ -462,7 +469,7 @@ export class HostResources {
         snapshot: snap,
       };
     }
-    if (caps.daily_call_limit != null && snap.autonomous_calls_today >= caps.daily_call_limit) {
+    if (!hasLiveParent && caps.daily_call_limit != null && snap.autonomous_calls_today >= caps.daily_call_limit) {
       return {
         allowed: false,
         code: 'user_daily_call_cap',
@@ -470,7 +477,13 @@ export class HostResources {
         snapshot: snap,
       };
     }
-    const projectedTokens = snap.measured_tokens_today + snap.estimated_tokens_today + snap.unknown_inflight_tokens + (Number(reserveTokens) || 0);
+    // When checking subsequent turns under an active parent lease, replace the parent's initial reservation
+    // with the caller's real accumulated + next-turn estimate so caps are enforced without double-counting.
+    const parentReservedTokens = hasLiveParent ? Math.max(0, Number(parentLease.reserved_tokens) || 0) : 0;
+    const parentReservedCost = hasLiveParent ? Math.max(0, Number(parentLease.reserved_cost_usd) || 0) : 0;
+    const inflightOtherTokens = Math.max(0, snap.unknown_inflight_tokens - parentReservedTokens);
+    const inflightOtherCost = Math.max(0, snap.unknown_inflight_cost_usd - parentReservedCost);
+    const projectedTokens = snap.measured_tokens_today + snap.estimated_tokens_today + inflightOtherTokens + (Number(reserveTokens) || 0);
     if (caps.daily_token_limit != null && projectedTokens > caps.daily_token_limit) {
       return {
         allowed: false,
@@ -479,7 +492,7 @@ export class HostResources {
         snapshot: snap,
       };
     }
-    const projectedCost = snap.measured_cost_usd_today + snap.estimated_cost_usd_today + snap.unknown_inflight_cost_usd + (Number(estimatedCostUsd) || 0);
+    const projectedCost = snap.measured_cost_usd_today + snap.estimated_cost_usd_today + inflightOtherCost + (Number(estimatedCostUsd) || 0);
     if (caps.daily_cost_usd_limit != null && projectedCost > caps.daily_cost_usd_limit) {
       return {
         allowed: false,
@@ -499,6 +512,36 @@ export class HostResources {
     return out;
   }
 
+  recentAutonomousCallCount(windowMs = 10 * 60_000, nowMs = Date.now(), { problemId = null } = {}) {
+    if (!this._recentAutoCalls) return 0;
+    const cutoff = nowMs - windowMs;
+    if (this._recentAutoCalls.length > 512) {
+      this._recentAutoCalls = this._recentAutoCalls.filter(e => e.at >= nowMs - 60 * 60_000);
+    }
+    let count = 0;
+    for (const e of this._recentAutoCalls) {
+      if (e.at < cutoff) continue;
+      if (problemId && e.problem_id !== problemId) continue;
+      count++;
+    }
+    return count;
+  }
+
+  // Per-connection/tank consecutive autonomous failure streak within windowMs (reset to 0 on any real success in that scope!).
+  recentAutonomousFailureCount(windowMs = 10 * 60_000, nowMs = Date.now(), { scopeKey = null } = {}) {
+    if (!this._consecutiveAutoFailures) return 0;
+    const cutoff = nowMs - windowMs;
+    const targetKey = scopeKey ? String(scopeKey) : 'default';
+    const list = this._consecutiveAutoFailures.get(targetKey);
+    if (!Array.isArray(list) || !list.length) return 0;
+    const fresh = list.filter(ts => ts >= cutoff);
+    if (fresh.length !== list.length) {
+      if (fresh.length) this._consecutiveAutoFailures.set(targetKey, fresh);
+      else this._consecutiveAutoFailures.delete(targetKey);
+    }
+    return fresh.length;
+  }
+
   acquire(kind, _source, {
     id = randomUUID(),
     reserve_tokens = 0,
@@ -510,6 +553,9 @@ export class HostResources {
     experiment_id = null,
     purpose = null,
     priority = 'foreground', // foreground | commitment | autonomous
+    count_as_call = true,
+    parent_lease_id = null,
+    connection_id = null,
     engine_id = null,
     tank_id = null,
     call_id = null,
@@ -520,20 +566,25 @@ export class HostResources {
     const cleanPriority = ['foreground', 'commitment', 'autonomous'].includes(priority) ? priority : 'foreground';
     const leaseId = keyOf(kind, id);
     if (this.active.has(leaseId)) reject('usage_id_conflict', 'This call already has a resource reservation', 409);
+    const hasLiveParent = Boolean(parent_lease_id && this.active.has(parent_lease_id));
+    const effectiveCountCall = hasLiveParent ? false : (count_as_call !== false);
     const time = Date.now();
     const rawCost = reserved_cost_usd !== undefined ? reserved_cost_usd : estimated_cost_usd;
-    const cleanReservedCost = Number.isFinite(Number(rawCost)) && Number(rawCost) >= 0
+    const cleanReservedCost = rawCost !== null && rawCost !== undefined && Number.isFinite(Number(rawCost)) && Number(rawCost) >= 0
       ? roundUsd(rawCost) : 0;
     const record = {
       id: leaseId,
       resource: kind,
       charge_account: 'host',
       priority: cleanPriority,
+      ...(effectiveCountCall === false ? { count_as_call: false } : {}),
+      ...(hasLiveParent ? { parent_lease_id } : {}),
       ...(problem_id ? { problem_id: String(problem_id) } : {}),
       ...(goal_id ? { goal_id: String(goal_id) } : {}),
       ...(mandate_id ? { mandate_id: String(mandate_id) } : {}),
       ...(experiment_id ? { experiment_id: String(experiment_id) } : {}),
       ...(purpose ? { purpose: String(purpose) } : {}),
+      ...(connection_id ? { connection_id: String(connection_id) } : {}),
       ...(engine_id ? { engine_id: String(engine_id) } : {}),
       ...(tank_id ? { tank_id: String(tank_id) } : {}),
       ...(call_id ? { call_id: String(call_id) } : {}),
@@ -549,6 +600,10 @@ export class HostResources {
       outcome: 'running',
     };
     this.active.set(leaseId, record);
+    if (cleanPriority === 'autonomous' && effectiveCountCall) {
+      if (!this._recentAutoCalls) this._recentAutoCalls = [];
+      this._recentAutoCalls.push({ id: leaseId, at: time, problem_id: problem_id ? String(problem_id) : null, purpose: purpose || null, failed: false });
+    }
     this._persistReservation(record);
     if (cleanPriority === 'foreground' && this.onForegroundAcquire) {
       try {
@@ -588,12 +643,26 @@ export class HostResources {
       ? result.estimated_tokens
       : (tokens == null && result.outcome === 'unknown' ? (lease.reserved_tokens || 0) : null);
     const rawMeasuredCost = result.cost_usd !== undefined ? result.cost_usd : result.measuredCostUsd;
-    const measuredCost = rawMeasuredCost != null && Number.isFinite(Number(rawMeasuredCost)) && Number(rawMeasuredCost) >= 0
+    const measuredCost = rawMeasuredCost !== null && rawMeasuredCost !== undefined && Number.isFinite(Number(rawMeasuredCost)) && Number(rawMeasuredCost) >= 0
       ? roundUsd(rawMeasuredCost)
       : null;
-    const estimatedCost = measuredCost == null && Number.isFinite(Number(result.estimated_cost_usd)) && Number(result.estimated_cost_usd) >= 0
+    const estimatedCost = measuredCost == null && result.estimated_cost_usd !== null && result.estimated_cost_usd !== undefined && Number.isFinite(Number(result.estimated_cost_usd)) && Number(result.estimated_cost_usd) >= 0
       ? roundUsd(result.estimated_cost_usd)
       : (measuredCost == null && result.outcome === 'unknown' ? (lease.reserved_cost_usd || 0) : null);
+    const settledOutcome = result.outcome || 'complete';
+    const isFailedOutcome = ['failed', 'unparseable', 'error', 'timeout'].includes(settledOutcome);
+    if (lease.priority === 'autonomous') {
+      if (!this._consecutiveAutoFailures) this._consecutiveAutoFailures = new Map();
+      const scopeKey = String(lease.connection_id || lease.tank_id || lease.engine_id || 'default');
+      if (isFailedOutcome) {
+        const list = (this._consecutiveAutoFailures.get(scopeKey) || []).filter(ts => ts >= now - 60 * 60_000);
+        list.push(now);
+        this._consecutiveAutoFailures.set(scopeKey, list.slice(-64));
+      } else if (settledOutcome !== 'aborted') {
+        // Any real success breaks the consecutive failure streak for this connection/tank immediately!
+        this._consecutiveAutoFailures.delete(scopeKey);
+      }
+    }
     const settled = {
       ...lease,
       ended_at: now,
@@ -601,13 +670,15 @@ export class HostResources {
       estimated_tokens: estimatedTokens,
       measured_cost_usd: measuredCost,
       estimated_cost_usd: estimatedCost,
+      ...(result.cost_unknown === true || (measuredCost == null && tokens != null) ? { cost_unknown: true } : {}),
       reserved_tokens: 0,
-      outcome: result.outcome || 'complete',
+      outcome: settledOutcome,
     };
 
+    const countCall = settled.count_as_call !== false;
     const bucket = this.ensureBucket(now);
     if (settled.began_at >= bucket.from && settled.began_at < bucket.until) {
-      bucket.calls++;
+      if (countCall) bucket.calls++;
       if (tokens != null) bucket.measured_tokens += tokens;
       else if (estimatedTokens != null) bucket.estimated_tokens += estimatedTokens;
     }
@@ -626,7 +697,7 @@ export class HostResources {
       }
       const purposeKey = settled.purpose || '';
       const stat = byPurpose.get(purposeKey) || emptyPurposeStat();
-      stat.calls++;
+      if (countCall) stat.calls++;
       if (tokens != null) stat.measured_tokens += tokens;
       else if (estimatedTokens != null) stat.estimated_tokens += estimatedTokens;
       if (measuredCost != null) stat.measured_cost_usd = roundUsd(stat.measured_cost_usd + measuredCost);

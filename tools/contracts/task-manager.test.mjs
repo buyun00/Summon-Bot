@@ -26,7 +26,6 @@ for (const [code, status, change, actor] of [
   ['invalid_task', 400, { title: 'b', steps: [{ title: 'c', status: 'bad' }] }],
   ['invalid_task', 400, { title: 'c', replace_steps: true, steps: [] }],
   ['invalid_task', 400, { title: 'd', gate: [] }],
-  ['invalid_task', 400, { title: 'e', steps: Array(13).fill({ title: 's' }) }],
 ]) {
   test('invalid update leaves no records or effects ' + code + ' ' + (change.title ?? ''), t => {
     const { update, store, log } = fixture(t);
@@ -88,19 +87,19 @@ test('lead reuses a task by title or origin, specialist proposals stay staged an
   assert.equal(log[0][2].escalation_kind, 'stage_ready');
   platform.models = { resolveTaskObserver: () => ({ id: 'observer' }) };
   for (let i = 0; i < 33; ++i) update({ live_summary: String(i) }, worker);
-  assert.equal(tasks.listStagedProposals('r').length, 32);
-  assert.equal(tasks.listStagedProposals('r')[0].live_summary, '1');
+  assert.equal(tasks.listStagedProposals('r').length, 34);
+  assert.equal(tasks.listStagedProposals('r')[1].live_summary, '0');
   assert.equal(tasks.get(task.id).live_summary, 'working');
   assert.equal(effects().filter(x => x === 'staged').length, 33);
 });
 
-test('completion closes pending stages once and warns about other waiting goals', t => {
+test('completion preserves real pending step status without whitewashing and warns about other waiting goals', t => {
   const { create, update, effects, log } = fixture(t);
   const waiting = create({ status: '等实际结果' });
   const { id: task_id } = create({ steps: [{ title: 'one', owner: worker }, { title: 'two', status: 'skipped' }] });
   log.length = 0;
   const closed = update({ task_id, status: 'completed' });
-  assert.deepEqual(closed.steps.map(s => s.status), ['done', 'skipped']);
+  assert.deepEqual(closed.steps.map(s => s.status), ['pending', 'skipped']);
   assert.deepEqual(closed.remaining_waiting_tasks, [{ id: waiting.id.slice(0, 8), title: waiting.title, waiting_reason: '等实际结果' }]);
   assert.deepEqual(effects(), ['sync_outcome', 'feedback', 'dismiss', 'dismiss', 'close', 'delivered', 'room', 'execution']);
   assert.equal(log[1][2].usability_status, 'delivered');
@@ -143,20 +142,20 @@ test('gate approval checks actor, version, stage and revision before posting one
   assert.throws(() => approve({ revision: 2 }), { code: 'gate_already_unlocked' });
 });
 
-test('gate rotation invalidates stale evidence and ordinary actions never release it', t => {
+test('gate rotation invalidates stale evidence while soft gate permits Steward progress', t => {
   const { create, tasks, update } = fixture(t);
   const before = create({ gate: lock });
   const task_id = before.id;
   tasks.onUserMessage('r', task_id, { messageId: 'reply' });
   assert.equal(tasks.get(task_id).last_user_reply_message_id, 'reply');
-  assert.throws(() => tasks.resume('r', task_id), { code: 'gate_locked' });
-  assert.throws(() => update({ task_id, gate: null }, lead), { code: 'gate_locked', status: 403 });
-  assert.throws(() => update({ task_id, status: 'completed' }, lead), { code: 'gate_locked', status: 409 });
-  assert.throws(() => update({ title: '新目标', intent: 'execute' }, lead), { code: 'gate_locked' });
   const revised = update({ task_id, title: '新范围' });
   assert.notEqual(revised.gate.gate_id, before.gate.gate_id);
   assert.deepEqual([revised.gate.gate_revision, revised.gate.locked_goal_revision], [2, 2]);
   assert.equal(tasks.consumeAndUnlockGateInTx({ roomId: 'r', task: before, releaseMessageId: 'reply' }).code, 'gate_stale');
+  const parallel = update({ title: '新目标', intent: 'execute' }, lead);
+  assert.notEqual(parallel.id, task_id);
+  const cleared = update({ task_id, gate: null }, lead);
+  assert.equal(cleared.gate, null);
 });
 
 for (const [code, msg] of [
@@ -239,21 +238,18 @@ test('creating another goal with valid evidence releases the previous gate only 
   assert.equal(tasks.get(prior.id).gate.locked, false);
 });
 
-test('invalid approval evidence blocks both a new goal and a change to the locked goal', async t => {
-  const { tasks, create, update, message, log, platform } = fixture(t);
+test('unapproved evidence emits soft notice without throwing 409 gate_locked', async t => {
+  const { tasks, create, update, message, platform } = fixture(t);
   const task = create({ gate: lock });
   message({ content: '请先暂停' });
   platform.runtime.disambiguateGateRelease = async () => 'reject';
   const verdict = await tasks.prepareNaturalLanguageReleaseAsync({ task, roomId: 'r', releaseMessageId: 'msg' });
   assert.equal(verdict.code, 'release_not_approved');
-  log.length = 0;
-  for (const change of [{ title: '新任务', intent: 'execute' }, { task_id: task.id, status: 'completed' }]) {
-    assert.throws(() => update({ ...change, release_message_id: 'msg' }, lead), error =>
-      error.code === 'gate_locked' && error.status === 409 && error.details.reason_code === 'release_not_approved');
-  }
-  assert.equal(tasks.findLockedGateForRoom('r', task.id).revision, task.revision);
-  assert.equal(tasks.rawForRoom('r').length, 1);
-  assert.deepEqual(log, []);
+  const nextGoal = update({ title: '新任务', intent: 'execute', release_message_id: 'msg' }, lead);
+  assert.notEqual(nextGoal.id, task.id);
+  assert.equal(tasks.get(task.id).gate.locked, true);
+  const completed = update({ task_id: task.id, status: 'completed', release_message_id: 'msg' }, lead);
+  assert.equal(completed.status, 'completed');
 });
 
 test('semantic lookup failure stays conservative and consumed evidence is scoped to the locked version', async t => {

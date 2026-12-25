@@ -2,6 +2,7 @@ import { mkdir, rm, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { assertInstallationWritable, readInstallationState } from '../../../scripts/installation/installation-state.mjs';
 import { botStateDbPath } from '../../../capabilities/bot-management/folders.mjs';
+import { archiveColdBotTranscripts } from '../../../capabilities/shared/cold-archive.mjs';
 import { BotStore } from '../storage/store.mjs';
 import { UsageLedger } from '../agent/usage.mjs';
 import { Inbox } from '../storage/inbox.mjs';
@@ -99,9 +100,16 @@ export class BotInboxes {
     return inbox;
   }
 
-  reclaimFreePages(maxPages = 128) {
-    this.usage?.reclaimFreePages?.(maxPages);
-    for (const inbox of this.inboxes.values()) inbox.store.reclaimFreePages(maxPages);
+  runMaintenance() {
+    try { this.usage?.rollupOldUsage?.({ maxAgeDays: 30 }); } catch {}
+    for (const inbox of this.inboxes.values()) {
+      try { archiveColdBotTranscripts(inbox.store, inbox.store.path); } catch {}
+    }
+  }
+
+  reclaimFreePages(maxPages = 128, options = undefined) {
+    this.usage?.reclaimFreePages?.(maxPages, options);
+    for (const inbox of this.inboxes.values()) inbox.store.reclaimFreePages(maxPages, options);
   }
 
   async dispose(id) {

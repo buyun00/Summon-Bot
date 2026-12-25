@@ -431,14 +431,16 @@ html.dark .user-avatar.is-initial { background: rgba(140, 166, 138, 0.24); color
   user-select: text;
 }
 .desktop-overlay .floating-header,
-.desktop-overlay .chat-title-pill,
 .desktop-overlay .chat-header-actions,
 .desktop-overlay .sidebar-toolbar,
 .desktop-overlay .detail-panel-toolbar,
 .desktop-overlay .usage-header,
-.desktop-overlay .models-header { -webkit-app-region: drag; app-region: drag; }
-.desktop-overlay :is(button, a, input, textarea, select, summary, [contenteditable], .context-menu, .quota-popover),
-.desktop-overlay :is(button, a, input, textarea, select, summary, [contenteditable], .context-menu, .quota-popover) * {
+.desktop-overlay .models-header,
+.desktop-overlay .page-nav-bar,
+.desktop-overlay .ob-window-bar,
+.desktop-overlay [data-tauri-drag-region] { -webkit-app-region: drag; app-region: drag; }
+.desktop-overlay :is(button, a, input, textarea, select, summary, [contenteditable], .context-menu, .quota-popover, .speed-header-anchor, .speed-popover, summon-wordmark, .chat-title-pill, .ob-window-controls, .summon-window-controls, [data-no-drag]),
+.desktop-overlay :is(button, a, input, textarea, select, summary, [contenteditable], .context-menu, .quota-popover, .speed-header-anchor, .speed-popover, summon-wordmark, .chat-title-pill, .ob-window-controls, .summon-window-controls, [data-no-drag]) * {
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
@@ -492,18 +494,26 @@ html.dark .user-avatar.is-initial { background: rgba(140, 166, 138, 0.24); color
   }
 }
 
-/* Tauri handles window dragging natively via startDragging(); disable Chromium CSS app-region on WebView2 to avoid conflicts. */
-html[data-desktop-engine="tauri"].desktop-overlay .floating-header,
-html[data-desktop-engine="tauri"].desktop-overlay .chat-title-pill,
-html[data-desktop-engine="tauri"].desktop-overlay .chat-header-actions,
-html[data-desktop-engine="tauri"].desktop-overlay .sidebar-toolbar,
-html[data-desktop-engine="tauri"].desktop-overlay .detail-panel-toolbar,
-html[data-desktop-engine="tauri"].desktop-overlay .usage-header,
-html[data-desktop-engine="tauri"].desktop-overlay .models-header,
-html[data-desktop-engine="tauri"].desktop-overlay .page-nav-bar,
-html[data-desktop-engine="tauri"].desktop-overlay .ob-window-bar {
+/* macOS Tauri handles window dragging via startDragging(); Windows WebView2 uses native non-client CSS app-region: drag. */
+html[data-desktop-engine="tauri"][data-desktop-platform="darwin"].desktop-overlay .floating-header,
+html[data-desktop-engine="tauri"][data-desktop-platform="darwin"].desktop-overlay .chat-title-pill,
+html[data-desktop-engine="tauri"][data-desktop-platform="darwin"].desktop-overlay .chat-header-actions,
+html[data-desktop-engine="tauri"][data-desktop-platform="darwin"].desktop-overlay .sidebar-toolbar,
+html[data-desktop-engine="tauri"][data-desktop-platform="darwin"].desktop-overlay .detail-panel-toolbar,
+html[data-desktop-engine="tauri"][data-desktop-platform="darwin"].desktop-overlay .usage-header,
+html[data-desktop-engine="tauri"][data-desktop-platform="darwin"].desktop-overlay .models-header,
+html[data-desktop-engine="tauri"][data-desktop-platform="darwin"].desktop-overlay .page-nav-bar,
+html[data-desktop-engine="tauri"][data-desktop-platform="darwin"].desktop-overlay .ob-window-bar {
   -webkit-app-region: no-drag;
   app-region: no-drag;
+}
+
+/* Pause CSS animations ONLY when the desktop window is genuinely occluded (minimized or hidden in tray);
+   visible unfocused windows keep 100% of animations and bot avatars alive. */
+html.summon-occluded *,
+html.summon-occluded *::before,
+html.summon-occluded *::after {
+  animation-play-state: paused !important;
 }
 
 /* Native-style Windows caption controls for Tauri frameless overlay (matches Electron titleBarOverlay 46x44 buttons) */

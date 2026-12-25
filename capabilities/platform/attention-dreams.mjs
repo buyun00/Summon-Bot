@@ -1,5 +1,5 @@
-import { DEFAULT_FOREGROUND_RESERVE_PCT } from './attention-admission.mjs';
 import { isDreamTension } from './attention-signals.mjs';
+import { isQuotaTankExhausted } from './attention-admission.mjs';
 
 const DREAM_CONSOLIDATE_SILENCE_MS = 2 * 60_000;
 const DREAM_CONSOLIDATE_INFLIGHT_COOLDOWN_MS = 30 * 60_000;
@@ -51,12 +51,7 @@ export function isSystemQuietForPromote(scheduler, nowMs = Date.now()) {
     if (dreamerModel?.connection_id && models?.buildQuotaTanks && models?.catalog) {
       const tanks = models.buildQuotaTanks(models.catalog(), scheduler.platform.engines?.list?.({ fresh: false }) || []);
       const tank = tanks.find(t => Array.isArray(t.connectionIds) && t.connectionIds.includes(dreamerModel.connection_id));
-      if (tank && Array.isArray(tank.usage?.windows)) {
-        for (const w of tank.usage.windows) {
-          const rem = Number(w.remainingPercent);
-          if (Number.isFinite(rem) && rem <= DEFAULT_FOREGROUND_RESERVE_PCT) return false;
-        }
-      }
+      if (isQuotaTankExhausted(tank).exhausted) return false;
     }
   } catch {}
   return true;
@@ -157,12 +152,7 @@ function isDreamerQuotaHealthy(scheduler) {
     if (dreamerModel?.connection_id && models?.buildQuotaTanks && models?.catalog) {
       const tanks = models.buildQuotaTanks(models.catalog(), scheduler.platform.engines?.list?.({ fresh: false }) || []);
       const tank = tanks.find(t => Array.isArray(t.connectionIds) && t.connectionIds.includes(dreamerModel.connection_id));
-      if (tank && Array.isArray(tank.usage?.windows)) {
-        for (const w of tank.usage.windows) {
-          const rem = Number(w.remainingPercent);
-          if (Number.isFinite(rem) && rem <= DEFAULT_FOREGROUND_RESERVE_PCT) return false;
-        }
-      }
+      if (isQuotaTankExhausted(tank).exhausted) return false;
     }
   } catch {}
   return true;

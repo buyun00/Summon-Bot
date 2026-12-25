@@ -74,13 +74,25 @@ internal fun formatAndroidGoalProgress(task: SummonRoomTask): String {
         return "${minOf(gateTotal, task.gate.current ?: 0)}/$gateTotal"
     }
     if (task.steps.size > 1) {
-        if (task.status == "completed") return "${task.steps.size}/${task.steps.size} 阶段"
+        if (task.status == "completed") {
+            val doneOnly = task.steps.count { it.status == "done" }
+            val skippedOnly = task.steps.count { it.status == "skipped" }
+            if (doneOnly == task.steps.size) return "${task.steps.size}/${task.steps.size} 阶段"
+            return if (skippedOnly > 0) {
+                "已结案 · 完成 $doneOnly/${task.steps.size}（跳过 $skippedOnly）"
+            } else {
+                "已结案 · 完成 $doneOnly/${task.steps.size}"
+            }
+        }
         val activeIdx = task.progress?.currentStepIndex ?: minOf(task.steps.size, task.doneCount + 1)
         return "阶段 $activeIdx/${task.steps.size}"
     }
     val progTotal = task.progress?.total
     if (progTotal != null && progTotal > 1) {
-        if (task.status == "completed") return "$progTotal/$progTotal 阶段"
+        if (task.status == "completed") {
+            val done = task.progress.done ?: progTotal
+            return if (done >= progTotal) "$progTotal/$progTotal 阶段" else "已结案 · 完成 $done/$progTotal"
+        }
         val activeIdx = task.progress.currentStepIndex ?: minOf(progTotal, (task.progress.done ?: 0) + 1)
         return "阶段 $activeIdx/$progTotal"
     }
@@ -292,17 +304,11 @@ internal fun WorkOverflowMenuButton(
 internal fun WorkLiveExecRow(
     exec: AndroidWorkLiveExecItem,
     indented: Boolean,
-    onOpenExecution: (SummonReference) -> Unit,
 ) {
     val palette = LocalSummonPalette.current
-    val baseMod = Modifier
+    val rowMod = Modifier
         .fillMaxWidth()
-        .padding(start = if (indented) 12.dp else 2.dp, top = 2.dp, bottom = 2.dp)
-    val rowMod = if (exec.execRef != null) {
-        baseMod.clip(RoundedCornerShape(6.dp)).clickable { onOpenExecution(exec.execRef) }.padding(vertical = 2.dp)
-    } else {
-        baseMod.padding(vertical = 2.dp)
-    }
+        .padding(start = if (indented) 12.dp else 2.dp, top = 4.dp, bottom = 4.dp)
     Row(
         modifier = rowMod,
         verticalAlignment = Alignment.CenterVertically,
@@ -320,9 +326,6 @@ internal fun WorkLiveExecRow(
         if (exec.isLive && exec.startedAtMs != null && exec.startedAtMs > 0L) {
             WorkElapsedClockText(exec.startedAtMs)
         }
-        if (exec.execRef != null) {
-            Text("日志 ›", style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
-        }
     }
 }
 
@@ -331,14 +334,13 @@ internal fun WorkActiveStageInner(
     task: SummonRoomTask,
     displayExecs: List<AndroidWorkLiveExecItem>,
     livenessState: String,
-    onOpenExecution: (SummonReference) -> Unit,
 ) {
     val palette = LocalSummonPalette.current
     when {
         displayExecs.isNotEmpty() -> {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 displayExecs.forEach { ex ->
-                    WorkLiveExecRow(exec = ex, indented = true, onOpenExecution = onOpenExecution)
+                    WorkLiveExecRow(exec = ex, indented = true)
                 }
             }
         }

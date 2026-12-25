@@ -18,7 +18,6 @@ struct ChatView: View {
     @State private var showReferences = false
     @State private var showDetails = false
     @State var showModels = false
-    @State var activeExecutionRef: SummonReference?
     @State var executionsExpanded = false
     @State var expandedDoneStageTaskIDs: Set<String> = []
     @State private var showExecutionHistory = false
@@ -133,16 +132,6 @@ struct ChatView: View {
         .summonSheet(isPresented: $showModels) { ModelSettingsView() }
         .summonSheet(isPresented: $showExecutionHistory) {
             NavigationStack { SummonObjectList(section: .executions, space: SummonReference(kind: "room", id: roomID)) }
-        }
-        .summonSheet(item: $activeExecutionRef) { ref in
-            NavigationStack {
-                SummonExecutionView(ref: ref)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("关闭") { activeExecutionRef = nil }
-                        }
-                    }
-            }
         }
         .summonSheet(isPresented: $showReferences) {
             SummonReferencePicker(roomID: roomID) { ref in

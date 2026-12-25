@@ -54,8 +54,9 @@ export async function execute(run, { expect, until, http, pauseChatBots }) {
       turn.batch === 12 && turn.total === 13 && turn.offset === 12 && turn.lastFile === 'p13.txt' && turn.marker === 'PAGE-813');
   }
   await api.post(path + '/tasks/' + task.id, { active_constraints: ['范围已改变，仅做摘录'] });
-  const rejected = await http('POST', '/executions/input', { target: work.target, kind: 'next',
+  const revised = await http('POST', '/executions/input', { target: work.target, kind: 'next',
     expected_goal_revision: task.goal_revision, input: '沿用原范围' });
-  expect('An explicitly stale revision cannot start a third turn', rejected.status === 409 &&
-    rejected.body.code === 'goal_revision_stale' && run.turns.length === 2);
+  const staleNotice = Array.isArray(revised.body?.proposal_notices)
+    && revised.body.proposal_notices.some(n => n.code === 'goal_revision_stale' && n.expected_goal_revision === task.goal_revision);
+  expect('A stale revision surfaces a soft notice instead of hard-blocking execution', revised.status === 200 && staleNotice);
 }

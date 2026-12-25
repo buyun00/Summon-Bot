@@ -200,16 +200,20 @@ test('stamina keeps engine availability, balance and missing telemetry separate'
   assert.equal(models.engineStaminaSummary(engine('failed')).text, 'ready · 额度查询暂不可用');
 });
 
-test('scheduler still checks each window and rejects stale or unavailable telemetry', () => {
+test('scheduler honors explicit reserve and confirmed quota errors without hardcoded percentage cutoffs', () => {
   const nowMs = Date.parse(checkedAt);
-  for (const [sample, code] of [
-    [windows(90, 25), 'below_foreground_reserve'], [windows(90, 26), undefined],
-    [{ ...windows(90), checkedAt: earlier }, 'quota_stale'], [{ status: 'error' }, 'quota_error'],
-    [{ status: 'ready', checkedAt }, 'quota_unknown'],
+  for (const [sample, opts, code] of [
+    [windows(90, 25), { nowMs }, undefined],
+    [windows(90, 25), { nowMs, reservePercent: 25 }, 'below_explicit_reserve'],
+    [windows(90, 26), { nowMs, reservePercent: 25 }, undefined],
+    [{ ...windows(90), checkedAt: earlier }, { nowMs }, undefined],
+    [{ status: 'error', error: { status: 429, code: 'rate_limit_exceeded' } }, { nowMs }, 'quota_error'],
+    [{ status: 'error', error: { message: 'transient network timeout' } }, { nowMs }, undefined],
+    [{ status: 'ready', checkedAt }, { nowMs }, undefined],
   ]) {
     const models = fixture({ usage: { 'executor:worker': sample } });
     const scheduler = new AttentionScheduler({ platform: { models, engines: { get: engine } } });
-    const result = scheduler.checkExternalQuotaAdmission('worker', { nowMs });
+    const result = scheduler.checkExternalQuotaAdmission('worker', opts);
     assert.deepEqual([result.allowed, result.code], [!code, code]);
   }
 });

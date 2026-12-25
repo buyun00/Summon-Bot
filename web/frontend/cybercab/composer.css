@@ -124,6 +124,7 @@ html.dark .composer-shell-wrap {
   opacity: 0.24;
   z-index: 0;
   pointer-events: none;
+  transform: translateZ(0);
   -webkit-mask-image:
     linear-gradient(to bottom, transparent 0%, #000 12px, #000 calc(100% - 12px), transparent 100%),
     linear-gradient(to right, transparent 0%, #000 12px, #000 calc(100% - 12px), transparent 100%);
@@ -151,6 +152,7 @@ html.dark .composer-shell-wrap.is-awaiting-reply:focus-within > .composer-glow-f
   overflow: hidden;
   z-index: 2;
   pointer-events: none;
+  transform: translateZ(0);
   -webkit-mask:
     linear-gradient(#000 0 0) content-box,
     linear-gradient(#000 0 0);

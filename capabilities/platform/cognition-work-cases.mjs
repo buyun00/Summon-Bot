@@ -282,10 +282,11 @@ export function recordEngineTurnReceipt(cognition, session, callId, facts = {}) 
 
 export function recordWorkCaseFeedback(cognition, goalOrCaseId, {
   aspect = 'quality', // topic | scope | quality | style | timing
-  polarity = 'unknown', // positive | negative | correction | unknown
+  polarity = 'unknown', // positive | negative | correction | neutral | unknown
   summary = '',
   source_kind = 'user_message',
   source_id = null,
+  actor_id = null,
   usability_status = null,
   verified_scope = null,
   artifact_version = null,
@@ -303,7 +304,7 @@ export function recordWorkCaseFeedback(cognition, goalOrCaseId, {
     if (!current) return null;
     const list = Array.isArray(current.user_feedback) ? [...current.user_feedback] : [];
     const cleanAspect = ['topic', 'scope', 'quality', 'style', 'timing', 'direction'].includes(aspect) ? aspect : 'quality';
-    const cleanPolarity = ['positive', 'negative', 'correction', 'unknown'].includes(polarity) ? polarity : 'unknown';
+    const cleanPolarity = ['positive', 'negative', 'correction', 'neutral', 'unknown'].includes(polarity) ? polarity : 'unknown';
     const existingIdx = source_id
       ? list.findIndex(f => f.source_kind === source_kind && f.source_id === source_id && f.aspect === cleanAspect)
       : -1;
@@ -332,6 +333,7 @@ export function recordWorkCaseFeedback(cognition, goalOrCaseId, {
         summary: cleanShort(summary || rejection_reason || '', 300),
         source_kind,
         source_id: source_id || null,
+        ...(actor_id ? { actor_id: cleanShort(String(actor_id), 80) } : {}),
         ...(user_message_id ? { user_message_id } : {}),
         ...(artifact_version ? { artifact_version: cleanShort(String(artifact_version), 64) } : {}),
         ...(result_id ? { result_id: cleanShort(String(result_id), 120) } : {}),
@@ -345,10 +347,26 @@ export function recordWorkCaseFeedback(cognition, goalOrCaseId, {
       list.push(entry);
     }
 
-    // Preserve rejected artifact versions explicitly so future similar tasks recall what failed and why (P1.4)
+    // Strictly separate real user rejections (`rejected_versions`) from bot self-rework (`bot_rework_notes`)
+    // so internal bot reviews NEVER poison historical user-rejection preferences!
     const rejectedVersions = Array.isArray(current.rejected_versions) ? [...current.rejected_versions] : [];
+    const botReworkNotes = Array.isArray(current.bot_rework_notes) ? [...current.bot_rework_notes] : [];
     let addedRejection = false;
-    if (cleanPolarity === 'negative' || usability_status === 'rejected' || usability_status === 'needs_rework' || rejection_reason) {
+    const isBotSelfRework = source_kind === 'bot_review' && cleanPolarity !== 'negative' && !entry.user_message_id;
+    if (isBotSelfRework && (usability_status === 'needs_rework' || rejection_reason || entry.summary)) {
+      const existingNoteIdx = botReworkNotes.findIndex(rn => rn.feedback_id === entry.id);
+      const reworkRecord = {
+        feedback_id: entry.id,
+        source_kind,
+        actor_id: entry.actor_id || 'bot',
+        artifact_version: entry.artifact_version || (entry.result_revision ? `v${entry.result_revision}` : `g${current.goal_revision || 1}`),
+        ...(entry.result_id ? { result_id: entry.result_id } : {}),
+        reason: entry.rejection_reason || entry.summary,
+        observed_at,
+      };
+      if (existingNoteIdx >= 0) botReworkNotes[existingNoteIdx] = { ...botReworkNotes[existingNoteIdx], ...reworkRecord };
+      else botReworkNotes.push(reworkRecord);
+    } else if (cleanPolarity === 'negative' || usability_status === 'rejected' || rejection_reason) {
       const existingRvIdx = rejectedVersions.findIndex(rv =>
         rv.feedback_id === entry.id
         || (entry.user_message_id && rv.user_message_id && rv.user_message_id === entry.user_message_id),
@@ -359,11 +377,15 @@ export function recordWorkCaseFeedback(cognition, goalOrCaseId, {
           ...prevRv,
           ...(entry.result_id && !prevRv.result_id ? { result_id: entry.result_id } : {}),
           ...(entry.artifact_version && !prevRv.artifact_version ? { artifact_version: entry.artifact_version } : {}),
+          ...(source_kind && !prevRv.source_kind ? { source_kind } : {}),
+          ...(entry.actor_id && !prevRv.actor_id ? { actor_id: entry.actor_id } : {}),
         };
       } else {
         addedRejection = true;
         rejectedVersions.push({
           feedback_id: entry.id,
+          source_kind,
+          ...(entry.actor_id ? { actor_id: entry.actor_id } : {}),
           artifact_version: entry.artifact_version || (entry.result_revision ? `v${entry.result_revision}` : `g${current.goal_revision || 1}`),
           ...(entry.result_id ? { result_id: entry.result_id } : {}),
           ...(entry.user_message_id ? { user_message_id: entry.user_message_id } : {}),
@@ -387,6 +409,7 @@ export function recordWorkCaseFeedback(cognition, goalOrCaseId, {
       id: current.id,
       user_feedback: list.slice(-40),
       ...(rejectedVersions.length ? { rejected_versions: rejectedVersions.slice(-20) } : {}),
+      ...(botReworkNotes.length ? { bot_rework_notes: botReworkNotes.slice(-20) } : {}),
       ...(nextRepairCount > (current.repair_count || 0) ? { repair_count: nextRepairCount } : {}),
       ...(nextUsability ? { usability_status: nextUsability } : {}),
       ...(verified_scope ? { verified_scope: cleanShort(verified_scope, 400) } : {}),

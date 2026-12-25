@@ -114,6 +114,7 @@ pub(super) struct AppState {
     pub(super) drop_seq: AtomicU64,
     pub(super) dropped_files: Mutex<HashMap<String, PathBuf>>,
     pub(super) last_maximized: AtomicBool,
+    pub(super) last_occluded: AtomicBool,
     pub(super) quitting: AtomicBool,
     pub(super) quit_dialog_open: AtomicBool,
 }
@@ -190,6 +191,7 @@ impl AppState {
             drop_seq: AtomicU64::new(0),
             dropped_files: Mutex::new(HashMap::new()),
             last_maximized: AtomicBool::new(false),
+            last_occluded: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
             quit_dialog_open: AtomicBool::new(false),
         }

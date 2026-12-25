@@ -70,7 +70,6 @@ internal class ChatRoomUi {
     var staging by mutableStateOf(false)
     var localError by mutableStateOf<String?>(null)
     var showDetails by mutableStateOf(false)
-    var activeExecutionRef by mutableStateOf<SummonReference?>(null)
     var executionsExpanded by mutableStateOf(false)
     var activityTickerIndex by mutableIntStateOf(0)
     var lastWorkingTickerItem by mutableStateOf<ActiveBotStatus?>(null)
@@ -360,9 +359,6 @@ private fun ChatRoomContext.ChatDialogs(references: List<SummonReference>) {
         Surface(Modifier.fillMaxSize(), color = palette.background) {
             RoomDetailsScreen(store, roomID) { ui.showDetails = false }
         }
-    }
-    ui.activeExecutionRef?.let { ref ->
-        SummonReferenceDialog(store, ref) { ui.activeExecutionRef = null }
     }
     if (ui.showReferences) SummonReferencePicker(store, roomID, onSelect = { ref ->
         if (ref !in references) store.setDraftReferences(references + ref, roomID)

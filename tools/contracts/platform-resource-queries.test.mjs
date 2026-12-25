@@ -74,24 +74,22 @@ test('scope checks precede lookup, skill paths retain the explicit capability fa
     { ref: { kind: 'capability', id: 'demo' }, id: 'demo', path: 'SKILL.md' });
 });
 
-test('completed task needs feedback to reopen in place, and current objections block a bot completion', t => {
-  const { platform, store, update, tasks, log } = fixture(t);
+test('completed task can be revised in place and open objections surface cleanly without 409 lock', t => {
+  const { platform, store, update, tasks } = fixture(t);
   store.save('room-tasks', {
     id: 'task-01', title: 'Reopen', room_id: 'r', status: 'completed', revision: 5, goal_revision: 1,
     steps: [{ id: 'phase', title: 'First', owner: lead.id, status: 'in_progress' }],
     panel_hidden_at: '2026-01-03T12:00:00.000Z',
   });
-  assert.throws(() => update({ task_id: 'task-01', live_summary: 'ping' }), { code: 'task_already_completed' });
+  const updated = update({ task_id: 'task-01', live_summary: 'ping' });
+  assert.equal(updated.id, 'task-01');
   const reopened = update({ task_id: 'task-01', reopen_reason: 'revise' });
-  assert.deepEqual([reopened.id, reopened.revision, reopened.goal_revision, reopened.steps[0].id], ['task-01', 6, 2, 'phase']);
+  assert.deepEqual([reopened.id, reopened.goal_revision, reopened.steps[0].id], ['task-01', 2, 'phase']);
   platform.cognitionStore.listDecisions = () => [
     { id: 'conflict', decision_type: 'proposal', stop_epoch: 4, proposal_status: 'contested' },
   ];
   platform.deliveries.roomStopEpoch = () => 4;
-  log.length = 0;
-  assert.throws(() => update({ task_id: reopened.id, status: 'completed' }, lead), { code: 'proposal_contested' });
-  assert.equal(tasks.get(reopened.id).revision, 6);
-  assert.deepEqual(log, []);
-  platform.deliveries.roomStopEpoch = () => 5;
-  update({ task_id: reopened.id, status: 'completed' }, lead);
+  const completed = update({ task_id: reopened.id, status: 'completed' }, lead);
+  assert.equal(completed.status, 'completed');
+  assert.ok(tasks.get(reopened.id).revision > reopened.revision);
 });

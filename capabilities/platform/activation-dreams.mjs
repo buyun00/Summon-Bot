@@ -355,6 +355,8 @@ function trackDeliveredTask(nerves, task) {
       r?.room_id === task.room_id && r.task_id === task.id && r.goal_revision === goalRevision &&
       (r.delivered_at || r.displayed_at || r.confirmed_at));
     if (alreadySent) return;
+    // Artifacts use `task_artifact:<id>:<deliverableKey>`, so `task:<id>` (revision = goalRevision)
+    // is dedicated solely to task-level completion receipts and never collides with artifacts!
     nerves.platform.cognitionStore?.registerDeliveryResult?.({
       user_id: 'user',
       result_id: `task:${task.id}`,

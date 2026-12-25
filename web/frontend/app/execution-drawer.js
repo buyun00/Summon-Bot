@@ -25,9 +25,16 @@ function formatGoalProgress(task) {
   }
   const steps = Array.isArray(task.steps) ? task.steps : [];
   if (steps.length > 1) {
-    const done = steps.filter(s => s.status === 'done' || s.status === 'skipped').length;
-    if (task.status === 'completed') return `${steps.length}/${steps.length} 阶段`;
-    const activeIdx = task.progress?.current_step_index || Math.min(steps.length, done + 1);
+    const doneOnly = steps.filter(s => s.status === 'done').length;
+    const skippedOnly = steps.filter(s => s.status === 'skipped').length;
+    if (task.status === 'completed') {
+      if (doneOnly === steps.length) return `${steps.length}/${steps.length} 阶段`;
+      return skippedOnly > 0
+        ? `已结案 · 完成 ${doneOnly}/${steps.length}（跳过 ${skippedOnly}）`
+        : `已结案 · 完成 ${doneOnly}/${steps.length}`;
+    }
+    const settled = doneOnly + skippedOnly;
+    const activeIdx = task.progress?.current_step_index || Math.min(steps.length, settled + 1);
     return `阶段 ${activeIdx}/${steps.length}`;
   }
   return '';
@@ -167,39 +174,30 @@ function renderStageStatus({ task, displayExecs, livenessState, isGoalLive, room
 
 function renderRoadmap(model, steps) {
   const { task, isGoalLive, goalTone } = model;
-  const doneStages = steps.filter(s => s.status === 'done' || s.status === 'skipped');
-  const activeStage = steps.find(s => s.status === 'in_progress')
-    || steps.find(s => s.status === 'waiting' || s.status === 'blocked')
-    || steps.find(s => s.status === 'pending')
-    || null;
-  const pendingStages = steps.filter(s => s !== activeStage && !['done', 'skipped'].includes(s.status));
+  const doneStages = steps.filter(s => s.status === 'done');
+  const skippedStages = steps.filter(s => s.status === 'skipped');
+  const inProgressStages = steps.filter(s => s.status === 'in_progress');
+  const blockedOrWaitingStages = steps.filter(s => s.status === 'waiting' || s.status === 'blocked');
+  const activeStages = [...inProgressStages, ...blockedOrWaitingStages];
+  const pendingStages = steps.filter(s => s.status === 'pending');
   const doneExpanded = Boolean(ui.expandedDoneStagesByTask[task.id]);
 
-  const doneHtml = doneStages.length ? (
-    doneStages.length === 1 && !doneExpanded
-      ? `<div class="work-stage-done-one"><span class="work-stage-check">✓</span><span class="work-stage-done-title">${esc(doneStages[0].title)}</span></div>`
-      : `<div class="work-stage-done-group">
-               <button type="button" class="work-stage-done-toggle" data-action="toggle-done-stages" data-task-id="${esc(task.id)}" aria-expanded="${doneExpanded}">
-                 <span class="work-stage-check">✓</span>
-                 <span>已完成 ${doneStages.length} 个阶段</span>
-                 <span class="work-stage-caret">${doneExpanded ? '▾' : '▸'}</span>
-               </button>
-               ${doneExpanded ? `<div class="work-stage-done-list">
-                 ${doneStages.map(s => `<div class="work-stage-done-item">✓ ${esc(s.title)}</div>`).join('')}
-               </div>` : ''}
-             </div>`
-  ) : '';
-
   const activeInnerHtml = renderStageStatus(model, false);
-  const activeHtml = activeStage ? `
+  const activeHtml = activeStages.length ? `
         <div class="work-stage-active">
-          <div class="work-stage-active-head">
-            <div class="work-stage-active-left">
-              <span class="work-dot is-sm is-${esc(goalTone)} ${isGoalLive ? 'is-live' : ''}"></span>
-              <span class="work-stage-active-title">${esc(activeStage.title)}</span>
-            </div>
-            ${activeStage.gate_hint ? `<span class="work-stage-hint">${esc(activeStage.gate_hint)}</span>` : ''}
-          </div>
+          ${activeStages.map(stage => {
+            const stageLive = stage.status === 'in_progress' && isGoalLive;
+            const stageTone = stage.status === 'in_progress' ? goalTone : 'warn';
+            return `
+              <div class="work-stage-active-head">
+                <div class="work-stage-active-left">
+                  <span class="work-dot is-sm is-${esc(stageTone)} ${stageLive ? 'is-live' : ''}"></span>
+                  <span class="work-stage-active-title">${esc(stage.title)}</span>
+                </div>
+                ${stage.gate_hint ? `<span class="work-stage-hint">${esc(stage.gate_hint)}</span>` : ''}
+              </div>
+            `;
+          }).join('')}
           ${activeInnerHtml}
         </div>
       ` : (activeInnerHtml || '');
@@ -218,7 +216,28 @@ function renderRoadmap(model, steps) {
         </div>
       ` : '';
 
-  return `${doneHtml}${activeHtml}${pendingHtml}`;
+  const doneHtml = doneStages.length ? (
+    doneStages.length === 1 && !doneExpanded
+      ? `<div class="work-stage-done-one"><span class="work-stage-check">✓</span><span class="work-stage-done-title">${esc(doneStages[0].title)}</span></div>`
+      : `<div class="work-stage-done-group">
+               <button type="button" class="work-stage-done-toggle" data-action="toggle-done-stages" data-task-id="${esc(task.id)}" aria-expanded="${doneExpanded}">
+                 <span class="work-stage-check">✓</span>
+                 <span>已完成 ${doneStages.length} 个阶段</span>
+                 <span class="work-stage-caret">${doneExpanded ? '▾' : '▸'}</span>
+               </button>
+               ${doneExpanded ? `<div class="work-stage-done-list">
+                 ${doneStages.map(s => `<div class="work-stage-done-item">✓ ${esc(s.title)}</div>`).join('')}
+               </div>` : ''}
+             </div>`
+  ) : '';
+
+  const skippedHtml = skippedStages.length
+    ? `<div class="work-stage-pending-list">
+        ${skippedStages.map(s => `<div class="work-stage-pending"><div class="work-stage-pending-left"><span class="work-stage-circle">⊘</span><span class="work-stage-pending-title">${esc(s.title)}（已跳过）</span></div></div>`).join('')}
+      </div>`
+    : '';
+
+  return `${activeHtml}${pendingHtml}${skippedHtml}${doneHtml}`;
 }
 
 function renderDrawerGoal({ task, displayExecs }, gIdx, multiGoal, menuHtml, roomSpeed = null) {
@@ -231,8 +250,11 @@ function renderDrawerGoal({ task, displayExecs }, gIdx, multiGoal, menuHtml, roo
   const boundTaskSpeed = (roomSpeed?.items || []).find(it => it.scope_kind === 'task_engine' && it.task_id === task.id);
   const taskSpeedBadge = boundTaskSpeed ? renderDrawerSpeedBadge(boundTaskSpeed.speed, boundTaskSpeed.label) : '';
   const model = { task, displayExecs, livenessState, isGoalLive, goalTone, roomSpeed };
+  const hasIncompleteSteps = steps.some(s => s.status !== 'done');
   const bodyHtml = task.status === 'completed'
-    ? '<div class="work-stage-note is-ok">✓ 已完成交付</div>'
+    ? (steps.length >= 1 && hasIncompleteSteps
+      ? `<div class="work-stage-note is-ok">✓ 已结案（保留未完成/跳过阶段真实状态）</div>${renderRoadmap(model, steps)}`
+      : '<div class="work-stage-note is-ok">✓ 已完成交付</div>')
     : steps.length > 1 ? renderRoadmap(model, steps) : renderStageStatus(model, true);
 
   return `

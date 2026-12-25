@@ -58,6 +58,7 @@ const fixture = 'data:text/javascript,' + encodeURIComponent(`
   export const readUsage = null, usageRange = null, finishUsageTotals = null, emptyUsageTotals = null, USAGE_PRICING = null;
   export const setVaultEnvResolver = () => {}, setActiveRedactionKernel = () => {};
   export const createRedactionKernel = () => ({ error: value => value });
+  export const archiveColdPlatformRecords = () => ({ archived: 0 });
   export class RecordStore { close() { log.push('store.close'); } }
   export class IncrementalSync {}
   export const syncPages = null, MAX_ATTACHMENT_REQUEST_BYTES = 1024;

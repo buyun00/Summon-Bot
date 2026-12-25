@@ -161,7 +161,6 @@ internal fun ChatRoomContext.ExecutionDrawer(activity: ChatActivity, visibleMess
             workState = roomWorkState,
             roomExecutions = roomExecutions,
             activeBotItems = activeBotItems,
-            onOpenExecution = { ref -> ui.activeExecutionRef = ref },
             onJumpPrompt = { msgId ->
                 ui.executionsExpanded = false
                 val index = visibleMessages.indexOfFirst { it.id == msgId }

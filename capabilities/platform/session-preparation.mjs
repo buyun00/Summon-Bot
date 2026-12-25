@@ -233,14 +233,36 @@ function sessionPolicy(platform, args, context, { actor, origin_room, engine, wo
     stopEpoch: Number.isSafeInteger(Number(args.stop_epoch)) ? Number(args.stop_epoch) : null,
     liveStopEpoch,
   });
-  if (proposalBoundary && !proposalBoundary.allowed) {
-    reject(proposalBoundary.code || 'proposal_review_pending', proposalBoundary.reason, 409, proposalBoundary);
+  if (proposalBoundary && !proposalBoundary.allowed && proposalBoundary.code === 'stop_epoch_stale') {
+    reject(proposalBoundary.code, proposalBoundary.reason, 409, proposalBoundary);
   }
+  const softNotices = [...(proposalBoundary?.notices || [])];
   const lockedGateForOpen = (actor.kind === 'bot' && origin_room?.id && access !== 'read')
     ? platform.tasks?.findLockedGateForRoom?.(origin_room.id, explicitTaskId)
     : null;
   if (lockedGateForOpen && !args.release_message_id) {
-    reject('gate_locked', `目标「${lockedGateForOpen.title}」已命中用户确认门禁，正在等待用户验收放行，暂不可发起下一阶段写型会话（只读排查请传 access:"read"，如用户已在群内明确放行请附带 release_message_id）。`, 409, { gate_id: lockedGateForOpen.gate?.gate_id });
+    const notice = {
+      code: 'soft_gate_notice',
+      gate_id: lockedGateForOpen.gate?.gate_id,
+      task_id: lockedGateForOpen.id,
+      message: `软提醒：目标「${lockedGateForOpen.title}」标记有待用户确认点，平台已放行本次会话并同步通知任务管理核对。`,
+    };
+    softNotices.push(notice);
+    platform.tasks?.enqueueGovernanceNotice?.(origin_room.id, {
+      kind: 'soft_gate_bypass',
+      task_id: lockedGateForOpen.id,
+      task_title: lockedGateForOpen.title,
+      actor_id: actor.id,
+      summary: notice.message,
+    });
+  }
+  if (proposalBoundary?.notices?.length && origin_room?.id) {
+    platform.tasks?.enqueueGovernanceNotice?.(origin_room.id, {
+      kind: 'proposal_soft_notice',
+      task_id: explicitTaskId || linkedTask?.id || null,
+      actor_id: actor.id,
+      summary: proposalBoundary.notices.map(n => n.message).join('；'),
+    });
   }
   const goal_revision = linkedTask?.goal_revision ?? (Number.isSafeInteger(Number(args.goal_revision)) ? Number(args.goal_revision) : 1);
   // For explicitly authorized isolated experiments, lock sandbox from the experiment boundary so caller args cannot loosen it.
@@ -256,7 +278,8 @@ function sessionPolicy(platform, args, context, { actor, origin_room, engine, wo
     access, explicitTaskId, sourceKind, mandateId, resolvedMandateVersion, experimentId,
     experimentIsolated: Boolean(experimentRecord),
     isSample, lockedGateForOpen,
-    goal_revision, sandbox, private_work, delivery_mode,
+    goal_revision, requestedGoalRevision: expectedGoalRevision, softNotices,
+    sandbox, private_work, delivery_mode,
   };
 }
 
@@ -269,9 +292,10 @@ function createSession(platform, args, context, call, {
   const { bot, rawRequestedTier, piTier, model, binding } = modelConfig;
   const {
     access, explicitTaskId, sourceKind, mandateId, resolvedMandateVersion, experimentId, experimentIsolated,
-    isSample, lockedGateForOpen, goal_revision, sandbox, private_work, delivery_mode,
+    isSample, lockedGateForOpen, goal_revision, requestedGoalRevision, softNotices = [], sandbox, private_work, delivery_mode,
   } = policy;
   let unlockedGateTaskId = null;
+  const finalSoftNotices = [...softNotices];
   const created = platform.store.transaction(() => {
     if (lockedGateForOpen && args.release_message_id) {
       const check = platform.tasks.consumeAndUnlockGateInTx({
@@ -280,10 +304,24 @@ function createSession(platform, args, context, call, {
         releaseMessageId: args.release_message_id,
         actor,
       });
-      if (!check.approved) {
-        reject('gate_locked', `目标「${lockedGateForOpen.title}」的阶段门禁核验未通过（${check.reason}），暂不可发起下一阶段写型会话。`, 409, { gate_id: lockedGateForOpen.gate?.gate_id, reason_code: check.code });
+      if (check.approved && !check.idempotent) unlockedGateTaskId = lockedGateForOpen.id;
+      else if (!check.approved) {
+        const notice = {
+          code: 'soft_gate_release_unverified',
+          reason_code: check.code || 'release_not_approved',
+          gate_id: lockedGateForOpen.gate?.gate_id,
+          task_id: lockedGateForOpen.id,
+          message: `软提醒：所附放行消息未通过核验（${check.reason || check.code || '未确认'}），平台已按软锁放行本次会话并通知任务管理核对。`,
+        };
+        finalSoftNotices.push(notice);
+        platform.tasks?.enqueueGovernanceNotice?.(origin_room.id, {
+          kind: 'soft_gate_bypass',
+          task_id: lockedGateForOpen.id,
+          task_title: lockedGateForOpen.title,
+          actor_id: actor.id,
+          summary: notice.message,
+        });
       }
-      if (!check.idempotent) unlockedGateTaskId = lockedGateForOpen.id;
     }
     const session = platform.store.save(sessionRecords, { id: call.id, engine, space, owner: actor, bot_id: bot?.id ?? null,
       source_space: project_room || context.conversation?.space || null, project_room,
@@ -295,6 +333,8 @@ function createSession(platform, args, context, call, {
       owner_conversation_id, owner_run_id: context.origin?.run_id ?? null, work_summary,
       stop_epoch,
       goal_revision,
+      ...(requestedGoalRevision != null ? { requested_goal_revision: requestedGoalRevision } : {}),
+      ...(finalSoftNotices.length ? { soft_notices: finalSoftNotices } : {}),
       source_kind: sourceKind,
       ...(mandateId ? { mandate_id: mandateId } : {}),
       ...(resolvedMandateVersion != null ? { mandate_version: Number(resolvedMandateVersion) } : {}),
