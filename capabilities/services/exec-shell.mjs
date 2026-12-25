@@ -1,11 +1,14 @@
 import { spawnSync } from 'node:child_process';
 import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
+import { reject } from '../platform/contract.mjs';
 import { windows, plain } from './exec-records.mjs';
 
 const SHELL_INTERPRETER_RE = /^(?:pwsh(?:\.exe)?|powershell(?:\.exe)?|cmd(?:\.exe)?|sh|bash|zsh)$/i;
 const BOT_SCRIPT_REL_RE = /^scripts\/[A-Za-z0-9_./-]+\.mjs$/;
 const OUTER_POWERSHELL_RE = /^\s*(pwsh|powershell)(?:\.exe)?(?:\s+(?:-NoProfile|-NonInteractive|-NoLogo|-ExecutionPolicy\s+\S+))*\s+(?:-Command|-c)\s+("([\s\S]+)"|'([\s\S]+)')\s*$/i;
+const EXEC_INPUT_KEYS = ['shell', 'command', 'node', 'script', 'engine'];
+const EXEC_JSON_OBJECT_PREFIX_RE = /^\{\s*["']?(?:node|shell|script|engine|command)["']?\s*:/;
 
 let cachedWindowsPowerShell = undefined;
 
@@ -142,13 +145,21 @@ export function buildWindowsPowerShellLaunch(scriptText, { explicitInterpreter =
 function unwrapJsonStringInput(raw) {
   if (typeof raw !== 'string') return raw;
   const trimmed = raw.trim();
-  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return raw;
+  if (!trimmed.startsWith('{')) return raw;
   try {
     const parsed = JSON.parse(trimmed);
-    if (plain(parsed) && ['shell', 'command', 'node', 'script', 'engine'].some(k => parsed[k] !== undefined)) {
+    if (plain(parsed) && EXEC_INPUT_KEYS.some(k => parsed[k] !== undefined)) {
       return parsed;
     }
-  } catch {}
+    return raw;
+  } catch {
+    if (EXEC_JSON_OBJECT_PREFIX_RE.test(trimmed)) {
+      reject(
+        'invalid_exec_input',
+        'This input is a malformed JSON-like exec input object, not a shell command. Pass the exec input object directly instead of hand-writing a JSON text string—put raw JS source in the node field (e.g. input: { node: "console.log(1)" }) or pass the object directly as input (e.g. input: { shell: "<cmd>" }).',
+      );
+    }
+  }
   return raw;
 }
 
@@ -184,10 +195,21 @@ export function normalizeExecInput(rawInput) {
   const input = unwrapJsonStringInput(rawInput);
   if (typeof input === 'string') return { shell: input };
   if (!plain(input)) return input;
-  const data = { ...input };
+  let data = { ...input };
   if (data.shell === undefined && data.node === undefined && data.script === undefined && data.engine === undefined && typeof data.command === 'string') {
     data.shell = data.command;
     delete data.command;
+  }
+  if (data.engine === undefined && data.node === undefined && data.script === undefined && typeof data.shell === 'string') {
+    const unwrappedShell = unwrapJsonStringInput(data.shell);
+    if (plain(unwrappedShell)) {
+      const { shell: _ignored, ...rest } = data;
+      data = { ...rest, ...unwrappedShell };
+      if (data.shell === undefined && data.node === undefined && data.script === undefined && data.engine === undefined && typeof data.command === 'string') {
+        data.shell = data.command;
+        delete data.command;
+      }
+    }
   }
   if (data.engine === undefined && data.node === undefined && typeof data.shell === 'string' && typeof data.script === 'string' &&
       SHELL_INTERPRETER_RE.test(data.shell.trim()) && !BOT_SCRIPT_REL_RE.test(data.script.trim())) {

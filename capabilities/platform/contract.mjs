@@ -43,7 +43,12 @@ export function validateTool(name, args) {
   if (!tool) reject('tool_not_found', 'Unknown platform tool', 404);
   const schema = runtimeInputs.get(name) ?? tool.inputSchema;
   const err = validateAgainst(schema, args);
-  if (err) reject('invalid_arguments', `Invalid arguments for ${name}: ${err}`);
+  if (err) {
+    const hint = name === 'read' && (err === 'unknown field "ref.path"' || err === 'unknown field "ref.directory"')
+      ? ' (put path/directory at top level, not inside ref — e.g. {ref:{kind:"knowledge",id:"shared"}, path:"x.md"})'
+      : '';
+    reject('invalid_arguments', `Invalid arguments for ${name}: ${err}${hint}`);
+  }
 }
 
 export function assertRevision(current, supplied, field = 'revision') {

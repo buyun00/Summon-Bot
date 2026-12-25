@@ -295,8 +295,18 @@ export class ToolArguments {
     if (args.lines != null && Number.isFinite(Number(args.lines))) {
       args.lines = Math.max(1, Math.min(5000, Math.round(Number(args.lines))));
     }
-    if (args.ref && typeof args.ref === 'object') {
+    if (args.ref && typeof args.ref === 'object' && !Array.isArray(args.ref)) {
       const ref = { ...args.ref };
+      if (ref.kind !== 'workspace_file') {
+        if (typeof ref.path === 'string') {
+          if (args.path === undefined) args.path = ref.path;
+          delete ref.path;
+        }
+        if (typeof ref.directory === 'string') {
+          if (args.directory === undefined) args.directory = ref.directory;
+          delete ref.directory;
+        }
+      }
       if (ref.kind === 'room' && !ref.id && currentRoomId) ref.id = currentRoomId;
       if (ref.kind === 'knowledge' && !ref.id) ref.id = 'shared';
       if (typeof ref.id === 'string' && ref.id.trim()) {
