@@ -161,7 +161,6 @@ html.desktop-onboarding-window .ob-root.is-stage-bot .ob-stage {
   gap: 10px;
   min-height: 44px;
   padding: 10px 18px 6px 18px;
-  -webkit-app-region: drag;
 }
 
 /* Reserve symmetric space for Windows custom/overlay min/max/close controls;

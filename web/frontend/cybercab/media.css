@@ -189,7 +189,5 @@
 }
 .connection-banner > button { color: var(--ink); }
 
-/* Electron Desktop Overlay Alignment */
-.desktop-overlay .chat-title-pill { -webkit-app-region: no-drag; app-region: no-drag; }
-.desktop-overlay .page-nav-bar { padding-right: var(--window-controls-right-inset); -webkit-app-region: drag; app-region: drag; }
-.desktop-overlay .page-nav-bar button { -webkit-app-region: no-drag; app-region: no-drag; }
+/* Desktop Overlay Alignment */
+.desktop-overlay .page-nav-bar { padding-right: var(--window-controls-right-inset); }

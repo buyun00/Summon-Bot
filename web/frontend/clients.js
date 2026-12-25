@@ -44,9 +44,9 @@ import { persistClientSession } from './app/session.js';
   }
   function ensureCustomDragRegion() {
     if (customDragBound || !desktop?.customDragRegion) return;
-    // Windows Tauri (WebView2 + wry SetIsNonClientRegionSupportEnabled) handles CSS app-region: drag
-    // natively in the OS compositor with zero JS/IPC lag, even under heavy disk load.
-    if (desktop?.platform === 'win32' && (desktop?.engine || 'tauri') === 'tauri') return;
+    // Tauri handles window dragging via startDragging() (with smooth_drag.rs on Windows);
+    // never rely on CSS app-region: drag on WebView2, whose NonClientRegionSupport decomposes
+    // rounded no-drag cutouts into ~87 1px Chrome_WidgetWin_0 HWNDs and calls SetWindowPos at 60fps.
     customDragBound = true;
     const isMac = desktop?.platform === 'darwin';
     const DRAG_THRESHOLD_PX = 4;

@@ -430,20 +430,10 @@ html.dark .user-avatar.is-initial { background: rgba(140, 166, 138, 0.24); color
   -webkit-user-select: text;
   user-select: text;
 }
-.desktop-overlay .floating-header,
-.desktop-overlay .chat-header-actions,
-.desktop-overlay .sidebar-toolbar,
-.desktop-overlay .detail-panel-toolbar,
-.desktop-overlay .usage-header,
-.desktop-overlay .models-header,
-.desktop-overlay .page-nav-bar,
-.desktop-overlay .ob-window-bar,
-.desktop-overlay [data-tauri-drag-region] { -webkit-app-region: drag; app-region: drag; }
-.desktop-overlay :is(button, a, input, textarea, select, summary, [contenteditable], .context-menu, .quota-popover, .speed-header-anchor, .speed-popover, summon-wordmark, .chat-title-pill, .ob-window-controls, .summon-window-controls, [data-no-drag]),
-.desktop-overlay :is(button, a, input, textarea, select, summary, [contenteditable], .context-menu, .quota-popover, .speed-header-anchor, .speed-popover, summon-wordmark, .chat-title-pill, .ob-window-controls, .summon-window-controls, [data-no-drag]) * {
-  -webkit-app-region: no-drag;
-  app-region: no-drag;
-}
+/* Tauri handles window dragging via clients.js -> startDragging() (+ smooth_drag.rs on Windows).
+   Never set CSS app-region: drag on WebView2: NonClientRegionSupport slices rounded no-drag pills
+   into ~87 1px Chrome_WidgetWin_0 HWNDs and spams SetWindowPos at 60fps while avatars animate,
+   pegging the Win32 main thread (~90% CPU) and leaking ~600MB/min in msedgewebview2.exe. */
 .desktop-overlay :is(.sidebar-toolbar, .floating-header, .detail-panel-toolbar) :is(img, svg) { -webkit-user-drag: none; }
 .desktop-overlay .floating-header { pointer-events: auto; }
 .desktop-overlay .sidebar-toolbar { min-height: calc(52px / var(--ui-zoom)); padding-left: calc(18px + var(--window-controls-left-inset)); }
@@ -494,16 +484,17 @@ html.dark .user-avatar.is-initial { background: rgba(140, 166, 138, 0.24); color
   }
 }
 
-/* macOS Tauri handles window dragging via startDragging(); Windows WebView2 uses native non-client CSS app-region: drag. */
-html[data-desktop-engine="tauri"][data-desktop-platform="darwin"].desktop-overlay .floating-header,
-html[data-desktop-engine="tauri"][data-desktop-platform="darwin"].desktop-overlay .chat-title-pill,
-html[data-desktop-engine="tauri"][data-desktop-platform="darwin"].desktop-overlay .chat-header-actions,
-html[data-desktop-engine="tauri"][data-desktop-platform="darwin"].desktop-overlay .sidebar-toolbar,
-html[data-desktop-engine="tauri"][data-desktop-platform="darwin"].desktop-overlay .detail-panel-toolbar,
-html[data-desktop-engine="tauri"][data-desktop-platform="darwin"].desktop-overlay .usage-header,
-html[data-desktop-engine="tauri"][data-desktop-platform="darwin"].desktop-overlay .models-header,
-html[data-desktop-engine="tauri"][data-desktop-platform="darwin"].desktop-overlay .page-nav-bar,
-html[data-desktop-engine="tauri"][data-desktop-platform="darwin"].desktop-overlay .ob-window-bar {
+/* Ensure CSS app-region: drag never activates on any Tauri platform (Windows WebView2 or macOS). */
+html[data-desktop-engine="tauri"].desktop-overlay .floating-header,
+html[data-desktop-engine="tauri"].desktop-overlay .chat-title-pill,
+html[data-desktop-engine="tauri"].desktop-overlay .chat-header-actions,
+html[data-desktop-engine="tauri"].desktop-overlay .sidebar-toolbar,
+html[data-desktop-engine="tauri"].desktop-overlay .detail-panel-toolbar,
+html[data-desktop-engine="tauri"].desktop-overlay .usage-header,
+html[data-desktop-engine="tauri"].desktop-overlay .models-header,
+html[data-desktop-engine="tauri"].desktop-overlay .page-nav-bar,
+html[data-desktop-engine="tauri"].desktop-overlay .ob-window-bar,
+html[data-desktop-engine="tauri"].desktop-overlay [data-tauri-drag-region] {
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
