@@ -289,27 +289,76 @@ function handleItem({ state, filesByItem }, item, done) {
   }
 }
 
+function isDeltaNotificationMethod(method) {
+  if (typeof method !== 'string' || !method) return false;
+  return method.endsWith('/delta') || method.endsWith('_delta') || method.includes('Delta');
+}
+
+function isProgressNotificationMethod(method) {
+  if (typeof method !== 'string' || !method) return false;
+  if (
+    method === 'turn/started'
+    || method === 'turn/completed'
+    || method === 'serverRequest/resolved'
+    || method === 'item/started'
+    || method === 'item/completed'
+  ) {
+    return true;
+  }
+  return isDeltaNotificationMethod(method);
+}
+
+function formatUpstreamErrorNotice(method, p) {
+  const errObj = p?.error && typeof p.error === 'object' ? p.error : null;
+  const msg = String(errObj?.message || p?.message || p?.reason || '').trim();
+  const willRetry = p?.willRetry ?? errObj?.willRetry ?? p?.will_retry ?? errObj?.will_retry;
+  const retryTag = willRetry === true ? '（上游将重试）' : (willRetry === false ? '（不重试）' : '');
+  const label = msg || method;
+  return `Codex 上游通知${retryTag}：${label.slice(0, 300)}`;
+}
+
+const DELTA_PROGRESS_SYNC_MS = 60_000;
+
 function handleNotification(session, msg) {
   const { state, prompts, markActivity } = session;
   const p = msg.params;
   if (p?.threadId !== state.threadId) return;
-  markActivity();
+  const method = msg.method || '';
+  if (method === 'error' || method === 'codex/event/error' || method === 'codex/event/stream_error') {
+    // Surface upstream error/retry notices transparently WITHOUT resetting silence timers!
+    emit('progress', {
+      silent_heartbeat: true,
+      text: formatUpstreamErrorNotice(method, p),
+    });
+    return;
+  }
+  const hasRealProgress = isProgressNotificationMethod(method);
+  if (hasRealProgress) {
+    markActivity();
+    if (isDeltaNotificationMethod(method)) {
+      const nowMs = Date.now();
+      if (!state.lastDeltaSyncAt || (nowMs - state.lastDeltaSyncAt) >= DELTA_PROGRESS_SYNC_MS) {
+        state.lastDeltaSyncAt = nowMs;
+        emit('progress', { text: 'Codex 正在流式生成中…' });
+      }
+    }
+  }
   const turnReportedTier = p?.turn?.serviceTier || p?.turn?.service_tier || p?.serviceTier || p?.service_tier || null;
   if (typeof turnReportedTier === 'string' && turnReportedTier.trim()) {
     state.reportedServiceTier = turnReportedTier.trim().toLowerCase();
   }
-  if (msg.method === 'turn/started' && p.turn?.id && !state.turnId) {
+  if (method === 'turn/started' && p.turn?.id && !state.turnId) {
     state.turnId = p.turn.id;
     emit('turn', { sessionId: state.threadId, turnId: state.turnId, ...(state.reportedServiceTier ? { reported_service_tier: state.reportedServiceTier } : {}) });
   }
-  if (msg.method === 'serverRequest/resolved') {
+  if (method === 'serverRequest/resolved') {
     const key = String(p.requestId);
     if (prompts.delete(key)) emit('resolved', { id: key });
   }
-  if (msg.method === 'item/started' || msg.method === 'item/completed') {
-    handleItem(session, p.item, msg.method === 'item/completed');
+  if (method === 'item/started' || method === 'item/completed') {
+    handleItem(session, p.item, method === 'item/completed');
   }
-  if (msg.method === 'turn/completed' && state.turnId && p.turn?.id === state.turnId) {
+  if (method === 'turn/completed' && state.turnId && p.turn?.id === state.turnId) {
     completeTurn(session, p.turn);
   }
 }

@@ -26,7 +26,22 @@ function auditSilentRunningSessions(manager, task, nowMs) {
     const isHeavy = Boolean(session.engine && session.engine !== 'exec' && session.engine !== 'pi');
     if (!isHeavy) continue;
     const silence = exec.liveSilenceInfo(session.id);
-    if (!silence || silence.silentMs < SILENT_RUNNING_ALERT_MS) continue;
+    if (!silence) continue;
+    if (silence.silentMs < SILENT_RUNNING_ALERT_MS) {
+      const lastSignalMs = nowMs - silence.silentMs;
+      const pool = Array.isArray(task.active_alerts) && task.active_alerts.length
+        ? task.active_alerts
+        : (task.alert ? [task.alert] : []);
+      const hasStaleStall = pool.some(a =>
+        a && !a.resolved && a.kind === 'stall' && a.source === 'watchdog_silence' && a.target_session_id === session.id
+        && lastSignalMs > (Date.parse(a.at || '') || 0),
+      );
+      if (hasStaleStall) {
+        try { manager.resolveAlert(task.id, { sessionId: session.id, kind: 'stall', source: 'watchdog_silence' }); } catch {}
+        lastSilentAlertAtMs.delete(session.id);
+      }
+      continue;
+    }
     const lastAlert = lastSilentAlertAtMs.get(session.id) || 0;
     if (nowMs - lastAlert < SILENT_RUNNING_COOLDOWN_MS) continue;
     lastSilentAlertAtMs.set(session.id, nowMs);
@@ -36,6 +51,7 @@ function auditSilentRunningSessions(manager, task, nowMs) {
       manager.deliverTaskAlert(task.id, {
         severity: 'warn',
         kind: 'stall',
+        source: 'watchdog_silence',
         suggested_action: 'inspect',
         summary: `重型会话 ${session.engine}(${session.id.slice(0, 8)}) 已连续 ${silentMin} 分钟无任何进展输出${tail}，可能遭遇上游断连或静默卡死，请检查日志或介入纠偏/重启。`,
       }, { sessionId: session.id });

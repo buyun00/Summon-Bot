@@ -3,8 +3,14 @@ import { createUsageObserver, startUsageRecord } from './provider-usage.mjs';
 import { AssistantMessageEventStream } from '@earendil-works/pi-ai';
 import { prepareProviderTools } from './provider-tools.mjs';
 import { connectionWaitMs } from './provider-settings.mjs';
-import { prepareStreamAttempt, createOnProviderStreamEvent, shouldRetrySearch, commitTerminalEvent } from './provider-events.mjs';
+import { prepareStreamAttempt, createOnProviderStreamEvent, shouldRetrySearch, shouldRetryEncryptedReasoning, stripOpaqueReasoningSignatures, commitTerminalEvent } from './provider-events.mjs';
 import { createFetch, handleStreamFailure, createStreamLifecycle } from './provider-transport.mjs';
+
+function contextHasImages(context) {
+  return Boolean(Array.isArray(context?.messages) && context.messages.some(msg =>
+    Array.isArray(msg?.content) && msg.content.some(part =>
+      part?.type === 'image' || part?.type === 'input_image' || part?.type === 'image_url')));
+}
 
 async function runProviderStream({ provider, model, context, options, output, controller, signal, deadline, requestSignal, onPayload,
   onProviderStreamEvent, roomCache, cacheSessionId, requestedReasoning, usageContext, beforeFetch,
@@ -28,10 +34,13 @@ async function runProviderStream({ provider, model, context, options, output, co
     const { recordSentWire, hasCustomTools, mergeNativeSearchPayload } = prepareWireHooks({ model, context, cacheSessionId, nativeSearch, state, persist, responsesProtocol, validateReasoning,
       customToolCount });
 
-    for (let attempt = 0; attempt < 2; attempt++) {
+    let retriedSearch = false;
+    let retriedEncryptedReasoning = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
       const searchCollectors = prepareStreamAttempt(nativeSearch, resolveInferenceSpeed, state, attempt);
-      let retryWithoutNativeSearch = false;
+      let retryStream = false;
 
+      const codexTransport = (usageContext?.purpose === 'visual_inspect' || contextHasImages(context)) ? 'sse' : 'auto';
       const stream = runtime.models.streamSimple(wireModel, context, { ...streamOptions, reasoning, ...(maxTokens !== undefined ? { maxTokens } : {}), signal: requestSignal,
         ...(state.activeSpeed?.wireParam === 'service_tier' && state.activeSpeed.wireValue ? { serviceTier: state.activeSpeed.wireValue } : {}),
         // The SDK uses this for its HTTP header wait. Stream lifetime is
@@ -42,7 +51,7 @@ async function runProviderStream({ provider, model, context, options, output, co
           return streamOptions.onResponse?.(response, responseModel);
         },
         sessionId: cacheSessionId || usageContext?.sessionId || options.sessionId || `summon-${connection.id}`, maxRetries: 0,
-        ...(connection.kind === 'codex' ? { transport: 'auto' } : {}),
+        ...(connection.kind === 'codex' ? { transport: codexTransport } : {}),
         onProviderStreamEvent: createOnProviderStreamEvent({ onProviderStreamEvent, state, waitFor, codex, firstProgressWaitMs, streamIdleWaitMs, observeUsage,
           searchCollectors }),
         onPayload: createOnPayload({ context, onPayload, roomCache, beforeFetch, state, effectiveRequestedReasoning, deepseekThinking, openCodeGo,
@@ -60,9 +69,19 @@ async function runProviderStream({ provider, model, context, options, output, co
           state.record.firstProgressAt ||= state.record.lastProgressAt;
           waitFor('stream-idle', streamIdleWaitMs);
         }
-        if (shouldRetrySearch({ model, signal, nativeSearch, state, connection, hasCustomTools, attempt, event })) {
-          retryWithoutNativeSearch = true;
+        if (shouldRetrySearch({ model, signal, nativeSearch, state, connection, hasCustomTools, alreadyRetried: retriedSearch, attempt, event })) {
+          retriedSearch = true;
+          retryStream = true;
           break;
+        }
+        if (shouldRetryEncryptedReasoning({ signal, state, alreadyRetried: retriedEncryptedReasoning, attempt, event })) {
+          const stripped = stripOpaqueReasoningSignatures(context);
+          if (stripped.stripped) {
+            context = stripped.context;
+            retriedEncryptedReasoning = true;
+            retryStream = true;
+            break;
+          }
         }
         if (event.type === 'done' || event.type === 'error') {
           commitTerminalEvent({ model, signal, nativeSearch, started, state, cleanError, decorateError, recordFailure, persist, connection,
@@ -70,7 +89,7 @@ async function runProviderStream({ provider, model, context, options, output, co
         }
         output.push(wire.restoreEvent(event));
       }
-      if (retryWithoutNativeSearch) continue;
+      if (retryStream) continue;
       break;
     }
     if (!state.ended) throw deadline.signal.reason || new Error('模型连接在完整响应前结束');

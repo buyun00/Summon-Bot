@@ -648,7 +648,7 @@ export class TaskManager {
     }
   }
 
-  resolveAlert(taskId, { sessionId = null, action = 'resolve', force = false } = {}) {
+  resolveAlert(taskId, { sessionId = null, kind = null, source = null, action = 'resolve', force = false } = {}) {
     const task = this.get(taskId);
     if (!task) return false;
     const pool = Array.isArray(task.active_alerts) && task.active_alerts.length
@@ -657,9 +657,13 @@ export class TaskManager {
     const unresolved = pool.filter(a => a && !a.resolved);
     if (!unresolved.length) return false;
 
-    const matches = a => force
-      ? (!sessionId || !a.target_session_id || a.target_session_id === sessionId)
-      : (!a.target_session_id || (sessionId && a.target_session_id === sessionId));
+    const matches = a => {
+      if (kind && a.kind !== kind) return false;
+      if (source && a.source !== source) return false;
+      return force
+        ? (!sessionId || !a.target_session_id || a.target_session_id === sessionId)
+        : (!a.target_session_id || (sessionId && a.target_session_id === sessionId));
+    };
     const matched = unresolved.filter(matches);
     if (!matched.length) return false;
 

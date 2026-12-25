@@ -1,9 +1,9 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
-import { terminateTree } from '../../bot/src/runtime/process-tools.mjs';
+import { isProcessAlive, terminatePidTree, terminateTree } from '../../bot/src/runtime/process-tools.mjs';
 import { detectHostCommand } from '../engines/service.mjs';
 import { buildSafeEnv } from './exec-environment.mjs';
 
@@ -11,6 +11,48 @@ const READY_TIMEOUT_MS = 12_000;
 const READY_POLL_MS = 150;
 const HEALTH_RECHECK_IDLE_MS = 60_000;
 const MAX_HEALTH_FAILURES = 3;
+const ORPHAN_TOKEN_RE = /^codex-daemon-(\d+)-(\d+)\.token$/;
+const ORPHAN_PID_RE = /^codex-daemon-(\d+)-(\d+)\.pid$/;
+
+function normalizeMatchText(value) {
+  const s = String(value || '').replace(/\\/g, '/');
+  return process.platform === 'win32' ? s.toLowerCase() : s;
+}
+
+function listCodexDaemonProcesses() {
+  const parseOutput = stdout => {
+    const rows = [];
+    for (const rawLine of String(stdout || '').split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const m = /^(\d+)\s+([\s\S]+)$/.exec(line);
+      if (!m) continue;
+      const pid = Number(m[1]);
+      const cmd = m[2].trim();
+      if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) continue;
+      const norm = normalizeMatchText(cmd);
+      if (!norm.includes('app-server') || !norm.includes('--ws-token-file') || !norm.includes('codex-daemon-')) continue;
+      rows.push({ pid, cmdNorm: norm });
+    }
+    return rows;
+  };
+  if (process.platform === 'win32') {
+    const psExe = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const cmd = "Get-CimInstance Win32_Process -Filter \"CommandLine LIKE '%codex-daemon-%'\" | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }";
+    return new Promise(resolveRes => {
+      execFile(psExe, ['-NoProfile', '-NonInteractive', '-Command', cmd], { windowsHide: true, timeout: 5000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+        if (err) resolveRes({ ok: false, rows: [] });
+        else resolveRes({ ok: true, rows: parseOutput(stdout) });
+      });
+    });
+  }
+  return new Promise(resolveRes => {
+    execFile('ps', ['-eo', 'pid=,args='], { timeout: 5000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+      if (err) resolveRes({ ok: false, rows: [] });
+      else resolveRes({ ok: true, rows: parseOutput(stdout) });
+    });
+  });
+}
 
 function allocateLoopbackPort() {
   return new Promise((resolvePort, rejectPort) => {
@@ -43,30 +85,122 @@ export class CodexDaemonManager {
     this.readyUrl = null;
     this.token = null;
     this.tokenFile = null;
+    this.pidFile = null;
     this.executable = null;
     this.lastVerifiedAt = 0;
     this.consecutiveHealthFailures = 0;
     this.opLock = null;
+    this.orphansSwept = false;
     this.closed = false;
   }
 
-  #cleanupTokenFile(filePath = this.tokenFile) {
-    if (!filePath) return;
-    try { rmSync(filePath, { force: true }); } catch {}
+  #cleanupTokenFile(filePath = this.tokenFile, pidPath = this.pidFile) {
+    if (filePath) {
+      try { rmSync(filePath, { force: true }); } catch {}
+    }
+    if (pidPath) {
+      try { rmSync(pidPath, { force: true }); } catch {}
+    }
   }
 
   #clearState(expectedChild = null) {
     if (expectedChild && this.child && this.child !== expectedChild) return;
     const oldTokenFile = this.tokenFile;
+    const oldPidFile = this.pidFile;
     this.child = null;
     this.url = null;
     this.readyUrl = null;
     this.token = null;
     this.tokenFile = null;
+    this.pidFile = null;
     this.executable = null;
     this.lastVerifiedAt = 0;
     this.consecutiveHealthFailures = 0;
-    this.#cleanupTokenFile(oldTokenFile);
+    this.#cleanupTokenFile(oldTokenFile, oldPidFile);
+  }
+
+  async #sweepOrphanedDaemons(runtimeDir) {
+    if (this.orphansSwept) return;
+    this.orphansSwept = true;
+    let entries;
+    try { entries = readdirSync(runtimeDir); } catch { this.orphansSwept = false; return; }
+
+    // Group stale token/pid pairs keyed by "<ownerPid>-<port>" ONLY when ownerPid is confirmed dead.
+    const orphanEntries = new Map();
+    for (const name of entries) {
+      const tm = ORPHAN_TOKEN_RE.exec(name);
+      const pm = tm ? null : ORPHAN_PID_RE.exec(name);
+      const m = tm || pm;
+      if (!m) continue;
+      const ownerPid = Number(m[1]);
+      const port = m[2];
+      if (!Number.isSafeInteger(ownerPid) || ownerPid <= 0) continue;
+      if (ownerPid === process.pid || isProcessAlive(ownerPid)) continue;
+      const key = `${ownerPid}-${port}`;
+      if (!orphanEntries.has(key)) {
+        const tokenPath = resolve(join(runtimeDir, `codex-daemon-${ownerPid}-${port}.token`));
+        const pidPath = resolve(join(runtimeDir, `codex-daemon-${ownerPid}-${port}.pid`));
+        orphanEntries.set(key, {
+          ownerPid,
+          port,
+          tokenPath,
+          tokenPathNorm: normalizeMatchText(tokenPath),
+          listenNorm: normalizeMatchText(`ws://127.0.0.1:${port}`),
+          pidPath,
+          hasToken: false,
+          hasPid: false,
+          candidatePid: null,
+        });
+      }
+      const item = orphanEntries.get(key);
+      if (tm) item.hasToken = true;
+      if (pm) {
+        item.hasPid = true;
+        try {
+          const parsedPid = Number(readFileSync(item.pidPath, 'utf8').trim());
+          if (Number.isSafeInteger(parsedPid) && parsedPid > 0 && parsedPid !== process.pid) {
+            item.candidatePid = parsedPid;
+          }
+        } catch {}
+      }
+    }
+    if (!orphanEntries.size) return;
+
+    // NEVER trust a bare PID file alone (OS PID reuse risk): always verify live CommandLine against exact full tokenPath & listen port!
+    const procScan = await listCodexDaemonProcesses();
+    if (!procScan.ok) {
+      this.orphansSwept = false;
+      return;
+    }
+
+    let anyCleanupFailed = false;
+    for (const item of orphanEntries.values()) {
+      const matchedPids = new Set();
+      for (const proc of procScan.rows) {
+        if (proc.cmdNorm.includes(item.tokenPathNorm) && proc.cmdNorm.includes(item.listenNorm)) {
+          matchedPids.add(proc.pid);
+        }
+      }
+      // If a candidatePid from .pid is alive, ONLY include it when already verified in matchedPids above.
+      let allTerminated = true;
+      for (const pid of matchedPids) {
+        const terminated = await terminatePidTree(pid).catch(() => false);
+        if (!terminated && isProcessAlive(pid)) {
+          allTerminated = false;
+          anyCleanupFailed = true;
+        }
+      }
+      // Only remove stale token/pid files once every verified daemon process for that entry is confirmed gone.
+      if (allTerminated) {
+        if (item.hasToken) {
+          try { rmSync(item.tokenPath, { force: true }); } catch { anyCleanupFailed = true; }
+        }
+        if (item.hasPid) {
+          try { rmSync(item.pidPath, { force: true }); } catch { anyCleanupFailed = true; }
+        }
+      }
+    }
+    if (anyCleanupFailed) this.orphansSwept = false;
   }
 
   async #probeReady(readyUrl) {
@@ -139,7 +273,9 @@ export class CodexDaemonManager {
 
     const token = randomBytes(32).toString('hex');
     const runtimeDir = join(this.dataRoot, 'capabilities', 'runtime');
+    await this.#sweepOrphanedDaemons(runtimeDir).catch(() => {});
     const tokenFile = join(runtimeDir, `codex-daemon-${process.pid}-${port}.token`);
+    const pidFile = join(runtimeDir, `codex-daemon-${process.pid}-${port}.pid`);
     try {
       mkdirSync(runtimeDir, { recursive: true });
       writeFileSync(tokenFile, `${token}\n`, { encoding: 'utf8', mode: 0o600 });
@@ -205,9 +341,13 @@ export class CodexDaemonManager {
     }
 
     if (!ready || this.closed || exitedEarly) {
-      this.#cleanupTokenFile(tokenFile);
+      this.#cleanupTokenFile(tokenFile, pidFile);
       await terminateTree(child).catch(() => {});
       return null;
+    }
+
+    if (child.pid) {
+      try { writeFileSync(pidFile, `${child.pid}\n`, { encoding: 'utf8', mode: 0o600 }); } catch {}
     }
 
     this.child = child;
@@ -215,6 +355,7 @@ export class CodexDaemonManager {
     this.readyUrl = readyUrl;
     this.token = token;
     this.tokenFile = tokenFile;
+    this.pidFile = pidFile;
     this.executable = exe;
     this.lastVerifiedAt = Date.now();
     return { daemonUrl, daemonToken: token };

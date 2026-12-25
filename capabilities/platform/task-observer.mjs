@@ -187,6 +187,7 @@ export function publishAlert(manager, task, room, alert, sessionId) {
   if (!summary) return null;
   const severity = alert?.severity === 'critical' ? 'critical' : 'warn';
   const kind = cleanText(alert?.kind || 'drift', 32) || 'drift';
+  const source = cleanText(alert?.source || '', 32) || null;
   const suggestedAction = cleanText(alert?.suggested_action || 'inspect', 32) || 'inspect';
   const { ownerBot, resolvedSessionId } = alertRecipient(manager, task, room, sessionId);
   const openQuestionId = typeof alert?.open_question_id === 'string' && alert.open_question_id.trim()
@@ -196,6 +197,7 @@ export function publishAlert(manager, task, room, alert, sessionId) {
     id: randomUUID().slice(0, 8),
     severity,
     kind,
+    ...(source ? { source } : {}),
     summary,
     suggested_action: suggestedAction,
     ...(resolvedSessionId ? { target_session_id: resolvedSessionId } : {}),

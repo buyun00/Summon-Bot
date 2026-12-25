@@ -108,6 +108,17 @@ export async function prepareRequest(turn, request, compress) {
 
 function isTranscriptReadRevoked(job, call) {
   if (!call || !['read', 'inspect_visual', 'find'].includes(call.tool) || typeof job?.canReadReference !== 'function') return false;
+  // Failed read/find calls (such as 404 object_not_found for an invalid #sequence ref) returned no content;
+  // never overwrite their real diagnostic error with a misleading "revoked" notice.
+  // Check outer call.state first so a successful read of an unrelated failed operation record still gets revocation-checked.
+  if (call.state === 'failed' || call.state === 'unknown') return false;
+  if (
+    !Array.isArray(call.resolved_refs)
+    && call.result?.result_ref?.kind === 'call'
+    && (call.result?.state === 'failed' || call.result?.status === 404 || call.result?.code === 'object_not_found')
+  ) {
+    return false;
+  }
   const refs = [];
   if (Array.isArray(call.resolved_refs)) {
     for (const r of call.resolved_refs) {

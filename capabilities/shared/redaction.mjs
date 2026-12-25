@@ -179,9 +179,37 @@ export function redactString(input, { secrets = null, runSecrets = null, placeho
   return restoreVaultHandles(text, handles);
 }
 
+function redactThinkingSignatureValue(raw, key, options, depth) {
+  if (typeof raw !== 'string') return redactValue(raw, options, depth + 1, key);
+  if (key === 'thinkingSignature' && raw.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const cleaned = {};
+        for (const [subKey, subVal] of Object.entries(parsed)) {
+          // Preserve OpenAI Responses reasoning ciphertext verbatim while redacting plaintext summary/content fields.
+          if (subKey === 'encrypted_content' && typeof subVal === 'string') {
+            cleaned[subKey] = subVal;
+          } else {
+            const cleanSubKey = typeof subKey === 'string' ? redactString(subKey, options) : subKey;
+            cleaned[cleanSubKey] = redactValue(subVal, options, depth + 1, subKey);
+          }
+        }
+        return JSON.stringify(cleaned);
+      }
+    } catch {
+      // Malformed JSON is not a valid provider signature; fall through to standard redaction.
+      return redactString(raw, options);
+    }
+  }
+  // Opaque non-JSON provider thinking signatures (e.g. Anthropic / Gemini) inside a thinking block.
+  return raw;
+}
+
 /**
  * Recursively redact any JSON-serializable value.
- * Preserves valid `{{vault:...}}` handles even when stored under sensitive object keys.
+ * Preserves valid `{{vault:...}}` handles even when stored under sensitive object keys,
+ * and preserves provider-opaque encrypted reasoning ciphertext ONLY inside `type: "thinking"` blocks.
  */
 export function redactValue(value, options = {}, depth = 0, key = '') {
   if (value === null || value === undefined) return value;
@@ -198,8 +226,17 @@ export function redactValue(value, options = {}, depth = 0, key = '') {
   if (typeof value === 'string') return redactString(value, options);
   if (Array.isArray(value)) return value.map(item => redactValue(item, options, depth + 1, key));
   if (typeof value === 'object') {
+    const isThinkingBlock = value.type === 'thinking';
     const out = {};
     for (const [k, v] of Object.entries(value)) {
+      if (isThinkingBlock && typeof v === 'string' && (k === 'thinkingSignature' || k === 'signature')) {
+        out[k] = redactThinkingSignatureValue(v, k, options, depth);
+        continue;
+      }
+      if (isThinkingBlock && k === 'encrypted_content' && typeof v === 'string') {
+        out[k] = v;
+        continue;
+      }
       const cleanKey = typeof k === 'string' ? redactString(k, options) : k;
       out[cleanKey] = redactValue(v, options, depth + 1, k);
     }

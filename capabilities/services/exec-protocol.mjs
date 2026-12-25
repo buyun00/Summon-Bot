@@ -226,7 +226,7 @@ export function attachStreams(runner, session, live, { opId, launch, dir, child 
     }
   };
   const onStderr = chunk => {
-    live.lastSignalAtMs = Date.now();
+    if (live.protocol !== 'summon-jsonl') live.lastSignalAtMs = Date.now();
     stderrRedactor.push(chunk);
   };
 

@@ -880,7 +880,9 @@ export class TensionSupervisorRuntime {
           if (liveLatestSeq > reviewSeenSeq) {
             const userName = userDisplayName(this.platform.dataRoot);
             const arrived = this.platform.room?.history?.range?.(roomId, reviewSeenSeq, liveLatestSeq, userName) || [];
-            hasNewVisibleRoomMsgs = arrived.some(m => !m.excludeFromContext && !m.internalOnly);
+            hasNewVisibleRoomMsgs = arrived.some(m =>
+              !m.excludeFromContext && (!m.internalOnly || Boolean(String(m.details || m.content || '').trim())),
+            );
           }
           if (hasNewVisibleRoomMsgs) {
             deferredCorrectionSeq = liveLatestSeq;

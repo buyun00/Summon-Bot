@@ -84,8 +84,39 @@ export function commitTerminalEvent({ model, signal, nativeSearch, started, stat
   persist(); state.ended = true;
 }
 
-export function shouldRetrySearch({ model, signal, nativeSearch, state, connection, hasCustomTools, attempt, event }) {
-  if (event.type === 'error' && attempt === 0 && state.nativeSearchActive && !state.outputStarted && !signal.aborted) {
+const ENCRYPTED_REASONING_REJECTED_RE = /encrypted\s+content.*could\s+not\s+be\s+(?:verified|decrypted|parsed)|invalid.*thinking.*signature/i;
+
+export function stripOpaqueReasoningSignatures(context) {
+  if (!context || !Array.isArray(context.messages)) return { context, stripped: false };
+  let stripped = false;
+  const messages = context.messages.map(message => {
+    if (message?.role !== 'assistant' || !Array.isArray(message.content)) return message;
+    let msgChanged = false;
+    const content = message.content.map(part => {
+      if (!part || part.type !== 'thinking') return part;
+      if (!part.thinkingSignature && !part.signature && !part.encrypted_content) return part;
+      msgChanged = true;
+      stripped = true;
+      const cleaned = { ...part };
+      delete cleaned.thinkingSignature;
+      delete cleaned.signature;
+      delete cleaned.encrypted_content;
+      return cleaned;
+    });
+    return msgChanged ? { ...message, content } : message;
+  });
+  return stripped ? { context: { ...context, messages }, stripped: true } : { context, stripped: false };
+}
+
+export function shouldRetryEncryptedReasoning({ signal, state, alreadyRetried = false, attempt = 0, event }) {
+  if (event.type !== 'error' || alreadyRetried || state.outputStarted || signal.aborted) return false;
+  if (state.record?.httpStatus && state.record.httpStatus !== 400) return false;
+  const rawErr = [state.fetchErrorText, event.error?.errorMessage].filter(Boolean).join('\n');
+  return ENCRYPTED_REASONING_REJECTED_RE.test(rawErr);
+}
+
+export function shouldRetrySearch({ model, signal, nativeSearch, state, connection, hasCustomTools, alreadyRetried = false, attempt = 0, event }) {
+  if (event.type === 'error' && !alreadyRetried && state.nativeSearchActive && !state.outputStarted && !signal.aborted) {
     const rawErr = [state.fetchErrorText, event.error?.errorMessage].filter(Boolean).join('\n');
     const classification = classifySearchError(state.record.httpStatus || 0, rawErr);
     if (['mixed_tools_requires_thinking', 'mixed_tools_unsupported', 'tool_unsupported'].includes(classification.kind)) {
@@ -121,6 +152,7 @@ export function prepareStreamAttempt(nativeSearch, resolveInferenceSpeed, state,
       state.record.reportedSpeed = null;
     } catch {}
   }
+  state.beforeFetchDone = false;
   state.received = undefined;
   state.wireUsage = undefined;
   state.usageSource = undefined;

@@ -915,6 +915,22 @@ export class TensionSupervisorService {
           this.onTaskStageChanged(roomId, liveTask, matchedSteps, { replayWatchId: watch.id });
         }
       }
+    } else if (kind === 'task_stage' && watch.task_id && watch.step_id && !watch.target_status) {
+      // If a watch without explicit target_status targets a step that is already terminal (done/skipped),
+      // close it immediately instead of leaving an orphaned open watch that can never fire.
+      const liveTask = this.platform.tasks?.get?.(watch.task_id);
+      if (liveTask && liveTask.room_id === roomId
+        && (watch.goal_revision == null || (liveTask.goal_revision || 1) === Number(watch.goal_revision))) {
+        const targetStep = (liveTask.steps || []).find(s => s && s.id === watch.step_id);
+        if (targetStep && ['done', 'skipped'].includes(targetStep.status)) {
+          this.store.save(supervisorWatchRecords, {
+            id: watch.id,
+            status: 'cancelled',
+            cancel_reason: 'step_already_terminal',
+            updated_at: nowIso,
+          });
+        }
+      }
     }
     return this.store.get(supervisorWatchRecords, id) || watch;
   }
@@ -1470,6 +1486,13 @@ export class TensionSupervisorService {
           this.store.save(supervisorWatchRecords, { id: w.id, status: 'cancelled', cancel_reason: 'task_terminal_or_goal_revised', updated_at: nowIso });
           continue;
         }
+        if (w.kind === 'task_stage' && w.step_id && !w.target_status) {
+          const targetStep = (liveTask.steps || []).find(s => s && s.id === w.step_id);
+          if (targetStep && ['done', 'skipped'].includes(targetStep.status)) {
+            this.store.save(supervisorWatchRecords, { id: w.id, status: 'cancelled', cancel_reason: 'step_already_terminal', updated_at: nowIso });
+            continue;
+          }
+        }
       }
       if (w.kind === 'operation' && w.operation_id) {
         const op = this.resolveOperationRecord(w.operation_id, w.session_id);
@@ -1537,8 +1560,9 @@ export class TensionSupervisorService {
       // Real stagnation / under-utilization check (re-read live record so triggers enqueued earlier in this tick are respected)
       const liveRec = this.getRecord(roomId) || rec;
       if (liveRec.status === 'active') {
+        // Only check stagnation on actively executing tasks; rooms solely in `waiting` are paused for user review/approval.
         const liveExecuteTasks = (this.platform.tasks?.rawForRoom?.(roomId) || [])
-          .filter(t => t && t.intent === 'execute' && ['active', 'waiting'].includes(t.status));
+          .filter(t => t && t.intent === 'execute' && t.status === 'active');
         if (liveExecuteTasks.length > 0) {
           const lastReviewMs = Math.max(parseIsoMs(liveRec.last_review_at), parseIsoMs(liveRec.activated_at));
           const hasPendingOrActive = (liveRec.pending_triggers || []).some(Boolean)

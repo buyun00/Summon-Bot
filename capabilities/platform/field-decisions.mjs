@@ -60,11 +60,14 @@ export function proposeDecision({ args, context, platform, actor }) {
   const roomId = contextRoomId(args, context);
   assertRoomAccess(platform, roomId, actor, context);
   if (!platform.cognitionStore?.recordProposalDecision) reject('unavailable', 'Decision store unavailable', 503);
-  const goalId = args.goal_id || args.task_id || null;
-  const task = goalId ? platform.tasks?.get?.(goalId) : null;
-  if (goalId && (!task || task.room_id !== roomId)) {
-    reject('task_not_found', `Task not found in this Room: ${goalId}`, 404);
+  const rawGoalId = args.goal_id || args.task_id || null;
+  const task = rawGoalId
+    ? (platform.tasks?.resolveTaskInRoom?.(roomId, rawGoalId) || platform.tasks?.get?.(rawGoalId))
+    : null;
+  if (rawGoalId && (!task || task.room_id !== roomId)) {
+    reject('task_not_found', `Task not found in this Room: ${rawGoalId}`, 404);
   }
+  const goalId = task ? task.id : null;
   const stopEpoch = platform.deliveries?.roomStopEpoch?.(roomId) ?? 0;
   return platform.cognitionStore.recordProposalDecision({
     actor,
@@ -94,11 +97,14 @@ export function objectDecision({ args, context, platform, actor }) {
   const roomId = contextRoomId(args, context);
   assertRoomAccess(platform, roomId, actor, context);
   if (!platform.cognitionStore?.addDecisionObjection) reject('unavailable', 'Decision store unavailable', 503);
-  const goalId = args.goal_id || args.task_id || null;
-  const task = goalId ? platform.tasks?.get?.(goalId) : null;
-  if (goalId && (!task || task.room_id !== roomId)) {
-    reject('task_not_found', `Task not found in this Room: ${goalId}`, 404);
+  const rawGoalId = args.goal_id || args.task_id || null;
+  const task = rawGoalId
+    ? (platform.tasks?.resolveTaskInRoom?.(roomId, rawGoalId) || platform.tasks?.get?.(rawGoalId))
+    : null;
+  if (rawGoalId && (!task || task.room_id !== roomId)) {
+    reject('task_not_found', `Task not found in this Room: ${rawGoalId}`, 404);
   }
+  const goalId = task ? task.id : null;
   const saved = platform.cognitionStore.addDecisionObjection(args.decision_id || args.id || null, {
     actor,
     bot_id: actor.kind === 'bot' ? actor.id : null,

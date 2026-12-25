@@ -542,6 +542,39 @@ export function toolObservation(callId, value, isError = false, limit = DEFAULT_
   return { content: [{ type: 'text', text: JSON.stringify(details) }], details, isError };
 }
 
+function isCorruptedOpaqueSignature(raw) {
+  if (typeof raw !== 'string' || !raw) return false;
+  if (raw.includes('[redacted]')) return true;
+  if (raw.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (typeof parsed?.encrypted_content === 'string' && parsed.encrypted_content.includes('[redacted]')) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sanitizeAssistantThinkingSignatures(message) {
+  if (message?.role !== 'assistant' || !Array.isArray(message.content)) return message;
+  let changed = false;
+  const content = message.content.map(part => {
+    if (!part || part.type !== 'thinking') return part;
+    const badThinkingSig = isCorruptedOpaqueSignature(part.thinkingSignature);
+    const badSig = isCorruptedOpaqueSignature(part.signature);
+    const badEnc = isCorruptedOpaqueSignature(part.encrypted_content);
+    if (!badThinkingSig && !badSig && !badEnc) return part;
+    changed = true;
+    const cleaned = { ...part };
+    if (badThinkingSig) delete cleaned.thinkingSignature;
+    if (badSig) delete cleaned.signature;
+    if (badEnc) delete cleaned.encrypted_content;
+    return cleaned;
+  });
+  return changed ? { ...message, content } : message;
+}
+
 export function repairRun(messages, records) {
   const calls = new Map(records.map(record => [record.model_call_id, record]));
   const rejectedReads = new Set(messages.filter(message => message.role === 'toolResult' && message.toolName === 'read' &&
@@ -549,9 +582,10 @@ export function repairRun(messages, records) {
   const retained = messages.flatMap(message => {
     if (message.role === 'assistant' && message.transportFailure?.retryable && message.transportFailure.before_output) return [];
     if (message.role === 'system' || message.role === 'toolResult' && rejectedReads.has(message.toolCallId)) return [];
-    if (message.role !== 'assistant' || !message.content.some(part => part.type === 'toolCall' && rejectedReads.has(part.id))) return [message];
-    const content = message.content.filter(part => part.type !== 'toolCall' || !rejectedReads.has(part.id));
-    return content.some(part => part.type !== 'thinking') ? [{ ...message, content }] : [];
+    const sanitized = sanitizeAssistantThinkingSignatures(message);
+    if (sanitized.role !== 'assistant' || !sanitized.content.some(part => part.type === 'toolCall' && rejectedReads.has(part.id))) return [sanitized];
+    const content = sanitized.content.filter(part => part.type !== 'toolCall' || !rejectedReads.has(part.id));
+    return content.some(part => part.type !== 'thinking') ? [{ ...sanitized, content }] : [];
   });
   return repairTranscript(retained, (call, assistant) => {
     const record = calls.get(call.id);

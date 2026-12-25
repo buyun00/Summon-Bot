@@ -118,6 +118,27 @@ export function sessionChange(manager, task, sessionId, status, meta) {
       patch.stalled = false;
       patch.stall_reason = null;
     }
+    const unresolvedAlerts = Array.isArray(task.active_alerts) && task.active_alerts.length
+      ? task.active_alerts.filter(a => a && !a.resolved)
+      : (task.alert && !task.alert.resolved ? [task.alert] : []);
+    if (unresolvedAlerts.length) {
+      const remaining = [];
+      let lastResolved = null;
+      for (const a of unresolvedAlerts) {
+        if (a.kind === 'stall' && a.source === 'watchdog_silence' && a.target_session_id === sessionId) {
+          lastResolved = { ...a, resolved: true, resolved_at: nowIso };
+          if (a.open_question_id) {
+            try { platform.cognitionStore?.resolveOpenQuestion?.(a.open_question_id, { reason: 'session_resumed' }); } catch {}
+          }
+        } else {
+          remaining.push(a);
+        }
+      }
+      if (lastResolved) {
+        patch.active_alerts = remaining;
+        patch.alert = remaining.at(-1) || lastResolved;
+      }
+    }
   } else if (status === 'completed' || status === 'failed' || status === 'stopped') {
     const finishedSession = platform.store.get(sessionRecords, sessionId);
     const isEphemeralReadOnlyExec = Boolean(finishedSession && finishedSession.engine === 'exec' && finishedSession.access === 'read');
