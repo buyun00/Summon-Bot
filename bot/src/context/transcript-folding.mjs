@@ -1,4 +1,6 @@
 import { runtimeFactSignature } from './prompt-context.mjs';
+import { collapseDeltaGroupsInTranscript, deltaGroupKey } from './prompt-state-delta.mjs';
+import { parseFactPayload } from './prompt-facts.mjs';
 
 export function supersededGroupedFactChars(transcript, tail) {
   const tailGroups = new Set();
@@ -8,9 +10,13 @@ export function supersededGroupedFactChars(transcript, tail) {
     if (sig.group) tailGroups.add(sig.group);
   }
   const lastIndexByGroup = new Map();
+  const countByDeltaGroup = new Map();
   for (let i = 0; i < transcript.length; i++) {
     const msg = transcript[i];
     if (!msg?.runtime_fact) continue;
+    const parsed = parseFactPayload(msg);
+    const dGroup = deltaGroupKey(parsed);
+    if (dGroup) countByDeltaGroup.set(dGroup, (countByDeltaGroup.get(dGroup) || 0) + 1);
     const sig = runtimeFactSignature(msg.content?.[0]?.text);
     if (sig.group) lastIndexByGroup.set(sig.group, i);
   }
@@ -19,6 +25,12 @@ export function supersededGroupedFactChars(transcript, tail) {
     const msg = transcript[i];
     if (!msg?.runtime_fact || msg.static_prefix_fact || msg.origin_event_ids?.length) continue;
     const text = msg.content?.[0]?.text || '';
+    const parsed = parseFactPayload(msg);
+    const dGroup = deltaGroupKey(parsed);
+    if (dGroup) {
+      if (countByDeltaGroup.get(dGroup) > 1 && lastIndexByGroup.get(dGroup) !== i) chars += text.length;
+      continue;
+    }
     const sig = runtimeFactSignature(text);
     if (sig.group && (tailGroups.has(sig.group) || lastIndexByGroup.get(sig.group) !== i)) {
       chars += text.length;
@@ -28,6 +40,8 @@ export function supersededGroupedFactChars(transcript, tail) {
 }
 
 export function deduplicateGroupedFacts(transcript, tail) {
+  const collapsed = collapseDeltaGroupsInTranscript(transcript, tail);
+  const working = collapsed.messages;
   const tailGroups = new Set();
   for (const msg of tail || []) {
     if (!msg?.runtime_fact) continue;
@@ -35,17 +49,22 @@ export function deduplicateGroupedFacts(transcript, tail) {
     if (sig.group) tailGroups.add(sig.group);
   }
   const lastIndexByGroup = new Map();
-  for (let i = 0; i < transcript.length; i++) {
-    const msg = transcript[i];
+  for (let i = 0; i < working.length; i++) {
+    const msg = working[i];
     if (!msg?.runtime_fact) continue;
     const sig = runtimeFactSignature(msg.content?.[0]?.text);
     if (sig.group) lastIndexByGroup.set(sig.group, i);
   }
-  let removed = 0;
+  let removed = collapsed.removed;
   const deduped = [];
-  for (let i = 0; i < transcript.length; i++) {
-    const msg = transcript[i];
+  for (let i = 0; i < working.length; i++) {
+    const msg = working[i];
     if (msg?.runtime_fact && !msg.static_prefix_fact && !msg.origin_event_ids?.length) {
+      const parsed = parseFactPayload(msg);
+      if (deltaGroupKey(parsed)) {
+        deduped.push(msg);
+        continue;
+      }
       const sig = runtimeFactSignature(msg.content?.[0]?.text);
       if (sig.group && (tailGroups.has(sig.group) || lastIndexByGroup.get(sig.group) !== i)) {
         removed++;

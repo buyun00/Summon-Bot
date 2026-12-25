@@ -454,16 +454,18 @@ function appendNamingRequest({ platform, conversation, actor, room, facts }) {
 
 export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId, canReadReference, boundModel = null }) {
   const facts = [];
+  const isPiSession = Boolean(conversation?.session_id);
   appendRoomPins({ platform, conversation, actor, room, canReadReference, facts });
   const actorBotRecord = actor.kind === 'bot' ? platform.store.get('platform-bots', actor.id) : null;
   const isEggBotActor = actorBotRecord?.built_in_role?.id === eggbotRole;
-  const allRoomTasks = (!isEggBotActor && taskRoomId) ? (platform.tasks?.listForRoom(taskRoomId) || []) : [];
-  appendTasksAndPrompts(platform, taskRoomId, facts, allRoomTasks);
+  // Isolated pi_session workers do not manage room-wide tasks/open prompts or warm sibling sessions.
+  const allRoomTasks = (!isEggBotActor && !isPiSession && taskRoomId) ? (platform.tasks?.listForRoom(taskRoomId) || []) : [];
+  if (!isPiSession) appendTasksAndPrompts(platform, taskRoomId, facts, allRoomTasks);
   if (!isEggBotActor) {
     const { catalog, staticTools, liveEngines, discoveredTools, knownTools } = collectWorkbenchTools(platform);
     const searchCapabilities = buildSearchCapabilities(platform, conversation, boundModel, catalog);
 
-    const warmSessions = collectWarmSessions(platform, conversation, actor, taskRoomId);
+    const warmSessions = isPiSession ? [] : collectWarmSessions(platform, conversation, actor, taskRoomId);
 
     if (staticTools.length || discoveredTools.length || Object.keys(knownTools).length || searchCapabilities) {
       facts.push(textMessage({
@@ -478,7 +480,7 @@ export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId,
         } : {}),
       }));
     }
-    if (liveEngines.length || warmSessions.length) {
+    if (!isPiSession && (liveEngines.length || warmSessions.length)) {
       facts.push(textMessage({
         type: 'workbench_live',
         ...(liveEngines.length ? { engines: liveEngines } : {}),

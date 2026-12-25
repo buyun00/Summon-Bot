@@ -185,6 +185,11 @@ export async function streamModel(engine, job, model, context, { inject, neededV
     const isForegroundRoomChat = job.conversation?.kind === 'room'
       && !job.conversation?.session_id
       && !(Array.isArray(currentInboundEvents) && currentInboundEvents.length > 0 && currentInboundEvents.every(ev => ['field.activate', 'dream'].includes(ev?.type)));
+    const longLivedActiveTaskRoom = Boolean(
+      isForegroundRoomChat && usageRoomId
+      && (engine.platform.tasks?.rawForRoom?.(usageRoomId) || [])
+        .some(t => t && ['active', 'waiting'].includes(t.status) && t.intent === 'execute'),
+    );
     const resolveLiveSpeed = () => (isForegroundRoomChat
       ? (engine.platform.inferenceSpeed?.resolveChatSpeed?.({
           roomId: usageRoomId,
@@ -203,6 +208,7 @@ export async function streamModel(engine, job, model, context, { inject, neededV
         sessionId: origin.session_id || origin.conversation_id, runId: origin.run_id, parentCallId: job.conversation.open_call_id,
         chargeAccount: 'host', hostUsageId: lease.id, submittedBy: job.context().submitted_by,
         policyEffort, userRequestedEffort,
+        ...(longLivedActiveTaskRoom ? { longLivedActiveTaskRoom: true } : {}),
         pruneStage: job.lastPruneMeta?.stage ?? null },
       beforeFetch: () => beforeModelFetch(engine, job, streamSignal, view, inject, onBeforeFetchError),
     });

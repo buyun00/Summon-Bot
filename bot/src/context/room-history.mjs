@@ -15,6 +15,7 @@ export { LIVING_ROOM_MEMORY_RULES } from './living-memory.mjs';
 
 export const SYNC_ROOM_HISTORY_CAP_TOKENS = 250_000;
 const COMPACTION_HYSTERESIS_RATIO = 0.60;
+const MIN_POST_COMPACT_RUNWAY_RATIO = 0.72;
 
 const PUBLIC_SUMMARY_PROMPT = [
   '你是 Summon Bot 的群活体记忆增量整理器。请对照上一版带编号的群活体记忆（`previous`）与新增公开对话（`history`），输出最小变更的增量编辑操作。',
@@ -460,8 +461,10 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
   let { effectiveBudget, normalizedTail, publicRoom, history, room, active, originals, currentTranscript,
     privateTurn, summary, start, pruneStage, lastPruneMeta, lastContinuationState, compactedTranscriptPrefix } = beginHistoryWindow({ job, transcript, tail, budget, boundary, userName, callByModelId });
   const hysteresisTarget = Math.floor(effectiveBudget * COMPACTION_HYSTERESIS_RATIO);
+  const minRunwayCeiling = Math.floor(effectiveBudget * MIN_POST_COMPACT_RUNWAY_RATIO);
   let triggeredCompaction = false;
   let rolloverAttempted = false;
+  let progressiveStage3Attempted = false;
 
   while (true) {
     while (start < history.length && history[start].sequence <= (summary?.sequence ?? 0)) start++;
@@ -573,8 +576,40 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
       pruneStage = 3;
     }
 
-    // Once gentle compaction (dedup + rollover + public summary + Stages 1..2) has already brought us under
-    // effectiveBudget, stop here rather than escalating into destructive Stages 3..4.
+    // Only stop early after gentle compaction (dedup + rollover + public summary + Stages 1..2)
+    // when we carved out real append-only runway (<= 72% of effectiveBudget, >= ~70K headroom).
+    // Stopping right under effectiveBudget (e.g. 215K/250K) causes 2-turn KV-cache thrashing loops.
+    if (totalTokens <= minRunwayCeiling) {
+      publicRoom.usedSummary = summary ?? null;
+      job.lastPruneMeta = lastPruneMeta;
+      job.lastCompactedTranscript = compactedTranscriptPrefix;
+      return [system, ...staticPrefixMessages, ...prefix, ...suffix, ...dynamicPrivateTurn, ...coveredNotice];
+    }
+
+    // 2a-bis) High-water runway recovery: whenever above minRunwayCeiling (whether <= or > effectiveBudget),
+    // progressively fold ONLY the oldest Stage 3 narrative/tool units down to hysteresisTarget (~60%)
+    // before ever considering full Stage 3 or destructive Stage 4.
+    if (currentTranscript.length && pruneStage <= 3 && !progressiveStage3Attempted) {
+      progressiveStage3Attempted = true;
+      const neededReduction = Math.max(0, totalTokens - hysteresisTarget);
+      const pruned = pruneOversizedTranscript(job, currentTranscript, normalizedTail, 3, callByModelId, {
+        maxStage: 3,
+        targetReductionTokens: neededReduction,
+        calibrationRatio,
+      });
+      if (pruned) {
+        pruneStage = pruned.nextStage;
+        lastPruneMeta = pruned.pruneMeta || lastPruneMeta;
+        if (pruned.continuationState) lastContinuationState = pruned.continuationState;
+        compactedTranscriptPrefix = pruned.compactedPrefix ?? pruned.transcript;
+        currentTranscript = pruned.collapsedAll ? [] : pruned.transcript;
+        privateTurn = pruned.privateTurn;
+        continue;
+      }
+    }
+
+    // If gentle + progressive Stage 3 exhausted everything fold-able while safely under effectiveBudget,
+    // stop here rather than entering emergency Stage 4.
     if (totalTokens <= effectiveBudget) {
       publicRoom.usedSummary = summary ?? null;
       job.lastPruneMeta = lastPruneMeta;
@@ -584,7 +619,7 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
 
     // 2b) Destructive Stages 3..4 only if STILL over effectiveBudget after public history & gentle folding are exhausted.
     if (currentTranscript.length && pruneStage <= 4) {
-      const pruned = pruneOversizedTranscript(job, currentTranscript, normalizedTail, pruneStage, callByModelId, { maxStage: 4 });
+      const pruned = pruneOversizedTranscript(job, currentTranscript, normalizedTail, pruneStage, callByModelId, { maxStage: 4, calibrationRatio });
       if (pruned) {
         pruneStage = pruned.nextStage;
         lastPruneMeta = pruned.pruneMeta || lastPruneMeta;

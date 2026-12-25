@@ -109,7 +109,7 @@ function compactEmergencyTurn({ job, tail, callByModelId, finish, base, preserve
   );
 }
 
-function pruneNarrativeTurn({ tail, callByModelId, stage, finish, base, preservedEntries }) {
+function pruneNarrativeTurn({ tail, callByModelId, stage, finish, base, preservedEntries, targetReductionTokens = null, calibrationRatio = 1 }) {
   const foldedBase = foldOversizedToolAndCallResults(base, 2, callByModelId, { threshold: 800, maxPreview: 360, preservedEntries }).messages;
   const units = segmentTranscriptUnits(foldedBase);
   const toolGroupIndices = [];
@@ -129,6 +129,9 @@ function pruneNarrativeTurn({ tail, callByModelId, stage, finish, base, preserve
   }
 
   if (stage <= 3) {
+    const progressiveTarget = Number.isFinite(targetReductionTokens) && targetReductionTokens > 0
+      ? targetReductionTokens
+      : null;
     const keepActionUnits = new Set([
       ...toolGroupIndices.slice(-1),
       ...actionIndices.slice(-2),
@@ -144,6 +147,8 @@ function pruneNarrativeTurn({ tail, callByModelId, stage, finish, base, preserve
     const migratedByCallId = new Map();
     const fallbackOriginIds = new Set();
     let droppedCount = 0;
+    let reclaimedTokens = 0;
+    let targetReached = false;
     for (let u = 0; u < units.length; u++) {
       const unit = units[u];
       if (unit.kind === 'static_fact') {
@@ -169,11 +174,13 @@ function pruneNarrativeTurn({ tail, callByModelId, stage, finish, base, preserve
       if (redundantCallId) {
         addOriginIdsForCall(migratedByCallId, redundantCallId, unit.messages[0].origin_event_ids);
         droppedCount++;
+        reclaimedTokens += contextTokens(unit.messages, calibrationRatio);
+        if (progressiveTarget !== null && reclaimedTokens >= progressiveTarget) targetReached = true;
         continue;
       }
       const isCallResult = unit.kind === 'essential' && unit.messages.length === 1 && Boolean(callResultFactCallId(unit.messages[0]));
       const keepEssential = unit.kind === 'essential' && (!isCallResult || keepCallResultUnits.has(u));
-      const keep = keepEssential || unit.unfinished || keepActionUnits.has(u);
+      const keep = targetReached || keepEssential || unit.unfinished || keepActionUnits.has(u);
       if (keep) {
         retainedMessages.push(...unit.messages);
         if (unit.callIds?.length) retainedCallIds.push(...unit.callIds);
@@ -181,7 +188,11 @@ function pruneNarrativeTurn({ tail, callByModelId, stage, finish, base, preserve
         droppedCount++;
         collectUnitOriginIds(unit, fallbackOriginIds);
         const entry = buildPrunedLedgerEntry(unit, callByModelId);
+        const unitTok = contextTokens(unit.messages, calibrationRatio);
+        const entryTok = entry ? contextTokens([textMessage(entry)], calibrationRatio) : 0;
+        reclaimedTokens += Math.max(0, unitTok - entryTok);
         if (entry) summarizedLedger.push(entry);
+        if (progressiveTarget !== null && reclaimedTokens >= progressiveTarget) targetReached = true;
       }
     }
     const mergedLedger = [...priorLedgerEntries, ...summarizedLedger];
@@ -200,8 +211,8 @@ function pruneNarrativeTurn({ tail, callByModelId, stage, finish, base, preserve
       // Pass full compactedPrefix (including ledgerNotice with migrated origin_event_ids) into transcript
       // so a same-turn escalation into Stage 4 preserves every migrated origin_event_id cleanly.
       return finish(
-        { transcript: compactedPrefix, compactedPrefix, privateTurn, collapsedAll: false, nextStage: 4 },
-        3, 'summarize_older_keep_recent_actions', retainedCallIds,
+        { transcript: compactedPrefix, compactedPrefix, privateTurn, collapsedAll: false, nextStage: targetReached ? 3 : 4 },
+        3, targetReached ? 'progressive_ledger_hysteresis' : 'summarize_older_keep_recent_actions', retainedCallIds,
       );
     }
   }
@@ -367,7 +378,7 @@ function migrateOriginIdsToRetained(messages, migratedByCallId, fallbackOriginId
   return result;
 }
 
-export function pruneOversizedTranscript(job, transcript, tail, stageOrKeep = 0, callByModelId = null, { maxStage = 4 } = {}) {
+export function pruneOversizedTranscript(job, transcript, tail, stageOrKeep = 0, callByModelId = null, { maxStage = 4, targetReductionTokens = null, calibrationRatio = 1 } = {}) {
   // Progressive action-preserving pruning stages (0 -> 1 -> 2 -> 3 -> 4):
   // 0: Deduplicate superseded grouped runtime_fact snapshots only.
   // 1: Fold oversized older toolResult & call_result facts while keeping the last 4 atomic tool groups intact (and stripping bloated details).
@@ -431,7 +442,7 @@ export function pruneOversizedTranscript(job, transcript, tail, stageOrKeep = 0,
 
   if (maxStage <= 2) return null;
 
-  const narrative = pruneNarrativeTurn({ tail, callByModelId, stage, finish, base, preservedEntries });
+  const narrative = pruneNarrativeTurn({ tail, callByModelId, stage, finish, base, preservedEntries, targetReductionTokens, calibrationRatio });
 
   if (narrative) return narrative;
   if (maxStage < 4) return null;

@@ -93,7 +93,13 @@ function createAgent(turn) {
       job,
       model,
       { messages },
-      { neededView: turn.authorizedView, onBeforeFetchError, reasoning: compressReasoning },
+      {
+        neededView: turn.authorizedView,
+        onBeforeFetchError,
+        reasoning: compressReasoning,
+        // Isolate compression prompt_cache_key from the main conversation slot.
+        cacheSessionId: `compress:${conversation.id}`,
+      },
       undefined,
       'compression',
     );

@@ -148,6 +148,10 @@ export class BotStore {
     return readArchivedTranscript(this.path, runId).map(r => r.message);
   }
 
+  hasHotTranscript(runId) {
+    return Number(this._countTranscriptStmt.get(runId)?.cnt ?? 0) > 0;
+  }
+
   countTranscript(runId) {
     const hot = Number(this._countTranscriptStmt.get(runId)?.cnt ?? 0);
     if (hot > 0) return hot;

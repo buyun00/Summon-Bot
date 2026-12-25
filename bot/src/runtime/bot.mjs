@@ -61,7 +61,7 @@ export class BotRuntime {
       platform, inboxes, controls, receipts, inspection, wake, readFor: (job, ref) => factory.readFor(job, ref),
     });
     const inputs = new SessionInputs({
-      platform, model, gate, jobs, directory, controls, inspection, wake, emit, clean: this.clean,
+      platform, model, gate, jobs, directory, controls, inspection, factory, wake, emit, clean: this.clean,
     });
     const failures = new RunFailures({
       platform, ledger, controls, receipts, taskObserver, deepTrack, wake, emit, clean: this.clean,

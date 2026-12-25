@@ -1,3 +1,5 @@
+import { deltaGroupKey, isDeltaFactType } from './prompt-state-delta.mjs';
+
 function roomTasksSignature(parsed) {
   return {
     group: `room_tasks:${parsed.room?.id ?? ''}`,
@@ -295,6 +297,9 @@ export function runtimeFactSignature(text) {
   if (typeof text !== 'string' || !text.startsWith('{')) return { group: null, key: text };
   let parsed;
   try { parsed = JSON.parse(text); } catch { return { group: null, key: text }; }
+  if (isDeltaFactType(parsed?.type)) {
+    return { group: deltaGroupKey(parsed), key: text };
+  }
   switch (parsed?.type) {
     case 'room_tasks': return roomTasksSignature(parsed);
     case 'origin_work_status': return originWorkStatusSignature(parsed);

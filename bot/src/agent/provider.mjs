@@ -41,7 +41,20 @@ async function runProviderStream({ provider, model, context, options, output, co
       let retryStream = false;
 
       const codexTransport = (usageContext?.purpose === 'visual_inspect' || contextHasImages(context)) ? 'sse' : 'auto';
-      const stream = runtime.models.streamSimple(wireModel, context, { ...streamOptions, reasoning, ...(maxTokens !== undefined ? { maxTokens } : {}), signal: requestSignal,
+      const isLongLivedPurpose = usageContext?.purpose === 'conversation' || usageContext?.purpose === 'deep_discuss' || usageContext?.purpose === 'pi_session';
+      const effectiveBaseUrl = (wireModel.baseUrl || model.baseUrl || '').replace(/\/+$/, '');
+      const directOpenAIResponses = connection.kind === 'api' && connection.provider === 'openai' && responses
+        && effectiveBaseUrl === 'https://api.openai.com/v1';
+      const directAnthropicOfficial = connection.kind === 'api' && connection.provider === 'anthropic'
+        && (!effectiveBaseUrl || effectiveBaseUrl === 'https://api.anthropic.com');
+      const effectiveCacheRetention = streamOptions.cacheRetention !== undefined
+        ? streamOptions.cacheRetention
+        : (isLongLivedPurpose && directOpenAIResponses
+            ? 'long'
+            : (directAnthropicOfficial && usageContext?.longLivedActiveTaskRoom === true ? 'long' : undefined));
+      const stream = runtime.models.streamSimple(wireModel, context, { ...streamOptions,
+        ...(effectiveCacheRetention !== undefined ? { cacheRetention: effectiveCacheRetention } : {}),
+        reasoning, ...(maxTokens !== undefined ? { maxTokens } : {}), signal: requestSignal,
         ...(state.activeSpeed?.wireParam === 'service_tier' && state.activeSpeed.wireValue ? { serviceTier: state.activeSpeed.wireValue } : {}),
         // The SDK uses this for its HTTP header wait. Stream lifetime is
         // governed separately by meaningful deltas and the caller's stop.

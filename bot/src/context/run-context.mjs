@@ -230,7 +230,7 @@ function readPublicWindow({ runtime, job, inbox, conversation, runId, context, r
       .filter(event => event.type === 'message' && event.space?.id === roomId && Number.isSafeInteger(event.sequence))
       .map(event => event.sequence);
     const latestEnd = Math.max(runtime.platform.room.observationEnd(roomId, context.actor.id), ...currentRoomSeqs);
-    const HOT_CACHE_WINDOW_MS = 15 * 60_000;
+    const HOT_CACHE_WINDOW_MS = 25 * 60_000;
     let prefixEnd, prefixSummary, tailMessages = [];
     if (!locked) {
       const snapshot = runtime.platform.room.publicHistory(roomId, context.actor.id, latestEnd);
@@ -242,7 +242,7 @@ function readPublicWindow({ runtime, job, inbox, conversation, runId, context, r
       const dbSeq = snapshot.summary?.sequence ?? 0;
       // Preserve hot cross-run KV cache prefix when another Bot advanced the DB summary recently:
       // keep the prior summary anchor so [system, staticPrefix, prefix, suffix] stays byte-stable
-      // and strictly append-only until cold (>=15m) or until compaction adopts the newer DB summary.
+      // and strictly append-only until cold (>=25m) or until compaction adopts the newer DB summary.
       const canReuseSticky = hasStickySummary
         && Number.isSafeInteger(stickySeq)
         && stickySeq >= 0
@@ -408,6 +408,9 @@ function appendReceiptFact({ runtime, inbox, conversation, runId, context, facts
 }
 
 function appendOwnedWork({ runtime, inbox, conversation, runId, context, run, publicRoom, facts, relevantGroups, requestIds }) {
+  // Isolated pi_session workers track their own exec children via `open_children` and must never receive
+  // the parent Bot's room-wide `origin_work_status` dashboard.
+  if (conversation.session_id) return;
   const allBotOwned = runtime.platform.executions.botWork ? runtime.platform.executions.botWork(context.actor.id) : runtime.platform.executions.directWork(conversation.id);
   if (relevantGroups.size || requestIds.size || inbox.calls(runId).some(call => call.tool === 'open_session')) {
     const owned = allBotOwned;
@@ -447,21 +450,30 @@ function appendOwnedWork({ runtime, inbox, conversation, runId, context, run, pu
       const descendants = runtime.platform.executions.descendantSessions(work.id, childSessionsByParent);
       const isLiveWork = liveSessionStatuses.has(work.status);
       const isFinishedExec = !isLiveWork && work.engine === 'exec';
+      const isFinishedNonExec = !isLiveWork && work.engine !== 'exec';
       groups.get(key).sessions.push(isFinishedExec ? {
         session_id: work.id.slice(0, 8),
         engine: 'exec',
         status: work.status,
         ...(work.work_summary ? { work_summary: work.work_summary } : {}),
         _finished_exec: true,
+      } : isFinishedNonExec ? {
+        session_id: work.id,
+        engine: work.engine,
+        status: work.status,
+        ...(work.work_summary ? { work_summary: work.work_summary } : {}),
+        ...(work.can_continue ? { can_continue: true } : {}),
+        ...(work.latest_call_id ? { latest_call_id: work.latest_call_id } : {}),
+        _finished_non_exec: true,
       } : {
         session_id: work.id, engine: work.engine, work_summary: work.work_summary,
         status: work.status,
         ...(work.live_progress ? { live_progress: work.live_progress } : {}),
-        ...(isLiveWork && Array.isArray(work.recent_progress) && work.recent_progress.length ? { recent_progress: work.recent_progress } : {}),
-        can_steer: Boolean(work.can_steer),
+        ...(Array.isArray(work.recent_progress) && work.recent_progress.length ? { recent_progress: work.recent_progress.slice(-2) } : {}),
+        ...(work.can_steer ? { can_steer: true } : {}),
         steer_mode: work.engine === 'pi' ? 'live' : (work.steer_mode || (work.can_steer ? 'live' : 'none')),
-        can_continue: Boolean(work.can_continue),
-        control: work.control, latest_call_id: work.latest_call_id,
+        ...(work.can_continue ? { can_continue: true } : {}),
+        latest_call_id: work.latest_call_id,
         ...(descendants.length ? { descendants: descendants.map(child => ({
           session_id: child.id, engine: child.engine, parent_session_id: child.origin_execution?.id ?? null,
           status: child.status,
@@ -471,10 +483,12 @@ function appendOwnedWork({ runtime, inbox, conversation, runId, context, run, pu
     }
     for (const group of groups.values()) {
       const finishedExecs = group.sessions.filter(s => s._finished_exec);
-      const keepFinished = new Set(finishedExecs.slice(-3));
+      const keepFinishedExec = new Set(finishedExecs.slice(-3));
+      const finishedNonExecs = group.sessions.filter(s => s._finished_non_exec && !s.can_continue);
+      const keepFinishedNonExec = new Set(finishedNonExecs.slice(-3));
       group.sessions = group.sessions
-        .filter(s => !s._finished_exec || keepFinished.has(s))
-        .map(({ _finished_exec, ...rest }) => rest);
+        .filter(s => (!s._finished_exec || keepFinishedExec.has(s)) && (!s._finished_non_exec || s.can_continue || keepFinishedNonExec.has(s)))
+        .map(({ _finished_exec, _finished_non_exec, ...rest }) => rest);
       facts.push(textMessage(group));
     }
   }

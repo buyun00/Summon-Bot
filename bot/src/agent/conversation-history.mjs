@@ -174,13 +174,63 @@ export async function fitConversation(job, compress, system, history, transcript
   }
 
   // 2) Only if prior history is fully compacted and the active turn's transcript still exceeds the physical ceiling,
-  // share the exact same action-preserving pruning stages (0 -> 4) as room conversations.
+  // share the exact same action-preserving pruning stages (0 -> 4) with hysteresis runway & progressive Stage 3.
+  const hysteresisTarget = Math.floor(budget * 0.60);
+  const minRunwayCeiling = Math.floor(budget * 0.72);
   let pruneStage = 0;
   let lastPruneMeta = null;
   let lastContinuationState = null;
   let compactedTranscriptPrefix = null;
-  while (currentTranscript.length && pruneStage <= 4 && contextTokens(messages, calibrationRatio) > budget) {
-    const pruned = pruneOversizedTranscript(job, currentTranscript, tail, pruneStage, callByModelId);
+  let progressiveStage3Attempted = false;
+  while (currentTranscript.length && pruneStage <= 4) {
+    const totalTokens = contextTokens(messages, calibrationRatio);
+    if (totalTokens <= minRunwayCeiling) break;
+
+    if (pruneStage <= 2) {
+      const pruned = pruneOversizedTranscript(job, currentTranscript, tail, pruneStage, callByModelId, {
+        maxStage: 2,
+        calibrationRatio,
+      });
+      if (pruned) {
+        pruneStage = pruned.nextStage;
+        lastPruneMeta = pruned.pruneMeta || lastPruneMeta;
+        if (pruned.continuationState) lastContinuationState = pruned.continuationState;
+        compactedTranscriptPrefix = pruned.compactedPrefix ?? pruned.transcript;
+        currentTranscript = pruned.collapsedAll ? [] : pruned.transcript;
+        current = pruned.privateTurn;
+        messages = [system, ...prefix(summary), ...prior, ...current];
+        continue;
+      }
+      pruneStage = 3;
+    }
+
+    if (pruneStage <= 3 && !progressiveStage3Attempted) {
+      progressiveStage3Attempted = true;
+      const neededReduction = Math.max(0, totalTokens - hysteresisTarget);
+      const pruned = pruneOversizedTranscript(job, currentTranscript, tail, 3, callByModelId, {
+        maxStage: 3,
+        targetReductionTokens: neededReduction,
+        calibrationRatio,
+      });
+      if (pruned) {
+        pruneStage = pruned.nextStage;
+        lastPruneMeta = pruned.pruneMeta || lastPruneMeta;
+        if (pruned.continuationState) lastContinuationState = pruned.continuationState;
+        compactedTranscriptPrefix = pruned.compactedPrefix ?? pruned.transcript;
+        currentTranscript = pruned.collapsedAll ? [] : pruned.transcript;
+        current = pruned.privateTurn;
+        messages = [system, ...prefix(summary), ...prior, ...current];
+        continue;
+      }
+    }
+
+    if (totalTokens <= budget) break;
+
+    const pruned = pruneOversizedTranscript(job, currentTranscript, tail, pruneStage, callByModelId, {
+      maxStage: 4,
+      calibrationRatio,
+    });
+    if (!pruned) break;
     pruneStage = pruned.nextStage;
     lastPruneMeta = pruned.pruneMeta || lastPruneMeta;
     if (pruned.continuationState) lastContinuationState = pruned.continuationState;

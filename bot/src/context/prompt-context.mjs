@@ -1,5 +1,6 @@
 import { parseFactPayload } from './prompt-facts.mjs';
 import { runtimeFactSignature } from './prompt-signatures.mjs';
+import { projectDeltaMessage, reconstructStateMap } from './prompt-state-delta.mjs';
 import { appendRouteNotices, appendPeerActivity } from './prompt-activity.mjs';
 import { builtInInstructions } from '../../../capabilities/bot-management/roles.mjs';
 import { collectBotContextBundle } from '../../../capabilities/bot-management/folders.mjs';
@@ -56,6 +57,7 @@ function orderAndTagLayeredFacts(newFacts, sameRun) {
 function newPromptFacts(facts, sameRun) {
   const previousExactFacts = new Set();
   const latestGroupedFacts = new Map();
+  const deltaStates = reconstructStateMap(sameRun);
   for (const message of sameRun) {
     if (!message.runtime_fact) continue;
     const sig = runtimeFactSignature(message.content[0]?.text);
@@ -64,6 +66,12 @@ function newPromptFacts(facts, sameRun) {
   }
   const newFacts = [];
   for (const message of facts) {
+    const projected = projectDeltaMessage(message, deltaStates);
+    if (projected.action === 'skip') continue;
+    if (projected.action === 'delta' || projected.action === 'baseline') {
+      newFacts.push({ ...projected.message, runtime_fact: true });
+      continue;
+    }
     const sig = runtimeFactSignature(message.content[0]?.text);
     if (sig.group) {
       if (latestGroupedFacts.get(sig.group) === sig.key) continue;

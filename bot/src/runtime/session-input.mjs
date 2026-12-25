@@ -7,7 +7,7 @@ export class SessionInputs {
   recoveringInputs = new Map();
   missingRecoveryInboxes = new Set();
 
-  constructor({ platform, model, gate, jobs, directory, controls, inspection, wake, emit, clean }) {
+  constructor({ platform, model, gate, jobs, directory, controls, inspection, factory = null, wake, emit, clean }) {
     this.platform = platform;
     this.model = model;
     this.gate = gate;
@@ -15,6 +15,7 @@ export class SessionInputs {
     this.directory = directory;
     this.controls = controls;
     this.inspection = inspection;
+    this.factory = factory;
     this.wake = wake;
     this.emit = emit;
     this.clean = clean;
@@ -143,7 +144,12 @@ export class SessionInputs {
       : null;
     const last = kind === 'next' ? this.inspection.inputRun(inbox, conversation) : null;
     const resumeSuspended = last?.state === 'suspended' && (forSession || conversation.kind === 'room');
-    const continuation = waitingRoomMain || (resumeSuspended || (forSession && last?.state === 'waiting') ? last : null);
+    const liveBot = details.bot || this.platform.getBot(conversation.bot_id);
+    const resumeHotCompletedPi = Boolean(
+      forSession && kind === 'next' && last?.state === 'completed'
+      && this.factory?.canHotReopenRun?.(inbox, liveBot, conversation, last, { maxWindowMs: 25 * 60_000 }),
+    );
+    const continuation = waitingRoomMain || (resumeSuspended || resumeHotCompletedPi || (forSession && last?.state === 'waiting') ? last : null);
     const { run } = acceptInput(details, call, input, kind, active?.runId ?? continuation?.id);
     this.wake();
     return { status: 'submitted', input_revision: run.input_revision, native: { conversation_id: conversation.id, run_id: run.id }, can_steer: true, can_continue: false };
@@ -159,11 +165,22 @@ function acceptInput({ inbox, conversation }, call, input, kind, runId) {
     const next = inbox.putConversation({ id: current.id, input_revision: current.input_revision + 1 });
     inbox.store.putRecord(R.event, { id, event, received_at: event.time });
     const route = inbox.route(id, { conversation_id: current.id });
+    if (runId) {
+      const existing = inbox.run(runId);
+      if (existing?.state === 'completed') {
+        const liveRouteIds = (existing.route_ids || []).filter(rid => Boolean(inbox.store.getRecord(R.route, rid)));
+        const processedSet = new Set(existing.processed_event_ids || []);
+        const remainingPending = (existing.pending_event_ids || []).filter(eid => !processedSet.has(eid));
+        inbox.putRun({ id: existing.id, route_ids: liveRouteIds, pending_event_ids: remainingPending });
+      }
+    }
     const run = runId ? inbox.associate(runId, [route]) : inbox.createRun(next, [route], { submitted_by: actorFor(call) });
     inbox.store.putRecord(R.input, { id: call.id, run_id: run.id, event_id: id, conversation_id: current.id,
       kind, status: 'submitted', input_revision: next.input_revision, submitted_by: actorFor(call) });
     return { run: inbox.putRun({ id: run.id, input_revision: next.input_revision,
-      ...(run.state === 'suspended' ? { state: 'pending', retry_at: null } : {}) }) };
+      ...(run.state === 'suspended' || (runId && run.state === 'completed')
+        ? { state: 'pending', result: null, retry_at: null, error: null, model_outcome: null, model_outcome_uses_view: null }
+        : {}) }) };
   });
 }
 

@@ -1,4 +1,5 @@
 import { textMessage } from './projection.mjs';
+import { hadNonEmptyFactInRun } from './prompt-facts.mjs';
 import { runtimeRecords as R } from '../storage/runtime-records.mjs';
 
 export function appendRouteNotices({ job, authorizedView, isRoomConversation, conversation, facts }) {
@@ -55,11 +56,7 @@ export function appendPeerActivity({ platform, job, authorizedView, sameRun, isR
       roomId,
       botId: conversation.bot_id,
     }) || [];
-    const hadActiveWorkspaceFact = sameRun.some(msg => {
-      if (!msg?.runtime_fact) return false;
-      const t = msg.content?.[0]?.text;
-      return typeof t === 'string' && t.startsWith('{"type":"room_peer_activities"') && t.includes('"active_workspace_sessions":[{');
-    });
+    const hadActiveWorkspaceFact = hadNonEmptyFactInRun(sameRun, 'room_peer_activities', 'active_workspace_sessions');
     if (peerActivities.length || activeWorkspaceSessions.length || hadActiveWorkspaceFact) {
       facts.push({
         ...textMessage({

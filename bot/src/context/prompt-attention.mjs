@@ -139,17 +139,69 @@ function appendMandates({ platform, job, authorizedView, sameRun, facts, roomId,
 }
 
 function appendRoomSummary({ platform, job, authorizedView, conversation, facts, roomId }) {
-  // Recoverable Room State Summary derived from authoritative records (P2 / Section 5)
+  // Recoverable Room State Summary derived from authoritative records (P2 / Section 5).
+  // Omit static `members` / `workspaces` (anchored in L1_PRE), volatile `governance_snapshot_at`,
+  // `open_prompts` (already emitted in `room_open_prompts`), and bulky session fields already in `room_tasks`.
   if (roomId && platform.store) {
     try {
       const roomState = buildRoomStateSummary(platform, roomId, { actor: { kind: 'bot', id: conversation.bot_id } });
-      if (roomState && roomState.state_version !== (job.lastRoomStateSummarySig ?? null)) {
-        job.lastRoomStateSummarySig = roomState.state_version;
-        const { state_version: _sig, ...compactSummary } = roomState;
+      if (roomState) {
+        const {
+          state_version: _sig,
+          workspaces: _ws,
+          members: rawMembers,
+          governance_snapshot_at: _govAt,
+          open_prompts: _dupPrompts,
+          matters: rawMatters,
+          standalone_sessions: rawStandalone,
+          ...restSummary
+        } = roomState;
+        const memberFocus = Array.isArray(rawMembers)
+          ? rawMembers
+              .filter(m => m && (m.temporary_focus_count > 0 || (Array.isArray(m.focus_versions) && m.focus_versions.length)))
+              .map(m => ({ id: m.id, name: m.name, temporary_focus_count: m.temporary_focus_count, focus_versions: m.focus_versions }))
+          : [];
+        const matters = Array.isArray(rawMatters)
+          ? rawMatters.map(m => ({
+              goal_id: m.goal_id,
+              goal_revision: m.goal_revision,
+              revision: m.revision,
+              title: m.title,
+              status: m.status,
+              owner_bot_id: m.owner_bot_id,
+              ...(m.goal_origin_message_id ? { goal_origin_message_id: m.goal_origin_message_id } : {}),
+              ...(m.trigger_message_id ? { trigger_message_id: m.trigger_message_id } : {}),
+              ...(m.gate_locked ? { gate_locked: true } : {}),
+              ...(m.waiting_on ? { waiting_on: m.waiting_on } : {}),
+              ...(Array.isArray(m.active_sessions) && m.active_sessions.length ? {
+                active_sessions: m.active_sessions.map(s => ({
+                  session_id: s.session_id,
+                  status: s.status,
+                  owner_bot_id: s.owner_bot_id,
+                  goal_revision: s.goal_revision,
+                  ...(s.delivered_goal_revision != null ? { delivered_goal_revision: s.delivered_goal_revision } : {}),
+                })),
+              } : {}),
+              ...(Array.isArray(m.recent_deliverables) && m.recent_deliverables.length ? { recent_deliverables: m.recent_deliverables } : {}),
+            }))
+          : [];
+        const standaloneSessions = Array.isArray(rawStandalone)
+          ? rawStandalone.map(s => ({
+              session_id: s.session_id,
+              engine: s.engine,
+              status: s.status,
+              owner_bot_id: s.owner_bot_id,
+              goal_revision: s.goal_revision,
+              ...(s.delivered_goal_revision != null ? { delivered_goal_revision: s.delivered_goal_revision } : {}),
+            }))
+          : [];
         facts.push({
           ...textMessage({
-            ...compactSummary,
-            note: '由平台权威记录实时生成的可恢复群状态摘要；派工、扩围、纠偏或结案前请核对 goal_revision、stop_epoch 与待决决定。',
+            ...restSummary,
+            ...(matters.length ? { matters } : {}),
+            ...(standaloneSessions.length ? { standalone_sessions: standaloneSessions } : {}),
+            ...(memberFocus.length ? { member_focus: memberFocus } : {}),
+            note: '由平台权威记录实时生成的可恢复群治理摘要（任务步骤与会话明细见 room_tasks）；派工、扩围、纠偏或结案前请核对 goal_revision、stop_epoch 与待决决定。',
           }),
           view_revision: authorizedView,
         });
@@ -242,7 +294,7 @@ function appendTemporaryFocus({ platform, job, authorizedView, sameRun, conversa
   }
 }
 
-function appendCognition({ platform, job, authorizedView, conversation, facts, roomId, roomRec }) {
+function appendCognition({ platform, job, authorizedView, sameRun, conversation, facts, roomId, roomRec }) {
   // Scoped cognition context (active instructions, counterexamples, related work cases & rejected versions) via CognitionResolver
   if (platform.cognitionResolver && roomId) {
     try {
@@ -280,27 +332,31 @@ function appendCognition({ platform, job, authorizedView, conversation, facts, r
       const effectivePrefs = allPrefs.filter(p => p.applies_to_current !== false);
       const hasCog = cog.instructions.length || effectivePrefs.length || cog.counterexamples.length || cog.related_cases.length;
       if (hasCog) {
+        const hasCogInRun = sameRun.some(m => m?.runtime_fact && (m.content?.[0]?.text?.startsWith('{"type":"cognition_context"') || m.content?.[0]?.text?.startsWith('{"type":"cognition_context_delta"')));
         const cogSig = JSON.stringify([
           cog.instructions.map(i => `${i.id}:${i.revision}`),
           effectivePrefs.map(p => `${p.id}:${p.estimate}`),
           cog.counterexamples.map(c => c.id),
           cog.related_cases.map(rc => `${rc.id}:${rc.rejected_versions?.length || 0}`),
         ]);
-        if (cogSig !== (job.lastCognitionSig ?? null)) {
+        if (!hasCogInRun || cogSig !== (job.lastCognitionSig ?? null)) {
           job.lastCognitionSig = cogSig;
           facts.push({
             ...textMessage({
               type: 'cognition_context',
-              note: '已分开列出：instructions 与 preferences（use:"effective"）为明确适用于当前工作范围的约束/偏好；counterexamples 与 related_cases（use:"reference"，附 origin/revision/read_args）为跨案例或跨群参考经验，须结合本群环境独立判断，不得直接当作当前禁令或执行授权。',
-              instructions: cog.instructions.map(i => ({
-                id: i.id,
-                scope: i.scope,
-                ...(i.origin ? { origin: i.origin } : {}),
-                revision: i.revision || 1,
-                use: 'effective',
-                subject: i.subject,
-                proposition: i.proposition,
-              })),
+              room_id: roomId,
+              note: '已分开列出：instructions 与 preferences（use:"effective"）为明确适用于当前工作范围的约束/偏好；counterexamples 与 related_cases（use:"reference"）为跨案例或跨群参考经验目录（仅列主题/标题与状态），需要详情时按需调用 summon_read(read_args) 读取原文，须结合本群环境独立判断，不得直接当作当前禁令或执行授权。',
+              ...(cog.instructions.length ? {
+                instructions: cog.instructions.map(i => ({
+                  id: i.id,
+                  scope: i.scope,
+                  ...(i.origin ? { origin: i.origin } : {}),
+                  revision: i.revision || 1,
+                  use: 'effective',
+                  subject: i.subject,
+                  proposition: i.proposition,
+                })),
+              } : {}),
               ...(effectivePrefs.length ? {
                 preferences: effectivePrefs.map(p => ({
                   id: p.id,
@@ -313,28 +369,30 @@ function appendCognition({ platform, job, authorizedView, conversation, facts, r
                   sample_bias: p.sample_bias,
                 })),
               } : {}),
-              counterexamples: cog.counterexamples.map(c => ({
-                id: c.id,
-                subject: c.subject,
-                proposition: c.proposition,
-                ...(c.origin ? { origin: c.origin } : {}),
-                revision: c.revision || 1,
-                use: 'reference',
-                read_args: c.read_args || { ref: { kind: 'claim', id: c.id } },
-              })),
-              related_cases: cog.related_cases.map(rc => ({
-                id: rc.id,
-                title: rc.title,
-                status: rc.terminal_status,
-                usability: rc.usability_status,
-                repair_count: rc.repair_count,
-                ...(rc.origin ? { origin: rc.origin } : {}),
-                revision: rc.revision || rc.goal_revision || 1,
-                use: 'reference',
-                read_args: rc.read_args || { ref: { kind: 'work_case', id: rc.id } },
-                ...(rc.rejected_versions?.length ? { rejected_versions: rc.rejected_versions } : {}),
-                feedback: rc.feedback_summary,
-              })),
+              ...(cog.counterexamples.length ? {
+                counterexamples: cog.counterexamples.map(c => ({
+                  id: c.id,
+                  subject: c.subject,
+                  ...(c.origin ? { origin: c.origin } : {}),
+                  revision: c.revision || 1,
+                  use: 'reference',
+                  read_args: c.read_args || { ref: { kind: 'claim', id: c.id } },
+                })),
+              } : {}),
+              ...(cog.related_cases.length ? {
+                related_cases: cog.related_cases.map(rc => ({
+                  id: rc.id,
+                  title: rc.title,
+                  status: rc.terminal_status,
+                  usability: rc.usability_status,
+                  repair_count: rc.repair_count,
+                  ...(rc.rejected_versions?.length ? { rejected_version_count: rc.rejected_versions.length } : {}),
+                  ...(rc.origin ? { origin: rc.origin } : {}),
+                  revision: rc.revision || rc.goal_revision || 1,
+                  use: 'reference',
+                  read_args: rc.read_args || { ref: { kind: 'work_case', id: rc.id } },
+                })),
+              } : {}),
             }),
             view_revision: authorizedView,
           });
@@ -424,16 +482,19 @@ export function appendAttentionFacts({ platform, job, authorizedView, sameRun, i
     activeTensionsEmpty = visibleTensions.length === 0;
     if (visibleTensions.length === 0) {
       job.lastActiveTensionsSig = null;
-    } else if (tensionSig !== (job.lastActiveTensionsSig ?? null)) {
-      job.lastActiveTensionsSig = tensionSig;
-      facts.push({
-        ...textMessage({
-          type: 'active_tensions',
-          usage: '共享张力场活跃事项：若你要对最终交付物负责到底请用 summon_manage_field(action:"claim_delivery")；若只承担其中子步骤（如搜集资料/原帖）请用 claim_step + contribute_step，绝不抢占 delivery_owner，也不可越权 resolve。',
-          items: visibleTensions,
-        }),
-        view_revision: authorizedView,
-      });
+    } else {
+      const hasTensionsInRun = sameRun.some(m => m?.runtime_fact && (m.content?.[0]?.text?.startsWith('{"type":"active_tensions"') || m.content?.[0]?.text?.startsWith('{"type":"active_tensions_delta"')));
+      if (!hasTensionsInRun || tensionSig !== (job.lastActiveTensionsSig ?? null)) {
+        job.lastActiveTensionsSig = tensionSig;
+        facts.push({
+          ...textMessage({
+            type: 'active_tensions',
+            usage: '共享张力场活跃事项：若你要对最终交付物负责到底请用 summon_manage_field(action:"claim_delivery")；若只承担其中子步骤（如搜集资料/原帖）请用 claim_step + contribute_step，绝不抢占 delivery_owner，也不可越权 resolve。',
+            items: visibleTensions,
+          }),
+          view_revision: authorizedView,
+        });
+      }
     }
     appendMandates({ platform, job, authorizedView, sameRun, facts, roomId, briefMandateIds });
     const roomRec = roomId ? platform.store.get('rooms', roomId) : null;
@@ -456,7 +517,7 @@ export function appendAttentionFacts({ platform, job, authorizedView, sameRun, i
     appendRoomSummary({ platform, job, authorizedView, conversation, facts, roomId });
     appendSpecialists({ platform, job, authorizedView, sameRun, isEggBot, binding, facts, roomId, roomRec });
     appendTemporaryFocus({ platform, job, authorizedView, sameRun, conversation, facts, roomId });
-    appendCognition({ platform, job, authorizedView, conversation, facts, roomId, roomRec });
+    appendCognition({ platform, job, authorizedView, sameRun, conversation, facts, roomId, roomRec });
   }
   return { activeTensionsRead, activeTensionsEmpty };
 }

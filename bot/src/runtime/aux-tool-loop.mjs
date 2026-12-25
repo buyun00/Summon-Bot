@@ -854,10 +854,13 @@ export async function runAuxModelWithTools({
       const finalStream = requestFinalAnswer(model, streamOptions, provider, messages);
       const finalMsg = await finalStream.result();
       recordAuxiliaryUsage(usage, finalMsg);
-      lastMessage = finalMsg || lastMessage;
+      if (finalMsg) {
+        lastMessage = finalMsg;
+        messages.push(finalMsg);
+      }
     }
 
-    const turnMessages = lastMessage ? [...messages.slice(initialCount), lastMessage] : messages.slice(initialCount);
+    const turnMessages = messages.slice(initialCount);
     return completeAuxiliaryAnswer({ streamOptions, lastMessage, toolCallsUsed, ...usage, executedToolCallIds, turnMessages });
   } catch (err) {
     if (err && typeof err === 'object') {

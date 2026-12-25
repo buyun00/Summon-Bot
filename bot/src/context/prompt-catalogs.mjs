@@ -124,7 +124,8 @@ export function appendSharedResultsAndVault({ platform, job, authorizedView, sam
         shared.files.map(f => [f.id, f.revision]),
         shared.sessions.filter(s => s.engine !== 'exec' || Boolean(s.finding)).map(s => [s.id, s.updated_at]),
       ]);
-      if (sharedSig !== (job.lastRoomSharedResultsSig ?? null)) {
+      const hasSharedInRun = sameRun.some(m => m?.runtime_fact && (m.content?.[0]?.text?.startsWith('{"type":"room_shared_results"') || m.content?.[0]?.text?.startsWith('{"type":"room_shared_results_delta"')));
+      if (!hasSharedInRun || sharedSig !== (job.lastRoomSharedResultsSig ?? null)) {
         job.lastRoomSharedResultsSig = sharedSig;
         facts.push({
           ...textMessage({

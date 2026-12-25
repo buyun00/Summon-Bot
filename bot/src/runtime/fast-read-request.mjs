@@ -10,9 +10,9 @@ import { buildFastReadRoleSystemPrompt } from './fast-read-decision.mjs';
 import { contextTokens, formatRoomMessage, textMessage } from '../context/projection.mjs';
 import { runtimeFailure, botRef } from '../storage/runtime-records.mjs';
 
-export const FAST_READ_MAX_TRACK_TURNS = 14;
-export const FAST_READ_MAX_TRACK_TOKENS = 24_000;
-export const FAST_READ_TRACK_IDLE_TTL_MS = 20 * 60_000;
+export const FAST_READ_MAX_TRACK_TURNS = 24;
+export const FAST_READ_MAX_TRACK_TOKENS = 48_000;
+export const FAST_READ_TRACK_IDLE_TTL_MS = 25 * 60_000;
 const FAST_READ_INLINE_MESSAGE_LIMIT = 24_000;
 
 export function resolveFastReadAuthAndWorkspace(platform, botId, room, connectionId = null) {
@@ -296,6 +296,12 @@ function buildStateSnapshots(intake, { bot, selfRole, roomId, pendingSet, curren
     nonEmpty[k] = !isEmpty;
     sigs[k] = isEmpty ? 'EMPTY' : JSON.stringify(v);
   }
+  for (const sub of ['active_bots', 'room_sessions', 'recent_activities']) {
+    const subVal = liveState?.[sub];
+    const subNonEmpty = Array.isArray(subVal) && subVal.length > 0;
+    nonEmpty[`live_state.${sub}`] = subNonEmpty;
+    sigs[`live_state.${sub}`] = subNonEmpty ? JSON.stringify(subVal) : 'EMPTY';
+  }
   return { selfMainPresence, openPromptIds, sections, sigs, nonEmpty };
 }
 
@@ -311,6 +317,18 @@ function buildStatePayload({ sections, sigs, nonEmpty }, prevTrack) {
   for (const [k, v] of Object.entries(sections)) {
     const prevSig = prevTrack.lastStateSigs?.[k] ?? 'EMPTY';
     if (sigs[k] === prevSig) continue;
+    if (k === 'live_state' && nonEmpty[k] && prevTrack.lastStateSigs && Object.hasOwn(prevTrack.lastStateSigs, 'live_state.room_sessions')) {
+      const subDiff = {};
+      for (const sub of ['active_bots', 'room_sessions', 'recent_activities']) {
+        const subKey = `live_state.${sub}`;
+        const prevSubSig = prevTrack.lastStateSigs[subKey] ?? 'EMPTY';
+        if (sigs[subKey] === prevSubSig) continue;
+        if (nonEmpty[subKey]) subDiff[sub] = v[sub];
+        else if (prevTrack.lastStateNonEmpty?.[subKey]) subDiff[sub] = [];
+      }
+      if (Object.keys(subDiff).length) diff.live_state = subDiff;
+      continue;
+    }
     if (nonEmpty[k]) {
       diff[k] = v;
     } else if (prevTrack.lastStateNonEmpty?.[k]) {
@@ -464,13 +482,17 @@ function buildFastReadAnchor({ intake, bot, liveBot, room, snapshot, namingConte
     } : {}),
   };
 
+  // Keep anchorFingerprint decoupled from mutable `derived_history` so background room summary
+  // compactions never invalidate all Bots' warm fast_read tracks simultaneously. Fresh tracks still
+  // pick up the latest `derived_history` on natural rollover (24 turns / 48K / 25m).
+  const { derived_history: _volatileSummary, ...stableAnchorForFingerprint } = anchorPayload;
   const anchorFingerprint = JSON.stringify({
     modelKey,
     authStamp,
     botRevision: liveBot.revision ?? null,
     role: selfRole,
     autoNaming: Boolean(namingContext),
-    anchor: anchorPayload,
+    anchor: stableAnchorForFingerprint,
   });
   return { workspaceDisplay, workspaceAuthorized, authStamp, anchorPayload, anchorFingerprint };
 }

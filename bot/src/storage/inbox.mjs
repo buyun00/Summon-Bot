@@ -397,6 +397,7 @@ export class Inbox {
   }
 
   transcript(runId) { return this.store.getTranscript(runId); }
+  hasHotTranscript(runId) { return this.store.hasHotTranscript(runId); }
   compactedPrefix(runId) { return this.store.getRecord(R.transcript, runId)?.compacted_prefix || null; }
   append(runId, message) {
     this.store.appendTranscriptEntry(runId, message);

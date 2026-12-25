@@ -39,10 +39,26 @@ const SUPERVISOR_DELTA_TRACKED_KEYS = [
   'open_predictions_total',
 ];
 
+function supervisorFieldSignatureValue(key, val) {
+  if (val === undefined) return 'UNDEF';
+  if (key === 'dossier' && val && typeof val === 'object') {
+    const { updated_at: _u, last_reviewed_seq: _s, ...stableDossier } = val;
+    return JSON.stringify(stableDossier);
+  }
+  if (key === 'live_sessions' && Array.isArray(val)) {
+    return JSON.stringify(val.map(s => {
+      if (!s || typeof s !== 'object') return s;
+      const { updated_at: _u, ...stableSession } = s;
+      return stableSession;
+    }));
+  }
+  return JSON.stringify(val);
+}
+
 function buildCompactSupervisorWireDelta(wireDelta, prevSigs) {
   const sigs = {};
   for (const k of SUPERVISOR_DELTA_TRACKED_KEYS) {
-    sigs[k] = wireDelta[k] === undefined ? 'UNDEF' : JSON.stringify(wireDelta[k]);
+    sigs[k] = supervisorFieldSignatureValue(k, wireDelta[k]);
   }
   if (!prevSigs) return { payload: wireDelta, sigs };
   const compact = {
@@ -867,12 +883,15 @@ export class TensionSupervisorRuntime {
     let deltaObj = null;
     let deltaMsg = null;
     let model = null;
+    let modelKey = null;
+    let nextDeltaSigs = null;
+    let pendingTurnMsgs = [];
     let totalTokens = null;
     const startLatestSeq = this.platform.room?.lastSavedMessage?.get?.(roomId)?.sequence ?? track.lastReviewedSeq;
     try {
       const modelSelection = bindModel(this.runtime.model, selection, 'reflection');
       model = boundModel(this.runtime.model, modelSelection);
-      const modelKey = `${model.provider}/${model.id}`;
+      modelKey = `${model.provider}/${model.id}/${modelSelection?.thinking_level ?? 'off'}`;
       const canReuseTrack = Boolean(
         Array.isArray(track.history) && track.history.length > 0
         && track.turns < SUPERVISOR_MAX_TRACK_TURNS
@@ -889,10 +908,12 @@ export class TensionSupervisorRuntime {
       }
       deltaObj = this.buildRoomDeltaSnapshot(roomId, track, validTriggers);
       const { _host_profile_mtime_ms: _ignoredHpMtime, ...wireDelta } = deltaObj;
-      const { payload: compactWireDelta, sigs: nextDeltaSigs } = buildCompactSupervisorWireDelta(
+      const deltaBuilt = buildCompactSupervisorWireDelta(
         wireDelta,
         canReuseTrack ? track.lastDeltaSigs : null,
       );
+      const compactWireDelta = deltaBuilt.payload;
+      nextDeltaSigs = deltaBuilt.sigs;
       deltaMsg = textMessage(compactWireDelta, Date.now());
       // Bounded append-only supervisor track: preserves warm KV-Cache prefix & recent read evidence
       // across reviews (up to 16 turns / 72K tokens / 25m idle), then resets cleanly to cap cached cost.
@@ -962,23 +983,9 @@ export class TensionSupervisorRuntime {
         supSvc.releaseTriggersOnFailure(roomId, validIds);
         return;
       }
-      const turnMsgs = Array.isArray(auxResult?.turnMessages) && auxResult.turnMessages.length
+      pendingTurnMsgs = Array.isArray(auxResult?.turnMessages) && auxResult.turnMessages.length
         ? auxResult.turnMessages
         : (auxResult?.message ? [auxResult.message] : []);
-      if (turnMsgs.length) {
-        track.history.push(deltaMsg, ...turnMsgs);
-        track.turns += 1;
-        track.lastUsedMs = Date.now();
-        track.modelKey = modelKey;
-        track.lastDeltaSigs = nextDeltaSigs;
-        track.lastHistoryTokens = contextTokens([track.anchorMessage, ...track.history]);
-        if (track.lastHistoryTokens >= SUPERVISOR_MAX_TRACK_TOKENS || track.turns >= SUPERVISOR_MAX_TRACK_TURNS) {
-          track.history = [];
-          track.turns = 0;
-          track.lastDeltaSigs = null;
-          track.lastHistoryTokens = 0;
-        }
-      }
       autoLease?.finish?.({
         outcome: 'complete',
         tokens: totalTokens,
@@ -1000,6 +1007,23 @@ export class TensionSupervisorRuntime {
       supSvc.releaseTriggersOnFailure(roomId, validIds);
       throw err;
     }
+
+    const commitSupervisorTrack = () => {
+      if (!pendingTurnMsgs.length || !deltaMsg) return;
+      track.history.push(deltaMsg, ...pendingTurnMsgs);
+      track.turns += 1;
+      track.lastUsedMs = Date.now();
+      track.modelKey = modelKey;
+      track.lastDeltaSigs = nextDeltaSigs;
+      const fixedOverheadTokens = contextTokens([{ role: 'system', content: SUPERVISOR_SYSTEM_PROMPT }]) + 1500;
+      track.lastHistoryTokens = fixedOverheadTokens + contextTokens([track.anchorMessage, ...track.history]);
+      if (track.lastHistoryTokens >= SUPERVISOR_MAX_TRACK_TOKENS || track.turns >= SUPERVISOR_MAX_TRACK_TURNS) {
+        track.history = [];
+        track.turns = 0;
+        track.lastDeltaSigs = null;
+        track.lastHistoryTokens = 0;
+      }
+    };
 
     // Capture start-of-review task revisions (including completed audit tasks) so mid-run cancellations, v1->v2 edits, or invented task IDs NEVER commit stale work (#03 & #06)!
     const startTaskRevMap = new Map();
@@ -1232,6 +1256,7 @@ export class TensionSupervisorRuntime {
       // have resumed while the model was running, with new work and unread messages.
       if (isReadOnlyStoppedBatch) {
         supSvc.ackTriggers(roomId, validIds);
+        commitSupervisorTrack();
         return;
       }
 
@@ -1526,6 +1551,7 @@ export class TensionSupervisorRuntime {
       });
 
       track.lastReviewedSeq = nextReviewedSeq;
+      commitSupervisorTrack();
 
       if (idsToAck.length) supSvc.ackTriggers(roomId, idsToAck);
       if (hasMissedAudits) {

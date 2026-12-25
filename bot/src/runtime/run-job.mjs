@@ -2,7 +2,7 @@ import { botRef, executionRef, now, recordKey, runtimeFailure, sessionRef } from
 import { describeToolActivity } from './tool-activity.mjs';
 import * as runContext from '../context/run-context.mjs';
 import { readBotInstructions } from '../../../capabilities/bot-management/folders.mjs';
-import { bindModel } from '../agent/model.mjs';
+import { bindModel, boundModel } from '../agent/model.mjs';
 import { roomIdForConversation } from './room-activity.mjs';
 import { stageInput } from './session-input.mjs';
 
@@ -91,6 +91,86 @@ export class RunJobFactory {
 
   authorizationView(context, conversation, inbox, run) {
     return runContext.authorizationView(this.boundary, context, conversation, inbox, run);
+  }
+
+  canHotReopenRun(inbox, bot, conversation, run, { maxWindowMs = 25 * 60_000 } = {}) {
+    if (!inbox || !bot || !conversation || !run) return false;
+    if (run.state !== 'completed' || run.receipt_group) return false;
+    const liveControl = this.controls.registered(conversation)?.control || conversation.control;
+    if (liveControl?.state !== 'active' || run.control_version !== liveControl.control_version) return false;
+    if (conversation.kind === 'room' && !conversation.session_id && run.binding?.deep_meta) return false;
+    const lastCallAt = conversation.last_model_call_at || Date.parse(run.updated_at || '') || 0;
+    if (!lastCallAt || (Date.now() - lastCallAt) > maxWindowMs) return false;
+    // Strictly require live unarchived hot transcript entries; never fall back to cold archive reads.
+    if (!inbox.hasHotTranscript?.(run.id)) return false;
+
+    let liveBinding;
+    let liveModel;
+    try {
+      liveBinding = this.binding(bot, conversation, { id: run.id });
+      if (!liveBinding?.model) return false;
+      liveModel = boundModel(this.model, liveBinding.model);
+    } catch {
+      return false;
+    }
+
+    if (run.binding) {
+      const prevB = run.binding;
+      const prevM = prevB.model;
+      const liveM = liveBinding.model;
+      if (!prevM || prevM.connection_id !== liveM.connection_id || prevM.model_id !== liveM.model_id ||
+          (prevM.thinking_level ?? 'off') !== (liveM.thinking_level ?? 'off')) {
+        return false;
+      }
+      if ((prevB.revision ?? null) !== (liveBinding.revision ?? null) ||
+          (prevB.name ?? '') !== (liveBinding.name ?? '') ||
+          (prevB.public_duty ?? '') !== (liveBinding.public_duty ?? '') ||
+          (prevB.instructions ?? '') !== (liveBinding.instructions ?? '') ||
+          (prevB.built_in_role?.id ?? null) !== (liveBinding.built_in_role?.id ?? null)) {
+        return false;
+      }
+    }
+
+    const ctxWindow = Number(liveModel?.contextWindow) || Number(liveBinding.model?.context_window) || 250_000;
+    const effectiveCap = (conversation.kind === 'room' && !conversation.session_id)
+      ? Math.min(250_000, Math.floor(ctxWindow * 0.85))
+      : Math.floor(ctxWindow * 0.85);
+    const dynamicReopenCap = Math.max(16_000, Math.floor(effectiveCap * 0.90));
+    if ((conversation.last_input_tokens ?? 0) >= dynamicReopenCap) return false;
+
+    if (run.view_revision) {
+      try {
+        const target = executionRef(conversation.id);
+        const session = conversation.session_id ? sessionRef(conversation.session_id) : null;
+        const authority = this.platform.executions.record(session || target);
+        const actor = botRef(bot.id);
+        const controls = [
+          { target: botRef(bot.id), control_version: bot.control?.control_version },
+          { target, control_version: liveControl.control_version },
+          ...(session ? [{ target: session, control_version: authority?.control?.control_version }] : []),
+        ];
+        const ctx = {
+          actor,
+          execution_actor: actor,
+          controls,
+          submitted_by: run.submitted_by || actor,
+          input_refs: [],
+          origin: {
+            bot_id: bot.id,
+            conversation_id: conversation.id,
+            run_id: run.id,
+            event_ids: run.injected_event_ids || [],
+            control_version: liveControl.control_version,
+            session_id: conversation.session_id || null,
+          },
+        };
+        const liveView = this.authorizationView(ctx, conversation, inbox, run);
+        if (!runContext.canRetainAuthorizationView(run.view_revision, liveView.view_revision)) return false;
+      } catch {
+        return false;
+      }
+    }
+    return true;
   }
 
   async contextBoundary(job) {

@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { workGroup } from '../../../capabilities/platform/session-work.mjs';
 import { activeRunStates, botRef, now, recordKey, refKey, runtimeRecords as R, sameRef } from '../storage/runtime-records.mjs';
 
+const HOT_RUN_REOPEN_WINDOW_MS = 25 * 60_000;
+
 const URGENT_EVENT_TYPES = new Set([
   'goal.gate_reached',
   'goal.gate_approved',
@@ -375,16 +377,51 @@ export class DeliveryDispatcher {
       const waitingMainRun = conversation.kind === 'room' && !conversation.session_id
         ? inbox.runsInStates(['waiting'], conversation.id).find(r => !r.receipt_group)
         : null;
+      const hotCompletedRun = (!waitingMainRun && !retainedRun)
+        ? this.findHotCompletedRun(inbox, bot, conversation, { wantsDeepElevation, requestedEffort })
+        : null;
       if (waitingMainRun) {
         inbox.associate(waitingMainRun.id, newRoutes);
         if (Object.keys(elevationPatch).length) inbox.putRun({ id: waitingMainRun.id, ...elevationPatch });
       } else if (retainedRun) {
         inbox.associate(retainedRun.id, newRoutes);
         inbox.putRun({ id: retainedRun.id, state: 'pending', ...elevationPatch });
+      } else if (hotCompletedRun) {
+        inbox.store.transaction(() => {
+          const liveRouteIds = (hotCompletedRun.route_ids || []).filter(rid => Boolean(inbox.store.getRecord(R.route, rid)));
+          const processedSet = new Set(hotCompletedRun.processed_event_ids || []);
+          const remainingPending = (hotCompletedRun.pending_event_ids || []).filter(eid => !processedSet.has(eid));
+          inbox.putRun({
+            id: hotCompletedRun.id,
+            state: 'pending',
+            route_ids: liveRouteIds,
+            pending_event_ids: remainingPending,
+            result: null,
+            retry_at: null,
+            error: null,
+            model_outcome: null,
+            model_outcome_uses_view: null,
+            ...elevationPatch,
+          });
+          inbox.associate(hotCompletedRun.id, newRoutes);
+        });
       } else {
         this.startWithCarriedMessages(inbox, conversation, newRoutes, { elevatedDeep: wantsDeepElevation, requestedEffort });
       }
     }
+  }
+
+  findHotCompletedRun(inbox, bot, conversation, { wantsDeepElevation = false, requestedEffort = null } = {}) {
+    if (conversation.kind !== 'room' || conversation.session_id || conversation.work_kind) return null;
+    if (wantsDeepElevation || requestedEffort) return null;
+    const hasCarryableSuspended = inbox.runsInStates(['suspended'], conversation.id)
+      .some(prior => prior.error?.code === 'model_response_incomplete' && !inbox.hasOpenWaits(prior.id));
+    if (hasCarryableSuspended) return null;
+    const latest = inbox.latestRun?.(conversation.id, true);
+    if (!latest || !this.launcher?.factory?.canHotReopenRun) return null;
+    return this.launcher.factory.canHotReopenRun(inbox, bot, conversation, latest, { maxWindowMs: HOT_RUN_REOPEN_WINDOW_MS })
+      ? latest
+      : null;
   }
 
   startWithCarriedMessages(inbox, conversation, newRoutes, { elevatedDeep = false, requestedEffort = null } = {}) {
