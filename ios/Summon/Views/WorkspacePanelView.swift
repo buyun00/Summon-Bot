@@ -27,14 +27,13 @@ private func cleanSummaryLine(_ raw: String?, fallback: String = "") -> String {
     return trimmed.count > 100 ? String(trimmed.prefix(98)) + "…" : trimmed
 }
 
-@MainActor
 @MainActor func executionTitle(_ value: SummonJSONValue, store: SummonStore) -> String {
     let role = value["bot_id"].string.map { store.name(for: $0) }
     let title = value["kind"].string == "conversation" ? "内部对话" : value["engine"].string ?? "执行会话"
     return role.map { title + " · " + $0 } ?? title
 }
 
-func executionReadableSummary(_ item: SummonJSONValue) -> String {
+@MainActor func executionReadableSummary(_ item: SummonJSONValue) -> String {
     let status = item["status"].stringValue
     if status == "needs_input" || status == "awaiting_input" {
         return cleanSummaryLine(
