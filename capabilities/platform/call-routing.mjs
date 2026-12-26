@@ -21,6 +21,10 @@ export function createCallRouting({
   const deliveries = new Deliveries({
     store, manager, emit, chatroom: getRoom, onEnqueue: scheduleFlush,
     onWaitSettled: (wait, status, pos, availability) => calls.recordSettledWait(wait, status, pos, availability),
+    onPurgeAffected: info => {
+      const runtime = getRuntime();
+      if (runtime && !runtime.closed) runtime.reconcilePurgedDeliveries?.(info);
+    },
     canReadEvent: (botId, event) => canReadEvent(event, { actor: { kind: 'bot', id: botId } }),
     canReadWait: (wait, event) => canReadWait(wait, event.target),
     canReadReference,

@@ -69,6 +69,7 @@ private class FieldOverview(
         "paused" -> "已暂停"
         "revoked" -> "已撤销"
         "expired" -> "已过期"
+        "superseded" -> "已替代"
         else -> status.ifBlank { "未知" }
     }
 
@@ -285,7 +286,13 @@ private fun FieldOverview.Mandates(mandates: List<SummonJson>) {
             val summary = item["summary"].string ?: item["goal_summary"].string ?: item["scope_summary"].string.orEmpty()
             val runs = item["usage_ledger"]["total_runs"].int ?: 0
             val minutes = item["usage_ledger"]["total_minutes"].double?.toInt() ?: 0
-            val durLimit = item["duration_limit_minutes"].int ?: 120
+            val freqMax = item["frequency_limit"]["max_per_period"].int
+            val freqHrs = item["frequency_limit"]["period_hours"].int
+            val freqLabel = if (freqMax != null && freqHrs != null) "每 ${freqHrs}h 最多 ${freqMax} 次" else "不限频"
+            val durLimit = item["duration_limit_minutes"].int
+            val durLabel = durLimit?.let { "单次≤${it}m" } ?: "不限时"
+            val validUntil = item["valid_until"].string ?: item["expires_at"].string.orEmpty()
+            val expiryLabel = if (validUntil.isNotBlank()) "到期 ${validUntil.take(10)}" else "长期有效"
             val maxCost = item["resources"]["max_cost_usd"].double ?: 0.0
             val allowedList = item["allowed_actions"].array.orEmpty().mapNotNull { it.string }
             val forbiddenList = item["forbidden_actions"].array.orEmpty().mapNotNull { it.string }
@@ -309,7 +316,7 @@ private fun FieldOverview.Mandates(mandates: List<SummonJson>) {
                     if (summary.isNotBlank()) Text(summary, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
                     if (termsSummary.isNotBlank()) Text(termsSummary, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
                     Text(
-                        "已执行 $runs 次 · $minutes 分钟 · 单次≤${durLimit}m · ${if (maxCost > 0.0) String.format("预算上限 $%.2f", maxCost) else "禁止额外付费"}",
+                        "已执行 $runs 次 · $minutes 分钟 · $freqLabel · $durLabel · $expiryLabel · ${if (maxCost > 0.0) String.format("预算上限 $%.2f", maxCost) else "禁止额外付费"}",
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.textSecondary,
                     )

@@ -210,6 +210,8 @@ function fieldSchema(makeObject) {
     resurface_reason: nullableText,
     mandate_id: text,
     mandate_version: integer,
+    supersedes_mandate_id: text,
+    supersedes_mandate_ids: array(text),
     experiment_id: text,
     action_id: text,
     status: text,
@@ -219,10 +221,10 @@ function fieldSchema(makeObject) {
     allowed_actions_list: array(text),
     forbidden_actions: array(text),
     resources: modelFacing
-      ? { type: 'object', description: 'Optional mandate resources: {engines?: string[], yield_to_foreground?: boolean, max_cost_usd?: number, max_concurrency?: integer}.' }
+      ? { type: 'object', description: 'Optional mandate resources: {engines?: string[] (omit or [] for all enabled engines), yield_to_foreground?: boolean, max_cost_usd?: number, max_concurrency?: integer}.' }
       : { type: 'object', additionalProperties: true },
     frequency_limit: modelFacing
-      ? { type: 'object', description: 'Optional mandate frequency_limit: {max_per_period?: integer, period_hours?: integer}.' }
+      ? { type: 'object', description: 'Optional mandate frequency_limit: {max_per_period?: integer, period_hours?: integer}. Omit for unlimited.' }
       : { type: 'object', additionalProperties: true },
     duration_limit_minutes: integer,
     delivery_target: text,

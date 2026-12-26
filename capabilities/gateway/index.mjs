@@ -19,7 +19,7 @@ import { runWebSearch } from '../services/web-search.mjs';
 import { SecretBroker } from '../services/secret-broker.mjs';
 import { SecretService } from '../services/secrets.mjs';
 import { RecordStore } from '../shared/store.mjs';
-import { archiveColdPlatformRecords } from '../shared/cold-archive.mjs';
+import { archiveColdPlatformRecords, pruneOldTransientEvents } from '../shared/cold-archive.mjs';
 import { IncrementalSync, syncPages } from '../shared/sync.mjs';
 import { PushService } from './push.mjs';
 import { createApi } from './api.mjs';
@@ -333,6 +333,8 @@ function startGatewayMaintenance(life) {
     if (life.closing || platform.draining) return;
     try { archiveColdPlatformRecords(platform.store); }
     catch (error) { console.error(`Summon cold platform archive failed (${error?.code || error?.name || error})`); }
+    try { pruneOldTransientEvents(platform.store); }
+    catch (error) { console.error(`Summon transient event prune failed (${error?.code || error?.name || error})`); }
     for (const value of stores) value.reclaimFreePages?.(256, { checkpoint: true });
     try { runtime?.runMaintenance?.(); }
     catch (error) { console.error(`Summon runtime maintenance failed (${error?.code || error?.name || error})`); }

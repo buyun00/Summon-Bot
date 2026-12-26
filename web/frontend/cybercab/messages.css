@@ -288,8 +288,10 @@ html.dark .outgoing .message-content .md-quote {
 }
 
 :is(.message-content, .msg-details-body, .task-handoff-body) .md-table-wrap {
+  width: 100%;
   max-width: 100%;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   margin: 0.65em 0;
   border-radius: 11px;
   border: 1px solid var(--line);
@@ -321,7 +323,9 @@ html.dark .outgoing .message-content .md-table-wrap {
   border-right: 1px solid var(--line);
   vertical-align: top;
   min-width: 84px;
-  overflow-wrap: break-word;
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 :is(.message-content, .msg-details-body, .task-handoff-body) .md-table th:last-child,
 :is(.message-content, .msg-details-body, .task-handoff-body) .md-table td:last-child {

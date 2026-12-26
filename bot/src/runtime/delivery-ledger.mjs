@@ -62,14 +62,18 @@ export class DeliveryLedger {
   }
 
   waitReady(inbox, run) {
-    const pending = run.route_ids.map(id => inbox.store.getRecord(R.route, id)).filter(route => route?.state === 'pending');
+    // Single source of truth: a pending route is only eligible if its backing event still resolves
+    // AND routeReady(inbox, route) holds. Missing-event routes are healed immediately by reconcileDanglingRoutes.
+    const pending = (run.route_ids || [])
+      .map(id => inbox.store.getRecord(R.route, id))
+      .filter(route => route?.state === 'pending' && Boolean(inbox.event(route.event_id)));
     if (pending.some(route => route.wait_id && this.routeReady(inbox, route))) return true;
     const conv = inbox.conversation(run.conversation_id);
     const isRoomMain = conv?.kind === 'room' && !conv.session_id && !run.receipt_group;
-    if (isRoomMain && pending.some(route => !route.wait_id)) return true;
+    if (isRoomMain && pending.some(route => !route.wait_id && this.routeReady(inbox, route))) return true;
     const independent = Boolean(conv?.session_id);
-    return pending.some(route => !route.wait_id && independent && inbox.event(route.event_id)?.type === 'pi.input') ||
-      !inbox.hasOpenWaits(run.id) && pending.some(route => !route.wait_id);
+    return pending.some(route => !route.wait_id && independent && inbox.event(route.event_id)?.type === 'pi.input' && this.routeReady(inbox, route)) ||
+      !inbox.hasOpenWaits(run.id) && pending.some(route => !route.wait_id && this.routeReady(inbox, route));
   }
 
   routePaused(inbox, route) {
@@ -84,6 +88,8 @@ export class DeliveryLedger {
   }
 
   routeReady(inbox, route) {
+    const event = route?.event ?? inbox.event(route?.event_id);
+    if (!event) return false;
     return !this.routePaused(inbox, route) && !this.supersededProgress(inbox, route);
   }
 
@@ -195,35 +201,66 @@ export class DeliveryLedger {
     const pendingRoutes = inbox.list(R.route, 'state', 'pending');
     if (!pendingRoutes.length) return 0;
     const orphaned = [];
+    const dangling = [];
     for (const route of pendingRoutes) {
-      if (!route?.run_id) continue;
+      if (!route) continue;
+      // Self-heal dangling routes whose backing platform-event / message no longer exists.
+      if (!inbox.event(route.event_id)) {
+        dangling.push(route);
+        continue;
+      }
+      if (!route.run_id) continue;
       const run = inbox.run(route.run_id);
       // Strictly preserve active runs AND suspended runs (which may resume later).
       if (run && !terminalRunStates.has(run.state)) continue;
       orphaned.push(route);
     }
-    if (!orphaned.length) return 0;
+    if (!orphaned.length && !dangling.length) return 0;
     const ts = now();
     const eventIds = [];
+    const affectedRunIds = new Set();
     inbox.store.transaction(() => {
-      for (const route of orphaned) {
+      for (const route of [...orphaned, ...dangling]) {
         const live = inbox.store.getRecord(R.route, route.id);
         if (!live || live.state !== 'pending') continue;
-        inbox.store.putRecord(R.route, { ...live, state: 'cancelled', processed_at: ts, orphan_cleanup: true });
+        const isDangling = dangling.includes(route);
+        inbox.store.putRecord(R.route, {
+          ...live,
+          state: 'cancelled',
+          processed_at: ts,
+          ...(isDangling ? { dangling_event_cleanup: true } : { orphan_cleanup: true }),
+        });
         if (live.event_id) eventIds.push(live.event_id);
+        if (live.run_id) affectedRunIds.add(live.run_id);
         if (live.wait_id) {
           const wait = inbox.wait(live.wait_id);
-          if (wait && wait.status === 'waiting') {
+          if (wait && !terminalCallStates.has(wait.status) && wait.status !== 'inline' && wait.status !== 'access_revoked') {
             const waitRun = inbox.run(wait.run_id);
-            if (!waitRun || terminalRunStates.has(waitRun.state)) {
-              inbox.store.putRecord(R.wait, { ...wait, status: 'cancelled', result_position: wait.result_position || 'cancelled' });
+            const publishedWait = this.platform.store.get('platform-waits', wait.id);
+            const call = this.platform.store.get('platform-calls', wait.call_id);
+            const targetSession = wait.target?.kind === 'session' ? this.platform.executions?.record?.(wait.target) : null;
+            const sessionGoneOrTerminal = Boolean(wait.target?.kind === 'session' && (!targetSession || !this.platform.isActiveSession?.(targetSession)));
+            if (!waitRun || terminalRunStates.has(waitRun.state) || (!publishedWait && (!call || terminalCallStates.has(call.status) || sessionGoneOrTerminal))) {
+              inbox.store.putRecord(R.wait, { ...wait, status: call && terminalCallStates.has(call.status) ? call.status : 'cancelled', result_position: wait.result_position || 'cancelled' });
             }
           }
         }
       }
+      for (const runId of affectedRunIds) {
+        const run = inbox.run(runId);
+        if (!run || run.state !== 'waiting') continue;
+        if (inbox.hasOpenWaits(runId)) continue;
+        const hasPendingRoute = (run.route_ids || []).some(id => {
+          const r = inbox.store.getRecord(R.route, id);
+          return r?.state === 'pending' && Boolean(inbox.event(r.event_id));
+        });
+        if (!hasPendingRoute) {
+          inbox.putRun({ id: runId, state: run.result ? 'completed' : 'stopped' });
+        }
+      }
     });
     if (eventIds.length) this.consumeDeliveries(inbox, eventIds);
-    return orphaned.length;
+    return orphaned.length + dangling.length;
   }
 
   reconcileDeliveries(inbox) {

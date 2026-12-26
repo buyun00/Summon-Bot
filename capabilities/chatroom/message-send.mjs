@@ -98,7 +98,7 @@ export class MessageWriter {
       supersedes = targetMsg.id;
     }
     const directed = input.directed === true;
-    const quiet = input.quiet === true;
+    const compact = input.compact === true;
     const canvasDesign = input.canvas_design === true;
     const internalOnly = !content.trim() && Boolean(trimmedDetails) && !attachments.length && !prompt && !promptRes && !card;
     const taskId = canvasDesign ? null : (input.task_id ? identifier(input.task_id, '关联任务 ID') : (parent?.taskId ?? null));
@@ -106,7 +106,7 @@ export class MessageWriter {
     return {
       content, trimmedDetails, prompt, promptRes, mentions, parent, refs, attachments,
       forSessionId, originMessageId, internalOnly, taskId, awaitingReply,
-      presentation, supersedes, correctionNote, directed, quiet, canvasDesign,
+      presentation, supersedes, correctionNote, directed, compact, canvasDesign,
     };
   }
 
@@ -116,7 +116,7 @@ export class MessageWriter {
     const {
       internalOnly, originMessageId, trimmedDetails, mentions, parent, forSessionId,
       prompt, promptRes, awaitingReply, content, attachments, refs,
-      presentation, supersedes, correctionNote, directed, quiet, canvasDesign,
+      presentation, supersedes, correctionNote, directed, compact, canvasDesign,
     } = draft;
     const targetRoom = this.store.get('rooms', id);
     const attachmentShareRefs = (attachments || []).map(att => att?.ref || (att?.id ? { kind: 'file', id: att.id } : null)).filter(Boolean);
@@ -156,7 +156,7 @@ export class MessageWriter {
       ...(supersedes ? { supersedes } : {}),
       ...(correctionNote ? { correctionNote } : {}),
       ...(directed ? { directed: true } : {}),
-      ...(quiet ? { quiet: true } : {}),
+      ...(compact ? { compact: true } : {}),
       ...(canvasDesign ? { canvasDesign: true } : {}),
       ...(options.webhookNotify !== undefined ? { webhookNotify: Boolean(options.webhookNotify) } : {}),
       ...(options.webhookName ? { webhookName: options.webhookName } : {}),

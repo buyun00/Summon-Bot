@@ -337,7 +337,11 @@ export class ExecutionLifecycle {
         });
       }
       if (task?.mandate_id) {
-        const check = this.cognitionStore?.checkMandateAuthority?.(task.mandate_id, { expectedVersion: task.mandate_version ?? null });
+        const check = this.cognitionStore?.checkMandateAuthority?.(task.mandate_id, {
+          action: null,
+          expectedVersion: task.mandate_version ?? null,
+          roomId: task.room_id || roomId || null,
+        });
         if (check && !check.allowed) reject(check.code || 'mandate_inactive', check.reason, 409);
       }
     }

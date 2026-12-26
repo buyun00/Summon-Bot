@@ -59,7 +59,7 @@ function buildRoomSnapshotForCanvas(room, loadedRoomFiles = null) {
       presentation: m.presentation || null,
       supersedes: m.supersedes || null,
       correctionNote: m.correctionNote || null,
-      quiet: Boolean(m.quiet),
+      compact: Boolean(m.compact),
       attachments: (m.attachments || []).map(a => ({
         id: a.id,
         kind: a.url?.startsWith('/api/files/') ? 'file' : 'attachment',
@@ -210,7 +210,7 @@ async function requestCanvasSend(room, key, params, nodeId) {
       text,
       targetBotId,
       targetName,
-      quiet: Boolean(params.quiet),
+      compact: Boolean(params.compact),
       resolve: payload => resolve({ result: payload }),
       reject,
     });

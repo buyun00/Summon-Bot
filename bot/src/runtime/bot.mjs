@@ -315,6 +315,48 @@ export class BotRuntime {
     }
   }
 
+  reconcilePurgedDeliveries({ botIds = [], waitIds = [], eventIds = [] } = {}) {
+    const waitSet = new Set(waitIds);
+    const eventSet = new Set(eventIds);
+    const ts = new Date().toISOString();
+    let changed = false;
+    for (const botId of botIds) {
+      const inbox = this.inboxes.get(botId);
+      if (!inbox) continue;
+      try {
+        inbox.store.transaction(() => {
+          const touchedRunIds = new Set();
+          for (const waitId of waitSet) {
+            const wait = inbox.wait(waitId);
+            if (wait && !['inline', 'access_revoked', 'completed', 'failed', 'cancelled', 'stopped'].includes(wait.status)) {
+              inbox.store.putRecord(R.wait, { ...wait, status: 'cancelled', result_position: wait.result_position || 'cancelled' });
+              if (wait.run_id) touchedRunIds.add(wait.run_id);
+              changed = true;
+            }
+            for (const route of inbox.list(R.route, 'wait_id', waitId)) {
+              if (route.state === 'pending') {
+                inbox.store.putRecord(R.route, { ...route, state: 'cancelled', processed_at: ts, purge_cleanup: true });
+                if (route.run_id) touchedRunIds.add(route.run_id);
+                changed = true;
+              }
+            }
+          }
+          for (const eventId of eventSet) {
+            for (const route of inbox.list(R.route, 'event_id', eventId)) {
+              if (route.state === 'pending') {
+                inbox.store.putRecord(R.route, { ...route, state: 'cancelled', processed_at: ts, purge_cleanup: true });
+                if (route.run_id) touchedRunIds.add(route.run_id);
+                changed = true;
+              }
+            }
+          }
+          this.recovery.reconcileReturnWaits(inbox, [...touchedRunIds]);
+        });
+      } catch {}
+    }
+    if (changed && !this.closed) this.wake();
+  }
+
   messageActivity(roomId, messageId) {
     return this.presence.messageActivity(roomId, messageId);
   }

@@ -326,6 +326,7 @@ export class SummonPlatform {
       attentionSurface, attentionScheduler, tensionSupervisor,
       roomMembers: id => this.roomMembers(id),
       roomWorkspaces: id => this.roomWorkspaces(id),
+      workspaceRecords: () => this.workspaceRecords(),
       surfaceToSummon: input => this.surfaceToSummon(input),
     }, args, context);
   }

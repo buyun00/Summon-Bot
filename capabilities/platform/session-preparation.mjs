@@ -168,13 +168,68 @@ function sessionPolicy(platform, args, context, { actor, origin_room, engine, wo
   const explicitTaskId = typeof args.task_id === 'string' && args.task_id.trim() ? args.task_id.trim() : (context.session?.task_id || null);
   const experimentId = experimentRecord?.experiment_id
     || (typeof args.experiment_id === 'string' && args.experiment_id.trim() ? args.experiment_id.trim() : (context.session?.experiment_id || null));
-  const mandateId = experimentRecord?.mandate_id
+  let mandateId = experimentRecord?.mandate_id
     || (typeof args.mandate_id === 'string' && args.mandate_id.trim() ? args.mandate_id.trim() : (context.session?.mandate_id || null));
+  // Trusted runtime provenance: private Bot space, field.activate runs without user origin,
+  // or sessions derived from an autonomous/mandate parent CANNOT be downgraded to source_kind:'user' by LLM args.
+  const parentSourceKind = context.session?.source_kind || null;
+  const trustedAutonomous = Boolean(
+    context.origin?.execution_provenance === 'autonomous'
+    || context.conversation?.space?.kind === 'bot'
+    || parentSourceKind === 'autonomous'
+    || parentSourceKind === 'mandate'
+  );
+  const resolveWorkspacePath = refOrPath => {
+    if (!refOrPath || typeof refOrPath !== 'string') return null;
+    const hit = (platform.workspaceRecords?.() || []).find(w => w && (w.id === refOrPath || w.name === refOrPath));
+    return hit?.path || null;
+  };
+  const workspaceId = workspace?.ref?.id || workspace?.id || null;
+  // Preserve trusted trigger room from private-space field.activate runs so room-scoped standing
+  // mandates match without leaking process chatter into the public room.
+  const triggerRoomCandidates = [
+    experimentRecord?.room_id,
+    origin_room?.id,
+    context.session?.trigger_room_id,
+    context.origin?.trigger_room_id,
+    ...(Array.isArray(context.origin?.trigger_room_ids) ? context.origin.trigger_room_ids : []),
+  ].filter(Boolean);
+  let matchedTriggerRoomId = triggerRoomCandidates[0] || null;
+  // Auto-match an unambiguous active non-experiment standing mandate when an autonomous run omits mandate_id.
+  if (trustedAutonomous && access !== 'read' && !mandateId && !experimentRecord && platform.cognitionStore?.listMandates) {
+    const activeMandates = platform.cognitionStore.listMandates({ status: 'active' });
+    const roomsToTry = triggerRoomCandidates.length ? [...new Set(triggerRoomCandidates)] : [null];
+    const matching = [];
+    for (const m of activeMandates) {
+      if (m.scope?.experiment_only !== false) continue;
+      if (Array.isArray(m.forbidden_actions) && m.forbidden_actions.includes('modify_prod_project')) continue;
+      const reserved = platform.resources?.mandateReservedUsage?.(m.id) || { reserved_cost_usd: 0 };
+      const hitRoom = roomsToTry.find(candRoomId => {
+        const check = platform.cognitionStore.checkMandateAuthority?.(m.id, {
+          action: null,
+          engineId: engine,
+          roomId: candRoomId,
+          workspaceId,
+          workspacePath: workspace?.path || null,
+          resolveWorkspacePath,
+          reservedCostUsd: reserved.reserved_cost_usd || 0,
+        });
+        return Boolean(check?.allowed);
+      });
+      if (hitRoom !== undefined) matching.push({ mandate: m, roomId: hitRoom });
+    }
+    if (matching.length === 1) {
+      mandateId = matching[0].mandate.id;
+      if (matching[0].roomId) matchedTriggerRoomId = matching[0].roomId;
+    }
+  }
   const sourceKind = experimentRecord
     ? 'mandate'
-    : (['user', 'task', 'mandate', 'autonomous'].includes(args.source_kind)
-      ? args.source_kind
-      : (mandateId ? 'mandate' : 'user'));
+    : (trustedAutonomous
+      ? (mandateId ? 'mandate' : 'autonomous')
+      : (['user', 'task', 'mandate', 'autonomous'].includes(args.source_kind)
+        ? args.source_kind
+        : (mandateId ? 'mandate' : 'user')));
   const linkedTask = explicitTaskId
     ? platform.tasks?.get?.(explicitTaskId)
     : (origin_room?.id
@@ -187,21 +242,24 @@ function sessionPolicy(platform, args, context, { actor, origin_room, engine, wo
 
   // Unified execution boundary check (Section 4.3 & 4.4)
   if ((sourceKind === 'autonomous' || sourceKind === 'mandate') && access !== 'read' && !mandateId) {
-    reject('mandate_required', '自主或受托写型执行会话必须绑定有效的常驻授权（mandate_id）', 403);
+    reject('mandate_required', '后台自主写型执行必须具备有效的常驻授权（active mandate）；请先通过 summon_manage_field({action:"draft_mandate"}) 提交委托草案或转交群聊由用户确认后再执行写操作（只读排查可传 access:"read"）。', 403);
   }
   let resolvedMandateVersion = experimentRecord?.mandate_version ?? (args.mandate_version != null ? Number(args.mandate_version) : null);
   if (mandateId) {
     const liveMandate = platform.cognitionStore?.getMandate?.(mandateId) || null;
+    const isExperimentScoped = Boolean(experimentRecord || (liveMandate && liveMandate.scope?.experiment_only !== false));
     if (liveMandate && liveMandate.scope?.experiment_only !== false && access !== 'read' && !experimentRecord) {
       reject('experiment_required', '该常驻委托限定在隔离实验目录执行，必须先调 summon_manage_field({action:"prepare_experiment", mandate_id}) 获取有效实验记录再启动会话', 403);
     }
     const reserved = platform.resources?.mandateReservedUsage?.(mandateId) || { reserved_cost_usd: 0 };
     const mAuth = platform.cognitionStore?.checkMandateAuthority?.(mandateId, {
-      action: 'local_experiment',
+      action: isExperimentScoped ? 'local_experiment' : null,
       expectedVersion: resolvedMandateVersion,
       engineId: engine,
-      roomId: experimentRecord?.room_id || origin_room?.id || null,
+      roomId: matchedTriggerRoomId,
+      workspaceId,
       workspacePath: workspace?.path || null,
+      resolveWorkspacePath,
       expectedExperimentWorkspace: experimentRecord?.isolation?.experiment_workspace || null,
       experimentId,
       reservedCostUsd: reserved.reserved_cost_usd || 0,
@@ -265,11 +323,12 @@ function sessionPolicy(platform, args, context, { actor, origin_room, engine, wo
     });
   }
   const goal_revision = linkedTask?.goal_revision ?? (Number.isSafeInteger(Number(args.goal_revision)) ? Number(args.goal_revision) : 1);
-  // For explicitly authorized isolated experiments, lock sandbox from the experiment boundary so caller args cannot loosen it.
-  // Ordinary non-experiment sessions keep full caller freedom.
+  // Only explicitly authorized isolated experiments (experimentRecord) engage the experiment sandbox.
+  // Ordinary sessions (including read-only investigations and non-experiment standing mandates) keep
+  // full engine capability unless the caller explicitly passes args.sandbox.
   const sandbox = experimentRecord
     ? (engine === 'codex' ? (args.sandbox === 'read-only' ? 'read-only' : 'workspace-write') : null)
-    : (args.sandbox || ((sourceKind === 'autonomous' || sourceKind === 'mandate' || experimentId) && engine === 'codex' ? 'workspace-write' : null));
+    : (args.sandbox || null);
   const private_work = Boolean(args.private_work || context.session?.private_work);
   const delivery_mode = (args.delivery_mode === 'silent' || context.session?.delivery_mode === 'silent' || args.internal_deep_discuss === true)
     ? 'silent'
@@ -277,6 +336,7 @@ function sessionPolicy(platform, args, context, { actor, origin_room, engine, wo
   return {
     access, explicitTaskId, sourceKind, mandateId, resolvedMandateVersion, experimentId,
     experimentIsolated: Boolean(experimentRecord),
+    triggerRoomId: matchedTriggerRoomId,
     isSample, lockedGateForOpen,
     goal_revision, requestedGoalRevision: expectedGoalRevision, softNotices,
     sandbox, private_work, delivery_mode,
@@ -292,7 +352,7 @@ function createSession(platform, args, context, call, {
   const { bot, rawRequestedTier, piTier, model, binding } = modelConfig;
   const {
     access, explicitTaskId, sourceKind, mandateId, resolvedMandateVersion, experimentId, experimentIsolated,
-    isSample, lockedGateForOpen, goal_revision, requestedGoalRevision, softNotices = [], sandbox, private_work, delivery_mode,
+    triggerRoomId, isSample, lockedGateForOpen, goal_revision, requestedGoalRevision, softNotices = [], sandbox, private_work, delivery_mode,
   } = policy;
   let unlockedGateTaskId = null;
   const finalSoftNotices = [...softNotices];
@@ -326,6 +386,7 @@ function createSession(platform, args, context, call, {
     const session = platform.store.save(sessionRecords, { id: call.id, engine, space, owner: actor, bot_id: bot?.id ?? null,
       source_space: project_room || context.conversation?.space || null, project_room,
       origin_room, origin_message_id,
+      ...(triggerRoomId && !origin_room ? { trigger_room_id: triggerRoomId } : {}),
       ...(goal_origin_message_id ? { goal_origin_message_id } : {}),
       ...(trigger_message_id ? { trigger_message_id } : {}),
       ...(typeof args.first_feedback_point === 'string' && args.first_feedback_point.trim() ? { first_feedback_point: args.first_feedback_point.trim() } : {}),

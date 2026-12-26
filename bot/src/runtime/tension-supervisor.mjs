@@ -1010,7 +1010,30 @@ export class TensionSupervisorRuntime {
 
     const commitSupervisorTrack = () => {
       if (!pendingTurnMsgs.length || !deltaMsg) return;
-      track.history.push(deltaMsg, ...pendingTurnMsgs);
+      // Persist only the compact final assistant verdict into the cross-review warm track
+      // instead of dragging multi-step raw toolCall/toolResult dumps across future reviews
+      // (intra-review steps still append verbatim inside aux-tool-loop for warm KV-cache hits).
+      const finalAssistant = [...pendingTurnMsgs].reverse().find(m => m?.role === 'assistant') || null;
+      const finalText = (finalAssistant?.content || [])
+        .filter(p => p?.type === 'text' && typeof p.text === 'string')
+        .map(p => p.text)
+        .join('')
+        .trim();
+      const hasIntermediateTools = pendingTurnMsgs.length > 1
+        || (finalAssistant?.content || []).some(p => p?.type === 'toolCall');
+      if (hasIntermediateTools) {
+        const compactVerdictText = finalText || (parsed ? JSON.stringify(parsed) : '');
+        if (!compactVerdictText) return;
+        track.history.push(deltaMsg, {
+          role: 'assistant',
+          content: [{ type: 'text', text: compactVerdictText }],
+          timestamp: finalAssistant?.timestamp || Date.now(),
+        });
+      } else if (finalAssistant) {
+        track.history.push(deltaMsg, finalAssistant);
+      } else {
+        return;
+      }
       track.turns += 1;
       track.lastUsedMs = Date.now();
       track.modelKey = modelKey;

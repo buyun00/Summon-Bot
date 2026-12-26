@@ -16,9 +16,15 @@ export class RunRecovery {
     this.readFor = readFor;
   }
 
-  reconcileReturnWaits(inbox) {
-    const owners = new Set();
-    for (const wait of inbox.list(R.wait, 'status', 'waiting')) {
+  reconcileReturnWaits(inbox, extraOwnerRunIds = []) {
+    const owners = new Set((extraOwnerRunIds || []).filter(Boolean));
+    const ts = now();
+    // Reconcile both 'waiting' and 'pending_delivery' local waits against platform truth.
+    const openWaits = [
+      ...inbox.list(R.wait, 'status', 'waiting'),
+      ...inbox.list(R.wait, 'status', 'pending_delivery'),
+    ];
+    for (const wait of openWaits) {
       const ownerRun = inbox.run(wait.run_id);
       if (!ownerRun || terminalRunStates.has(ownerRun.state)) {
         inbox.store.putRecord(R.wait, { ...wait, status: 'cancelled', result_position: wait.result_position || 'cancelled' });
@@ -28,8 +34,18 @@ export class RunRecovery {
       if (!published) {
         if (ownerRun.conversation_id !== wait.conversation_id) continue;
         const call = this.platform.store.get(callRecords, wait.call_id);
-        if (call && terminalCallStates.has(call.status)) {
-          inbox.store.putRecord(R.wait, { ...wait, status: call.status, result_position: call.result_ref?.id || call.status });
+        const targetSession = wait.target?.kind === 'session' ? this.platform.executions?.record?.(wait.target) : null;
+        const sessionGoneOrTerminal = Boolean(
+          wait.target?.kind === 'session' && (!targetSession || !this.platform.isActiveSession?.(targetSession)),
+        );
+        if (!call || terminalCallStates.has(call.status) || sessionGoneOrTerminal) {
+          const nextStatus = call && terminalCallStates.has(call.status) ? call.status : 'cancelled';
+          inbox.store.putRecord(R.wait, { ...wait, status: nextStatus, result_position: call?.result_ref?.id || nextStatus });
+          for (const route of inbox.list(R.route, 'wait_id', wait.id)) {
+            if (route.state === 'pending' && (!inbox.event(route.event_id) || nextStatus === 'cancelled')) {
+              inbox.store.putRecord(R.route, { ...route, state: 'cancelled', processed_at: ts, orphan_cleanup: true });
+            }
+          }
           owners.add(wait.run_id);
         }
         continue;
@@ -50,13 +66,26 @@ export class RunRecovery {
         }
       }
     }
+    // Heal any pending routes whose backing event no longer exists.
+    for (const route of inbox.list(R.route, 'state', 'pending')) {
+      if (inbox.event(route.event_id)) continue;
+      inbox.store.putRecord(R.route, { ...route, state: 'cancelled', processed_at: ts, dangling_event_cleanup: true });
+      if (route.run_id) owners.add(route.run_id);
+    }
     for (const id of owners) {
       const run = inbox.run(id);
+      if (!run || run.state !== 'waiting') continue;
       const conversation = inbox.conversation(run.conversation_id);
-      if (run.state !== 'waiting' || !run.result || !['room', 'pi'].includes(conversation?.kind) || inbox.hasOpenWaits(id) ||
-          run.route_ids.some(route => inbox.store.getRecord(R.route, route)?.state === 'pending')) continue;
-      inbox.putRun({ id, state: 'completed' });
-      this.receipts.stageInputs(inbox, conversation, id, 'completed', run.result);
+      const hasResolvablePending = (run.route_ids || []).some(routeId => {
+        const r = inbox.store.getRecord(R.route, routeId);
+        return r?.state === 'pending' && Boolean(inbox.event(r.event_id));
+      });
+      if (inbox.hasOpenWaits(id) || hasResolvablePending) continue;
+      const finalState = run.result ? 'completed' : 'stopped';
+      inbox.putRun({ id, state: finalState });
+      if (['room', 'pi'].includes(conversation?.kind) && run.result) {
+        this.receipts.stageInputs(inbox, conversation, id, finalState, run.result);
+      }
       inbox.cleanupTerminalRun(run.conversation_id, id);
     }
   }

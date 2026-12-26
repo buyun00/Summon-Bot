@@ -254,10 +254,64 @@ export class RunJobFactory {
         ? job.currentCycleEventIds
         : null;
       const event_ids = cycleIds || latest.injected_event_ids;
-      const source = event_ids.map(id => inbox.event(id)).find(event => event?.author?.kind === 'user');
-      return { actor, execution_actor: actor, controls, submitted_by: latest.submitted_by || source?.author || actor,
+      const cycleEvents = event_ids.map(id => inbox.event(id)).filter(Boolean);
+      const source = cycleEvents.find(event => event?.author?.kind === 'user');
+      const isPrivateBotSpace = conversation.space?.kind === 'bot';
+      // Determine trusted provenance strictly from THIS cycle's triggering events (and receipt parent
+      // sessions/calls), never from stale historical user messages on a 25-minute hot-reopened run.
+      const cycleAllFieldActivate = cycleEvents.length > 0 && cycleEvents.every(event => event?.type === 'field.activate');
+      const cycleAllReceipts = cycleEvents.length > 0 && cycleEvents.every(event => event?.type === 'call.receipt');
+      let receiptsAllAutonomous = false;
+      const triggerRoomSet = new Set();
+      const collectRoomFromEvent = ev => {
+        if (!ev) return;
+        if (ev.roomId) triggerRoomSet.add(ev.roomId);
+        if (ev.space?.kind === 'room' && ev.space.id) triggerRoomSet.add(ev.space.id);
+        if (ev.origin_room?.id) triggerRoomSet.add(ev.origin_room.id);
+        if (ev.tension_id) {
+          const t = this.platform.field?.getTension?.(ev.tension_id);
+          if (t?.room_id) triggerRoomSet.add(t.room_id);
+        }
+      };
+      for (const ev of cycleEvents) collectRoomFromEvent(ev);
+      if (cycleAllReceipts) {
+        let sawReceiptOrigin = false;
+        let allAuto = true;
+        for (const ev of cycleEvents) {
+          const callRec = ev.call_id ? this.platform.store?.get?.('platform-calls', ev.call_id) : null;
+          const sessId = callRec?.session_id || (callRec?.target?.kind === 'session' ? callRec.target.id : null) || ev.session_id || null;
+          const sessRec = sessId ? this.platform.store?.get?.('platform-sessions', sessId) : null;
+          if (callRec?.origin?.trigger_room_id) triggerRoomSet.add(callRec.origin.trigger_room_id);
+          if (sessRec?.trigger_room_id) triggerRoomSet.add(sessRec.trigger_room_id);
+          if (sessRec?.origin_room?.id) triggerRoomSet.add(sessRec.origin_room.id);
+          const isAutoReceipt = Boolean(
+            callRec?.origin?.execution_provenance === 'autonomous'
+            || sessRec?.source_kind === 'autonomous'
+            || sessRec?.source_kind === 'mandate',
+          );
+          if (callRec || sessRec) sawReceiptOrigin = true;
+          if (!isAutoReceipt) allAuto = false;
+        }
+        receiptsAllAutonomous = sawReceiptOrigin && allAuto;
+      }
+      // In private Bot space, if a follow-up receipt cycle didn't carry room metadata directly,
+      // inherit trigger room(s) from the run's originating field.activate event(s).
+      if (isPrivateBotSpace && triggerRoomSet.size === 0 && Array.isArray(latest.injected_event_ids)) {
+        for (const id of latest.injected_event_ids) {
+          const ev = inbox.event(id);
+          if (ev?.type === 'field.activate') collectRoomFromEvent(ev);
+        }
+      }
+      const execution_provenance = (isPrivateBotSpace || cycleAllFieldActivate || receiptsAllAutonomous)
+        ? 'autonomous'
+        : 'user';
+      const triggerRoomIds = [...triggerRoomSet];
+      return { actor, execution_actor: actor, controls, submitted_by: source?.author || (execution_provenance === 'autonomous' ? actor : (latest.submitted_by || actor)),
         input_refs: [], signal: controller.signal, origin: { bot_id: bot.id, conversation_id: conversation.id, run_id: run.id,
           event_ids, control_version: control.control_version, session_id: conversation.session_id || null,
+          execution_provenance,
+          ...(triggerRoomIds.length === 1 ? { trigger_room_id: triggerRoomIds[0] } : {}),
+          ...(triggerRoomIds.length ? { trigger_room_ids: triggerRoomIds } : {}),
           ...(Number.isSafeInteger(job.seenRoomSequence) ? { seen_room_sequence: job.seenRoomSequence } : {}),
           ...(Number.isSafeInteger(job.seenRoomActivitySeq) ? { seen_room_activity_seq: job.seenRoomActivitySeq } : {}),
           own_run_send_call_ids: job.ownRunSendCallIds,

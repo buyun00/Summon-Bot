@@ -222,13 +222,32 @@ private struct MarkdownTableView: View {
         isOwn ? SummonTheme.userBubbleText : Color.accentColor
     }
 
+    private var columnWidths: [CGFloat] {
+        let colCount = max(headers.count, rows.map(\.count).max() ?? 0)
+        guard colCount > 0 else { return [] }
+        return (0..<colCount).map { col in
+            var maxUnits: CGFloat = 6
+            let samples = [col < headers.count ? headers[col] : ""] + rows.map { col < $0.count ? $0[col] : "" }
+            for sample in samples {
+                var units: CGFloat = 0
+                for scalar in sample.unicodeScalars {
+                    units += scalar.value > 0x7F ? 1.85 : 1.0
+                }
+                if units > maxUnits { maxUnits = units }
+            }
+            return min(230, max(84, maxUnits * 7.6 + 24))
+        }
+    }
+
     var body: some View {
+        let widths = columnWidths
         ScrollView(.horizontal, showsIndicators: true) {
             Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
                 GridRow {
                     ForEach(Array(headers.enumerated()), id: \.offset) { col, cell in
                         let align = col < alignments.count ? alignments[col] : .leading
-                        cellView(cell, isHeader: true, alignment: align)
+                        let width = col < widths.count ? widths[col] : 120
+                        cellView(cell, isHeader: true, alignment: align, width: width)
                             .overlay(alignment: .trailing) {
                                 if col < headers.count - 1 {
                                     Rectangle().fill(borderColor).frame(width: 0.6)
@@ -246,7 +265,8 @@ private struct MarkdownTableView: View {
                     GridRow {
                         ForEach(Array(row.enumerated()), id: \.offset) { col, cell in
                             let align = col < alignments.count ? alignments[col] : .leading
-                            cellView(cell, isHeader: false, alignment: align)
+                            let width = col < widths.count ? widths[col] : 120
+                            cellView(cell, isHeader: false, alignment: align, width: width)
                                 .overlay(alignment: .trailing) {
                                     if col < row.count - 1 {
                                         Rectangle().fill(borderColor).frame(width: 0.6)
@@ -265,7 +285,7 @@ private struct MarkdownTableView: View {
         }
     }
 
-    private func cellView(_ value: String, isHeader: Bool, alignment: MarkdownColumnAlignment) -> some View {
+    private func cellView(_ value: String, isHeader: Bool, alignment: MarkdownColumnAlignment, width: CGFloat) -> some View {
         let base = SummonMarkdown.attributedInline(
             value,
             isOwn: isOwn,
@@ -282,7 +302,8 @@ private struct MarkdownTableView: View {
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
-            .frame(minWidth: 74, maxWidth: 230, alignment: alignment.frameAlignment)
+            .frame(width: width, alignment: alignment.frameAlignment)
+            .clipped()
             .textSelection(.enabled)
     }
 }

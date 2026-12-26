@@ -10,6 +10,17 @@ import { reserveFastReadCache, requestFastRead } from './fast-read-model.mjs';
 import { classifyFallbackRoute, fallbackDecisions } from './fast-read-decision.mjs';
 
 const MAX_BATCH_SIZE = 16;
+const FAST_READ_BROADCAST_COALESCE_MS = 1200;
+
+function isImmediateFastReadRoute(route, botId) {
+  const ev = route?.event;
+  if (!ev) return true;
+  if (ev.author?.kind === 'user') return true;
+  if (ev.room_kickoff) return true;
+  if (Array.isArray(ev.mentions) && ev.mentions.includes(botId)) return true;
+  if (ev.replyAuthorId === botId) return true;
+  return false;
+}
 
 function normalizeWorkspacePath(value) {
   if (typeof value !== 'string' || !value.trim()) return '';
@@ -25,6 +36,15 @@ export class FastReadRuntime {
     this.watching = new Map();
     this.cacheChains = new Map();
     this.tracks = new Map();
+    this.pendingCoalesce = new Map();
+  }
+
+  #clearCoalesce(predicate = null) {
+    for (const [key, item] of [...this.pendingCoalesce.entries()]) {
+      if (predicate && !predicate(item)) continue;
+      clearTimeout(item.timer);
+      this.pendingCoalesce.delete(key);
+    }
   }
 
   clearTracks({ botId = null, roomId = null } = {}) {
@@ -229,13 +249,6 @@ export class FastReadRuntime {
     const key = recordKey(bot.id, roomId);
     if (this.active.has(key)) return;
 
-    const prioritized = routes
-      .map((route, index) => ({ route, index, isUser: route.event?.type === 'message' && route.event?.author?.kind === 'user' ? 0 : 1 }))
-      .sort((left, right) => left.isUser - right.isUser || left.index - right.index)
-      .map(item => item.route);
-    const batch = prioritized.slice(0, MAX_BATCH_SIZE);
-    const controller = new AbortController();
-    const entry = { key, botId: bot.id, roomId, controller, done: null };
     const roomRecord = this.platform.store.get('rooms', roomId);
     const liveBotRecord = this.platform.store.get('platform-bots', bot.id) || bot;
     const isAutoNaming = Boolean(
@@ -243,6 +256,69 @@ export class FastReadRuntime {
       (roomRecord.lead_bot_id === bot.id || liveBotRecord.built_in_role?.id === groupLeadRole) &&
       roomRecord.auto_title_pending,
     );
+    const isMultiBotGroup = Boolean(
+      roomRecord && roomRecord.mode === 'group' && (roomRecord.members || []).filter(m => m !== 'user').length >= 2,
+    );
+    const immediate = isAutoNaming || !isMultiBotGroup || routes.some(route => isImmediateFastReadRoute(route, bot.id));
+
+    const existingCoalesce = this.pendingCoalesce.get(key);
+    if (!immediate) {
+      if (existingCoalesce) {
+        for (const r of routes) existingCoalesce.routesById.set(r.id, r);
+        return;
+      }
+      const routesById = new Map(routes.map(r => [r.id, r]));
+      const timer = setTimeout(() => {
+        const entry = this.pendingCoalesce.get(key);
+        if (!entry) return;
+        this.pendingCoalesce.delete(key);
+        if (this.runtime.closed || this.runtime.draining || this.platform.draining || this.active.has(key)) return;
+        const freshRoutes = [...entry.routesById.values()].filter(r => {
+          const live = entry.inbox.store.getRecord(R.route, r.id);
+          return live && live.state === 'pending' && !live.run_id && !live.fast_read_decision;
+        });
+        if (freshRoutes.length) this.#launchBatch(entry.inbox, entry.bot, entry.roomId, freshRoutes);
+      }, FAST_READ_BROADCAST_COALESCE_MS);
+      timer.unref?.();
+      this.pendingCoalesce.set(key, { key, botId: bot.id, roomId, inbox, bot, routesById, timer });
+      return;
+    }
+
+    let mergedRoutes = routes;
+    if (existingCoalesce) {
+      clearTimeout(existingCoalesce.timer);
+      this.pendingCoalesce.delete(key);
+      const map = new Map();
+      for (const r of existingCoalesce.routesById.values()) {
+        const live = inbox.store.getRecord(R.route, r.id);
+        if (live && live.state === 'pending' && !live.run_id && !live.fast_read_decision) {
+          map.set(r.id, r);
+        }
+      }
+      for (const r of routes) map.set(r.id, r);
+      mergedRoutes = [...map.values()];
+    }
+    this.#launchBatch(inbox, bot, roomId, mergedRoutes, { isAutoNaming });
+  }
+
+  #launchBatch(inbox, bot, roomId, routes, { isAutoNaming = false } = {}) {
+    if (!routes?.length || this.runtime.closed || this.runtime.draining || this.platform.draining) return;
+    const key = recordKey(bot.id, roomId);
+    if (this.active.has(key)) return;
+
+    const prioritized = routes
+      .map((route, index) => ({
+        route,
+        index,
+        priority: route.event?.type === 'message' && route.event?.author?.kind === 'user'
+          ? 0
+          : (isImmediateFastReadRoute(route, bot.id) ? 1 : 2),
+      }))
+      .sort((left, right) => left.priority - right.priority || left.index - right.index)
+      .map(item => item.route);
+    const batch = prioritized.slice(0, MAX_BATCH_SIZE);
+    const controller = new AbortController();
+    const entry = { key, botId: bot.id, roomId, controller, done: null };
     this.runtime.setLiveActivity?.(bot.id, roomId, {
       phase: 'fast_read',
       text: isAutoNaming ? '正在理解需求并命名群聊' : '正在查看消息',
@@ -375,6 +451,7 @@ export class FastReadRuntime {
   }
 
   stopBot(botId) {
+    this.#clearCoalesce(item => item.botId === botId);
     this.clearTracks({ botId });
     const entries = [...this.active.values(), ...this.watching.values()].filter(entry => entry.botId === botId);
     for (const entry of entries) entry.controller.abort(runtimeFailure('bot_paused', 'Bot was explicitly stopped', 409));
@@ -382,6 +459,7 @@ export class FastReadRuntime {
   }
 
   stopBotInRoom(botId, roomId) {
+    this.#clearCoalesce(item => item.botId === botId && item.roomId === roomId);
     this.clearTracks({ botId, roomId });
     const entries = [...this.active.values(), ...this.watching.values()].filter(entry => entry.botId === botId && entry.roomId === roomId);
     for (const entry of entries) entry.controller.abort(runtimeFailure('execution_interrupted', 'Task was explicitly cancelled', 409));
@@ -389,6 +467,7 @@ export class FastReadRuntime {
   }
 
   stopRoom(roomId) {
+    this.#clearCoalesce(item => item.roomId === roomId);
     this.clearTracks({ roomId });
     const entries = [...this.active.values(), ...this.watching.values()].filter(entry => entry.roomId === roomId);
     for (const entry of entries) entry.controller.abort(runtimeFailure('execution_interrupted', 'Room was archived or stopped', 409));
@@ -406,6 +485,7 @@ export class FastReadRuntime {
   }
 
   async close() {
+    this.#clearCoalesce();
     this.clearTracks();
     const entries = [...this.active.values(), ...this.watching.values()];
     for (const entry of entries) entry.controller.abort(runtimeFailure('runtime_closed', 'Bot runtime is closing', 503));

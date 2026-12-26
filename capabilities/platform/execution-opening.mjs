@@ -14,13 +14,22 @@ export function assertCanStart(executions, target, context) {
     if (liveSession.experiment_id && (!exp || !['prepared', 'running'].includes(exp.status))) {
       reject('experiment_invalid_state', `关联实验 ${liveSession.experiment_id} 当前状态不可启动`, 409);
     }
+    const liveMandate = executions.platform.cognitionStore?.getMandate?.(liveSession.mandate_id) || null;
+    const isExperimentScoped = Boolean(exp || (liveMandate && liveMandate.scope?.experiment_only !== false));
+    const resolveWorkspacePath = refOrPath => {
+      if (!refOrPath || typeof refOrPath !== 'string') return null;
+      const hit = (executions.platform.workspaceRecords?.() || []).find(w => w && (w.id === refOrPath || w.name === refOrPath));
+      return hit?.path || null;
+    };
     const reserved = executions.resources?.mandateReservedUsage?.(liveSession.mandate_id) || { reserved_cost_usd: 0 };
     const mAuth = executions.platform.cognitionStore?.checkMandateAuthority?.(liveSession.mandate_id, {
-      action: 'local_experiment',
+      action: isExperimentScoped ? 'local_experiment' : null,
       expectedVersion: liveSession.mandate_version ?? exp?.mandate_version ?? null,
       engineId: liveSession.work_engine?.id || liveSession.engine,
-      roomId: exp?.room_id || liveSession.origin_room?.id || null,
+      roomId: exp?.room_id || liveSession.origin_room?.id || liveSession.trigger_room_id || context.origin?.trigger_room_id || null,
+      workspaceId: liveSession.workspace_ref?.id || null,
       workspacePath: liveSession.workspace?.path || null,
+      resolveWorkspacePath,
       expectedExperimentWorkspace: exp?.isolation?.experiment_workspace || null,
       experimentId: liveSession.experiment_id || null,
       reservedCostUsd: reserved.reserved_cost_usd || 0,

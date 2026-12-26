@@ -223,7 +223,7 @@ export const DEFAULT_WORKBENCH_HTML = `<!doctype html>
     const allRecent = snap.recentMessages || [];
     const supersededIds = new Set(allRecent.map(m => m?.supersedes).filter(Boolean));
     const botMsgs = allRecent
-      .filter(m => m && m.senderId !== 'user' && !m.quiet && !supersededIds.has(m.id) && m.content)
+      .filter(m => m && m.senderId !== 'user' && !m.compact && !supersededIds.has(m.id) && m.content)
       .slice(-4)
       .reverse();
     $('recent-list').innerHTML = botMsgs.length

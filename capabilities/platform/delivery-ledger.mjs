@@ -97,9 +97,9 @@ export class DeliveryLedger {
     if (!delivery?.id) return;
     this.recordSettledDelivery(delivery, finalStatus);
     this.store.remove(deliveryRecords, delivery.id);
-    if (delivery.event_id && TRANSIENT_EVENT_TYPES.has(delivery.event_type) && this.deliveriesFor(delivery.event_id).length === 0) {
-      this.store.remove('platform-events', delivery.event_id);
-    }
+    // Never synchronously delete platform-events here: Bot local inboxes resolve events by reference
+    // and may still hold R.route records pointing at this event_id. Transient platform-events are
+    // safely TTL-pruned during periodic maintenance once no deliveries reference them.
   }
 
   revokeRoom(botId, roomId) {

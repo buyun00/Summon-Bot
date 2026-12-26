@@ -14,15 +14,23 @@ function surfaceMandateCard({ args, draft, platform, roomId, actor }) {
     const engineLabel = Array.isArray(draft.resources?.engines) && draft.resources.engines.length
       ? `可用引擎：${draft.resources.engines.join('、')}`
       : '可用引擎：现有已启用引擎';
-    const freqLabel = `频率：每 ${draft.frequency_limit?.period_hours || 168} 小时最多 ${draft.frequency_limit?.max_per_period || 1} 次 · 单次≤${draft.duration_limit_minutes || 120} 分钟 · 并发≤${draft.resources?.max_concurrency || 1}`;
+    const freqParts = [
+      draft.frequency_limit ? `每 ${draft.frequency_limit.period_hours} 小时最多 ${draft.frequency_limit.max_per_period} 次` : '不限频',
+      draft.duration_limit_minutes ? `单次≤${draft.duration_limit_minutes} 分钟` : '不限时',
+      `并发≤${draft.resources?.max_concurrency || 1}`,
+    ];
+    const freqLabel = `节奏：${freqParts.join(' · ')}`;
     const termsSummary = [
       draft.summary || draft.title,
       `范围：${roomScopeLabel}｜${scopeLabel}`,
-      `允许：${(draft.allowed_actions || []).join('、') || 'discover、local_experiment、evaluate'}`,
+      `允许：${(draft.allowed_actions || []).join('、') || (draft.scope?.experiment_only !== false ? 'discover、local_experiment、evaluate' : 'discover、execute、evaluate')}`,
       `禁止：${(draft.forbidden_actions || []).join('、') || '无'}`,
       `资源：${engineLabel}｜${costLabel}｜${draft.resources?.yield_to_foreground !== false ? '前台优先让路' : '后台独立'}`,
       freqLabel,
-      `交付：${draft.delivery_target || 'summon_hub'}｜有效期至：${draft.valid_until || '30 天'}`,
+      `交付：${draft.delivery_target || 'summon_hub'}｜有效期：${draft.valid_until || '长期有效（直至暂停或撤销）'}`,
+      ...(Array.isArray(draft.supersedes_mandate_ids) && draft.supersedes_mandate_ids.length
+        ? [`替代：确认后自动替代旧委托 ${draft.supersedes_mandate_ids.join('、')}`]
+        : []),
       `撤回：${draft.revocation_rule || '随时可暂停或撤销'}`,
     ].join('\n');
     const cardPayload = {
@@ -76,14 +84,27 @@ export function draftMandate({ platform, args, context, actor }) {
   const allowedActions = Array.isArray(args.allowed_actions_list) && args.allowed_actions_list.length
     ? args.allowed_actions_list
     : undefined;
-  const scope = args.scope && typeof args.scope === 'object'
+  const rawScope = args.scope && typeof args.scope === 'object'
     ? { ...args.scope }
     : (roomId ? { rooms: [roomId], experiment_only: true } : { experiment_only: true });
+  // Normalize workspace IDs/names in scope.workspaces to canonical disk paths when registered.
+  if (Array.isArray(rawScope.workspaces) && rawScope.workspaces.length && platform.workspaceRecords) {
+    const wsList = platform.workspaceRecords() || [];
+    rawScope.workspaces = rawScope.workspaces.map(entry => {
+      const raw = String(entry || '').trim();
+      if (!raw) return raw;
+      const hit = wsList.find(w => w && (w.id === raw || w.name === raw));
+      return hit?.path || raw;
+    }).filter(Boolean);
+  }
+  const scope = rawScope;
   const draft = platform.cognitionStore.createMandateDraft({
     title: args.title || args.summary,
     summary: args.summary || args.title || '',
     room_id: roomId,
     source_message_id: resolveEventId(args.origin_message_id || args.message_id),
+    ...(args.supersedes_mandate_id ? { supersedes_mandate_id: args.supersedes_mandate_id } : {}),
+    ...(Array.isArray(args.supersedes_mandate_ids) && args.supersedes_mandate_ids.length ? { supersedes_mandate_ids: args.supersedes_mandate_ids } : {}),
     scope,
     ...(allowedActions ? { allowed_actions: allowedActions } : {}),
     ...(Array.isArray(args.forbidden_actions) && args.forbidden_actions.length ? { forbidden_actions: args.forbidden_actions } : {}),
@@ -135,10 +156,12 @@ export function listMandates({ platform, args, context, actor }) {
       allowed_actions: m.allowed_actions || [],
       forbidden_actions: m.forbidden_actions || [],
       resources: m.resources || {},
-      frequency_limit: m.frequency_limit || {},
-      duration_limit_minutes: m.duration_limit_minutes || 120,
+      frequency_limit: m.frequency_limit || null,
+      duration_limit_minutes: m.duration_limit_minutes || null,
       delivery_target: m.delivery_target || 'summon_hub',
       valid_until: m.valid_until || null,
+      ...(Array.isArray(m.supersedes_mandate_ids) && m.supersedes_mandate_ids.length ? { supersedes_mandate_ids: m.supersedes_mandate_ids } : {}),
+      ...(m.superseded_by ? { superseded_by: m.superseded_by } : {}),
       revocation_rule: m.revocation_rule || null,
       usage_ledger: m.usage_ledger || null,
       use: inCurrentScope ? 'effective' : 'reference',

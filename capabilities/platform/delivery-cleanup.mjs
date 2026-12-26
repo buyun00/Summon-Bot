@@ -2,10 +2,11 @@ import { waitRecords } from './calls.mjs';
 import { wakeupRecords, roomControlRecords } from './delivery-records.mjs';
 
 export class DeliveryCleanup {
-  constructor({ store, ledger, onWaitSettled, emit }) {
+  constructor({ store, ledger, onWaitSettled, onPurgeAffected = null, emit }) {
     this.store = store;
     this.ledger = ledger;
     this.onWaitSettled = onWaitSettled;
+    this.onPurgeAffected = onPurgeAffected;
     this.emit = emit;
   }
 
@@ -41,6 +42,9 @@ export class DeliveryCleanup {
 
   purgeStoppedRoomDeliveries(roomId) {
     let purged = 0;
+    const affectedBotIds = new Set();
+    const cancelledWaitIds = new Set();
+    const cancelledEventIds = new Set();
     this.store.transaction(() => {
       const roomConvIds = new Set(
         this.store.db.prepare(`SELECT id FROM records WHERE kind='platform-conversations'
@@ -58,6 +62,8 @@ export class DeliveryCleanup {
         if (!inRoom) continue;
         this.onWaitSettled?.(wait, 'cancelled');
         this.store.remove(waitRecords, wait.id);
+        if (wait.bot_id) affectedBotIds.add(wait.bot_id);
+        cancelledWaitIds.add(wait.id);
         purged++;
       }
       for (const item of this.ledger.active()) {
@@ -66,10 +72,22 @@ export class DeliveryCleanup {
           || (item.owner_conversation_id && roomConvIds.has(item.owner_conversation_id))
           || (item.target?.kind === 'session' && roomSessionIds.has(item.target.id));
         if (!inRoom) continue;
+        if (item.bot_id) affectedBotIds.add(item.bot_id);
+        if (item.event_id) cancelledEventIds.add(item.event_id);
         this.ledger.dequeueDelivery(item, 'cancelled');
         purged++;
       }
     });
+    if (affectedBotIds.size) {
+      try {
+        this.onPurgeAffected?.({
+          roomId,
+          botIds: [...affectedBotIds],
+          waitIds: [...cancelledWaitIds],
+          eventIds: [...cancelledEventIds],
+        });
+      } catch {}
+    }
     if (purged) this.emit('delivery');
     return purged;
   }
@@ -118,6 +136,9 @@ export class DeliveryCleanup {
     const sessionSet = new Set(Array.isArray(sessionIds) ? sessionIds : []);
     if (!taskSet.size && !sessionSet.size) return 0;
     let purged = 0;
+    const affectedBotIds = new Set();
+    const cancelledWaitIds = new Set();
+    const cancelledEventIds = new Set();
     this.store.transaction(() => {
       if (sessionSet.size) {
         for (const row of this.store.db.prepare(`SELECT data FROM records INDEXED BY platform_active_waits WHERE kind='platform-waits'
@@ -126,6 +147,8 @@ export class DeliveryCleanup {
           if (wait.target?.kind === 'session' && sessionSet.has(wait.target.id)) {
             this.onWaitSettled?.(wait, 'cancelled');
             this.store.remove(waitRecords, wait.id);
+            if (wait.bot_id) affectedBotIds.add(wait.bot_id);
+            cancelledWaitIds.add(wait.id);
             purged++;
           }
         }
@@ -137,10 +160,23 @@ export class DeliveryCleanup {
           || Boolean(item.session_id && sessionSet.has(item.session_id));
         if (!matchesTask && !matchesSession) continue;
         if (roomId && item.room_id && item.room_id !== roomId) continue;
+        if (item.bot_id) affectedBotIds.add(item.bot_id);
+        if (item.event_id) cancelledEventIds.add(item.event_id);
         this.ledger.dequeueDelivery(item, 'cancelled');
         purged++;
       }
     });
+    if (affectedBotIds.size) {
+      try {
+        this.onPurgeAffected?.({
+          roomId,
+          botIds: [...affectedBotIds],
+          waitIds: [...cancelledWaitIds],
+          eventIds: [...cancelledEventIds],
+          sessionIds: [...sessionSet],
+        });
+      } catch {}
+    }
     if (purged) this.emit('delivery');
     return purged;
   }

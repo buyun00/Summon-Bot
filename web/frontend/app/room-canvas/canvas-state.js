@@ -4,7 +4,7 @@ import { activeNodeId } from '../state.js';
 export const catalogCache = new Map(); // cacheKey -> { checkedAt, loading, files: [{name,path,mtime,size}], history: [{name,path,mtime}], error }
 export const activeMounts = new Map(); // cacheKey -> { gen, nodeGen, iframe, port, port2, portTransferred, pendingHtml, mountId, file, timer, controller, roomId, nodeId, loading, ready, failed }
 export const viewModeByRoom = new Map(); // cacheKey -> { mode: 'chat'|'canvas', file: string, crashNotice?: string, updateAvailable?: {file,mtime,size} }
-export const pendingCanvasSendByRoom = new Map(); // cacheKey -> { id, roomId, nodeId, text, targetBotId, targetName, quiet, resolve, reject }
+export const pendingCanvasSendByRoom = new Map(); // cacheKey -> { id, roomId, nodeId, text, targetBotId, targetName, compact, resolve, reject }
 
 export function cacheKeyOf(roomId, nodeId = activeNodeId()) {
   return `${nodeId || 'local'}::${roomId || ''}`;

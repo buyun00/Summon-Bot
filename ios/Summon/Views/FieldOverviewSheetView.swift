@@ -46,6 +46,7 @@ struct FieldOverviewSheetView: View {
         case "paused": return "已暂停"
         case "revoked": return "已撤销"
         case "expired": return "已过期"
+        case "superseded": return "已替代"
         default: return value.isEmpty ? "未知" : value
         }
     }
@@ -260,7 +261,13 @@ struct FieldOverviewSheetView: View {
                     let runs = item["usage_ledger"]["total_runs"].int ?? 0
                     let minutes = Int(item["usage_ledger"]["total_minutes"].double ?? 0)
                     let maxCost = item["resources"]["max_cost_usd"].double ?? 0
-                    let durLimit = item["duration_limit_minutes"].int ?? 120
+                    let freqMax = item["frequency_limit"]["max_per_period"].int
+                    let freqHrs = item["frequency_limit"]["period_hours"].int
+                    let freqLabel = (freqMax != nil && freqHrs != nil) ? "每 \(freqHrs!)h 最多 \(freqMax!) 次" : "不限频"
+                    let durLimit = item["duration_limit_minutes"].int
+                    let durLabel = durLimit.map { "单次≤\($0)m" } ?? "不限时"
+                    let validUntil = item["valid_until"].string ?? item["expires_at"].string ?? ""
+                    let expiryLabel = validUntil.isEmpty ? "长期有效" : "到期 \(String(validUntil.prefix(10)))"
                     let allowedList = (item["allowed_actions"].array ?? []).compactMap { $0.string }
                     let forbiddenList = (item["forbidden_actions"].array ?? []).compactMap { $0.string }
                     let deliveryTarget = item["delivery_target"].string ?? ""
@@ -283,7 +290,7 @@ struct FieldOverviewSheetView: View {
                         if !termsSummary.isEmpty {
                             Text(termsSummary).summonFont(.caption2).foregroundStyle(.secondary)
                         }
-                        Text("已执行 \(runs) 次 · \(minutes) 分钟 · 单次≤\(durLimit)m · \(maxCost > 0 ? String(format: "预算上限 $%.2f", maxCost) : "禁止额外付费")")
+                        Text("已执行 \(runs) 次 · \(minutes) 分钟 · \(freqLabel) · \(durLabel) · \(expiryLabel) · \(maxCost > 0 ? String(format: "预算上限 $%.2f", maxCost) : "禁止额外付费")")
                             .summonFont(.caption2)
                             .foregroundStyle(.secondary)
                         mandateActions(id: id, status: status, version: version)

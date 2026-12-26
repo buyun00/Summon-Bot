@@ -96,12 +96,40 @@ export class TaskManager {
   enqueueGovernanceNotice(roomId, notice = {}, { notifySupervisor = true } = {}) {
     if (!roomId || !notice) return null;
     const nowIso = new Date().toISOString();
+    const kind = notice.kind || 'proposal';
+    const taskId = notice.task_id || null;
+    const actorId = notice.actor_id || null;
+    const summary = String(notice.summary || notice.live_summary || '').trim();
+    // Deduplicate identical pending soft notices in place instead of stacking duplicate queue rows.
+    if (!notice.id && (kind === 'proposal_soft_notice' || kind === 'soft_gate_bypass')) {
+      const existing = this.listPendingGovernanceNotices(roomId).find(item =>
+        item
+        && item.kind === kind
+        && (item.task_id || null) === taskId
+        && (item.actor_id || null) === actorId
+        && String(item.summary || item.live_summary || '').trim() === summary,
+      );
+      if (existing) {
+        return this.platform.store.save(GOVERNANCE_QUEUE_KIND, {
+          ...existing,
+          ...notice,
+          id: existing.id,
+          room_id: roomId,
+          kind,
+          status: 'pending',
+          count: (Number(existing.count) || 1) + 1,
+          at: existing.at || nowIso,
+          last_at: nowIso,
+          updated_at: nowIso,
+        });
+      }
+    }
     const id = String(notice.id || `gov_${randomUUID().slice(0, 12)}`);
     const record = this.platform.store.save(GOVERNANCE_QUEUE_KIND, {
       ...notice,
       id,
       room_id: roomId,
-      kind: notice.kind || 'proposal',
+      kind,
       status: 'pending',
       at: notice.at || nowIso,
       updated_at: nowIso,
@@ -133,8 +161,10 @@ export class TaskManager {
         // NEVER sweep room-wide unscoped proposals (task_id == null) when saving an unrelated existing task!
         if (!item.task_id && !includeUnscoped) continue;
         if (item.task_id && item.task_id !== taskId) continue;
-        // Strict `<` comparison against caller's read-time snapshot so notices arriving during/at save are never swallowed!
-        if (beforeIso && item.at && String(item.at) >= beforeIso) continue;
+        // Strict `<` comparison against caller's read-time snapshot (using last_at when deduplicated)
+        // so notices arriving or refreshed during/at save are never swallowed!
+        const latestAt = item.last_at || item.at;
+        if (beforeIso && latestAt && String(latestAt) >= beforeIso) continue;
       } else if (!includeUnscoped) {
         continue;
       }

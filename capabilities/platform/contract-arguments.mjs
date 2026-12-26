@@ -65,7 +65,7 @@ export function sendPlatformArgs(args) {
   if (flat.close_prompts !== undefined) flat.close_prompts = parseJsonIfString(flat.close_prompts);
   if (flat.awaiting_reply !== undefined) flat.awaiting_reply = coerceBoolIfString(flat.awaiting_reply);
   if (flat.directed !== undefined) flat.directed = coerceBoolIfString(flat.directed);
-  if (flat.quiet !== undefined) flat.quiet = coerceBoolIfString(flat.quiet);
+  if (flat.compact !== undefined) flat.compact = coerceBoolIfString(flat.compact);
   if (flat.canvas_design !== undefined) flat.canvas_design = coerceBoolIfString(flat.canvas_design);
   if (flat.end_turn !== undefined) flat.end_turn = coerceBoolIfString(flat.end_turn);
   if (flat.surface_to_summon !== undefined) flat.surface_to_summon = coerceBoolIfString(flat.surface_to_summon);

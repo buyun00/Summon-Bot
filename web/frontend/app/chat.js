@@ -53,7 +53,7 @@ function buildMessageStructuralSig(message, { grouped, isGroup, showReplyQuote, 
   const cardPart = message.card ? JSON.stringify(message.card) : '';
   const replyPart = showReplyQuote ? `${message.replyTo}:${parent?.senderId || ''}:${(parent?.content || '').slice(0, 80)}` : '';
   const mentionsExpanded = ui.expandedMentionMessages?.has(message.id) ? 1 : 0;
-  const metaPart = `${message.presentation || ''}|${message.supersedes || ''}|${message.correctionNote || ''}|${message.quiet ? 1 : 0}|${mentionsExpanded}|${supersededInfo ? `${supersededInfo.messageId}:${supersededInfo.note}` : ''}`;
+  const metaPart = `${message.presentation || ''}|${message.supersedes || ''}|${message.correctionNote || ''}|${message.compact ? 1 : 0}|${mentionsExpanded}|${supersededInfo ? `${supersededInfo.messageId}:${supersededInfo.note}` : ''}`;
   return `${message.id}|${message.clientId || ''}|${sender}|${senderLabel}|${senderAvatar}|${message.createdAt || ''}|${message.updatedAt || ''}|${grouped ? 1 : 0}|${isGroup ? 1 : 0}|${replyPart}|${(message.mentions || []).join(',')}|${message.content || ''}|${message.details || ''}|${attPart}|${refPart}|${ackPart}|${handoffPart}|${delivPart}|${cardPart}|${promptPart}|${metaPart}`;
 }
 

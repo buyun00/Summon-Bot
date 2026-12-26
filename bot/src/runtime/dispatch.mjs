@@ -36,6 +36,7 @@ export class DeliveryDispatcher {
   }
 
   async dispatch(inbox, bot) {
+    this.ledger.reconcileOrphanRoutes(inbox);
     const snapshot = inbox.pending();
     const settled = new Set(snapshot.filter(route =>
       this.ledger.settledProgress(inbox, route) || this.ledger.deadWaitRoute(inbox, route) || this.ledger.deadPiInputRoute(inbox, route) ||

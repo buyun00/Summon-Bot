@@ -149,7 +149,9 @@ export class ExperimentLifecycle {
       isolation,
       prod_baselines: prodBaselines,
       yield_to_foreground: auth.mandate.resources?.yield_to_foreground !== false,
-      duration_limit_minutes: auth.mandate.duration_limit_minutes || 120,
+      duration_limit_minutes: Number.isSafeInteger(auth.mandate.duration_limit_minutes) && auth.mandate.duration_limit_minutes >= 5
+        ? auth.mandate.duration_limit_minutes
+        : null,
       delivery_target: auth.mandate.delivery_target || 'summon_hub',
       estimated_cost_usd: Number(estimatedCostUsd) || 0,
       session_ids: [],
@@ -481,7 +483,19 @@ export class ExperimentLifecycle {
       const res = await this.teardownExperiment(expId, { reason: teardownReason, preempted: true });
       if (res) stopped.push(expId);
     }
-    return { mandate: updated, stopped_experiments: stopped };
+    // Also stop any active non-experiment sessions bound to this mandate so pause/revoke takes effect immediately.
+    const stoppedSessions = [];
+    const activeSessions = this.platform.activeSessionRecords?.() || [];
+    for (const sess of activeSessions) {
+      if (!sess || sess.mandate_id !== mandateId || sess.experiment_id) continue;
+      try {
+        const stopCtx = { actor: actor || { kind: 'user', id: 'user' }, call_id: randomUUID() };
+        const { record: stopCall } = this.platform.calls.begin('stop_session', stopCtx);
+        await this.platform.executions?.stop?.({ target: { kind: 'session', id: sess.id }, scope: 'target' }, stopCtx, stopCall, { suppressReceipt: true });
+        stoppedSessions.push(sess.id);
+      } catch {}
+    }
+    return { mandate: updated, stopped_experiments: stopped, ...(stoppedSessions.length ? { stopped_sessions: stoppedSessions } : {}) };
   }
 }
 

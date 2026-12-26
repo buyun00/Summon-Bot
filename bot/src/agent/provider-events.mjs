@@ -1,5 +1,7 @@
 import { codexTerminalEvents } from './provider-settings.mjs';
 import { recordGenerationUsage } from './provider-usage.mjs';
+import { isQuotaExhaustedErrorText } from './provider-transport.mjs';
+import { MAX_INLINE_RETRY_AFTER_MS } from './provider-queue.mjs';
 import { classifySearchError, createSearchEvidenceCollector } from '../../../capabilities/services/web-search-protocols.mjs';
 
 export function createOnProviderStreamEvent({ onProviderStreamEvent, state, waitFor, codex, firstProgressWaitMs, streamIdleWaitMs, observeUsage,
@@ -143,6 +145,17 @@ export function shouldRetrySearch({ model, signal, nativeSearch, state, connecti
   }
 }
 
+export function shouldRetryRateLimit({ signal, state, retriedRateLimit = 0, event }) {
+  if (event.type !== 'error' || retriedRateLimit >= 2 || state.outputStarted || signal.aborted) return false;
+  if (state.record?.httpStatus !== 429) return false;
+  // If upstream asks us to wait longer than MAX_INLINE_RETRY_AFTER_MS (60s), record cooldown
+  // and hand the 429 back to the outer scheduler instead of blocking this stream inline.
+  if (Number.isFinite(state.retryAfterMs) && state.retryAfterMs > MAX_INLINE_RETRY_AFTER_MS) return false;
+  const rawErr = [state.fetchErrorText, event.error?.errorMessage].filter(Boolean).join('\n');
+  if (isQuotaExhaustedErrorText(rawErr)) return false;
+  return true;
+}
+
 export function prepareStreamAttempt(nativeSearch, resolveInferenceSpeed, state, attempt) {
   if (attempt > 0 && typeof resolveInferenceSpeed === 'function') {
     try {
@@ -158,6 +171,7 @@ export function prepareStreamAttempt(nativeSearch, resolveInferenceSpeed, state,
   state.usageSource = undefined;
   state.fetchErrorText = '';
   state.transportFault = undefined;
+  state.retryAfterMs = null;
   state.outputStarted = false;
   state.record.httpStatus = undefined;
   const searchCollectors = state.nativeSearchActive

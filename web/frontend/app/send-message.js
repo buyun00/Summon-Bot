@@ -93,7 +93,7 @@ export async function submitRoomMessage(form) {
   let finalText = text;
   let mentions = extractMentionsFromText(room, text, [...mentionIds, ...selectedMentions(room)]);
   let directed = false;
-  let quiet = false;
+  let compact = false;
   let isCanvasDesign = false;
   let isIsolatedCanvasMode = false;
   if (canvasDesign) {
@@ -108,7 +108,7 @@ export async function submitRoomMessage(form) {
     const targetFile = canvasDesign.file || 'index.html';
     finalText = `[调整本群画布 canvas/${targetFile}] ${text.trim()}`;
     directed = true;
-    quiet = true;
+    compact = true;
     isCanvasDesign = true;
     isIsolatedCanvasMode = true;
   } else if (canvasPrefill) {
@@ -119,7 +119,7 @@ export async function submitRoomMessage(form) {
     }
     mentions = [targetId];
     directed = canvasPrefill.directed !== false;
-    quiet = Boolean(canvasPrefill.quiet);
+    compact = Boolean(canvasPrefill.compact);
     isIsolatedCanvasMode = true;
   } else if (tweakingIdea) {
     const eggId = tweakingIdea.source_bot_id || eggBotMember()?.id || null;
@@ -136,7 +136,7 @@ export async function submitRoomMessage(form) {
     references,
     attachments: attachments.map(item => ({ kind: 'file', id: item.attachment.id })),
     ...(directed ? { directed: true } : {}),
-    ...(quiet ? { quiet: true } : {}),
+    ...(compact ? { compact: true } : {}),
     ...(isCanvasDesign ? { canvas_design: true } : {}),
     ...(!isIsolatedCanvasMode && ui.draftReplies[sendKey] ? { reply_to: messageRef(ui.draftReplies[sendKey].id) } : {}),
     ...(!isIsolatedCanvasMode && ui.draftTaskByRoom[sendKey]?.id ? { task_id: ui.draftTaskByRoom[sendKey].id } : {}),

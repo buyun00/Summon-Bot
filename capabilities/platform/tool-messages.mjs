@@ -15,7 +15,7 @@ export class RoomMessageTool {
   #findRecentDuplicateReply(roomId, actor, args, context) {
     if (actor.kind !== 'bot') return null;
     if (args.prompt || args.awaiting_reply === true || args.attachments?.length || args.references?.length || args.card
-      || args.presentation || args.supersedes || args.directed || args.quiet) return null;
+      || args.presentation || args.supersedes || args.directed || args.compact) return null;
     const rawText = typeof args.text === 'string' ? args.text.trim() : '';
     const rawDetails = typeof args.details === 'string' ? args.details.trim() : '';
     if (!rawText || rawDetails) return null;

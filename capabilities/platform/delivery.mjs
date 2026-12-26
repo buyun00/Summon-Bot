@@ -22,7 +22,7 @@ export class Deliveries {
   #cleanup;
 
   constructor({
-    store, emit, canReadEvent, canReadWait, canReadReference, manager, chatroom, onEnqueue, onWaitSettled = null,
+    store, emit, canReadEvent, canReadWait, canReadReference, manager, chatroom, onEnqueue, onWaitSettled = null, onPurgeAffected = null,
   }) {
     this.#store = store;
     this.#canReadEvent = canReadEvent;
@@ -53,7 +53,7 @@ export class Deliveries {
       store, ledger, emit, canReadWait, onWaitSettled,
       recordWakeupOutcome: this.#wakeups.recordWakeupOutcome.bind(this.#wakeups),
     });
-    this.#cleanup = new DeliveryCleanup({ store, ledger, emit, onWaitSettled });
+    this.#cleanup = new DeliveryCleanup({ store, ledger, emit, onWaitSettled, onPurgeAffected });
   }
 
   deliveriesFor(eventId) {

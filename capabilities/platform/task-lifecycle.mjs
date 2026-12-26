@@ -106,8 +106,9 @@ export function resumeTask(platform, task, actor, goal_revision, revision) {
   }
   if (task.mandate_id) {
     const check = platform.cognitionStore?.checkMandateAuthority?.(task.mandate_id, {
-      action: 'local_experiment',
+      action: null,
       expectedVersion: task.mandate_version ?? null,
+      roomId: task.room_id || null,
     });
     if (check && !check.allowed) {
       reject(check.code || 'mandate_inactive', `关联委托已不可用（${check.reason}），无法恢复执行。`, 409);

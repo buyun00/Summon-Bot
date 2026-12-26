@@ -299,7 +299,8 @@ export class AttentionScheduler {
         continue;
       }
       if (exp.status !== 'running' || !exp.started_at) continue;
-      const limitMin = Number(exp.duration_limit_minutes) || 120;
+      const limitMin = Number(exp.duration_limit_minutes);
+      if (!Number.isFinite(limitMin) || limitMin <= 0) continue;
       const elapsedMin = (nowMs - Date.parse(exp.started_at)) / 60_000;
       if (Number.isFinite(elapsedMin) && elapsedMin >= limitMin) {
         exp.status = 'preempting';

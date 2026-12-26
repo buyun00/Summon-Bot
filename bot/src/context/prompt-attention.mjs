@@ -7,7 +7,7 @@ import { listMemberTemporaryFocus } from '../../../capabilities/bot-management/s
 import { isSurfaceLifecycleTension } from '../../../capabilities/platform/attention-surface.mjs';
 import { isDreamTension } from '../../../capabilities/platform/attention-signals.mjs';
 
-function appendGlanceBriefs({ platform, job, authorizedView, conversation, facts, briefMandateIds }) {
+function appendGlanceBriefs({ platform, job, authorizedView, conversation, facts, briefMandateIds, briefRoomIds }) {
   const runRecord = job.inbox?.run?.(job.runId);
   const activeRoutes = (runRecord?.route_ids || [])
     .map(id => job.inbox.store.getRecord(R.route, id))
@@ -28,6 +28,9 @@ function appendGlanceBriefs({ platform, job, authorizedView, conversation, facts
       }
       if (ev?.mandate_id) briefMandateIds.add(ev.mandate_id);
       if (tension?.meta?.mandate_id) briefMandateIds.add(tension.meta.mandate_id);
+      if (ev?.roomId) briefRoomIds?.add(ev.roomId);
+      if (ev?.space?.kind === 'room' && ev.space.id) briefRoomIds?.add(ev.space.id);
+      if (tension?.room_id) briefRoomIds?.add(tension.room_id);
       const tensionRoomName = tension?.room_id ? (platform.store.get('rooms', tension.room_id)?.name || '') : '';
       const cleanMeta = tension?.meta && typeof tension.meta === 'object'
         ? (() => {
@@ -77,7 +80,7 @@ function appendGlanceBriefs({ platform, job, authorizedView, conversation, facts
   }
 }
 
-function appendMandates({ platform, job, authorizedView, sameRun, facts, roomId, briefMandateIds }) {
+function appendMandates({ platform, job, authorizedView, sameRun, facts, roomId, briefMandateIds, briefRoomIds }) {
   if (platform.cognitionStore?.listMandates) {
     try {
       const rawMandates = platform.cognitionStore.listMandates({ status: 'active' }).filter(m => {
@@ -85,8 +88,11 @@ function appendMandates({ platform, job, authorizedView, sameRun, facts, roomId,
           ? m.scope.rooms
           : (m.room_id ? [m.room_id] : []);
         if (!roomId) {
-          // In private bot space, only inject cross-room mandates or mandates explicitly referenced by current activation_brief!
-          return allowedRooms.length === 0 || briefMandateIds.has(m.id);
+          // In private bot space, inject cross-room mandates, explicitly referenced mandates,
+          // and mandates scoped to the triggering tension's origin room(s).
+          return allowedRooms.length === 0
+            || briefMandateIds.has(m.id)
+            || (briefRoomIds?.size > 0 && allowedRooms.some(rid => briefRoomIds.has(rid)));
         }
         return !allowedRooms.length || allowedRooms.includes(roomId);
       });
@@ -100,8 +106,8 @@ function appendMandates({ platform, job, authorizedView, sameRun, facts, roomId,
         allowed_actions: m.allowed_actions || [],
         forbidden_actions: m.forbidden_actions || [],
         resources: m.resources || {},
-        frequency_limit: m.frequency_limit || {},
-        duration_limit_minutes: m.duration_limit_minutes || 120,
+        frequency_limit: m.frequency_limit || null,
+        duration_limit_minutes: m.duration_limit_minutes || null,
         delivery_target: m.delivery_target || 'summon_hub',
         valid_until: m.valid_until || null,
         runs_used: m.usage_ledger?.total_runs || 0,
@@ -459,8 +465,9 @@ export function appendAttentionFacts({ platform, job, authorizedView, sameRun, i
   let activeTensionsRead = false;
   let activeTensionsEmpty = false;
   const briefMandateIds = new Set();
+  const briefRoomIds = new Set();
   if (isRoomConversation && platform.field) {
-    appendGlanceBriefs({ platform, job, authorizedView, conversation, facts, briefMandateIds });
+    appendGlanceBriefs({ platform, job, authorizedView, conversation, facts, briefMandateIds, briefRoomIds });
     const visibleTensions = platform.field.listTensions({
       actor: { kind: 'bot', id: conversation.bot_id },
       platform,
@@ -496,7 +503,7 @@ export function appendAttentionFacts({ platform, job, authorizedView, sameRun, i
         });
       }
     }
-    appendMandates({ platform, job, authorizedView, sameRun, facts, roomId, briefMandateIds });
+    appendMandates({ platform, job, authorizedView, sameRun, facts, roomId, briefMandateIds, briefRoomIds });
     const roomRec = roomId ? platform.store.get('rooms', roomId) : null;
     const roomPresentation = roomRec?.room_presentation || (roomRec?.id === 'summon-hub' ? 'companion' : 'work');
     const recentPulse = platform.field.readRecentPulse();

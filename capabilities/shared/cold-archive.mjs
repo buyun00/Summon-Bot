@@ -1,8 +1,10 @@
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { TRANSIENT_EVENT_TYPES } from '../platform/delivery-records.mjs';
 
 const DEFAULT_ARCHIVE_AGE_MS = 14 * 24 * 3600_000;
+const DEFAULT_TRANSIENT_EVENT_TTL_MS = 24 * 3600_000;
 const DEFAULT_MIN_PAYLOAD_BYTES = 4096;
 // Strictly terminal statuses ONLY: never include 'unknown' (calls.mjs still treats 'unknown' as pending/awaiting late receipt!).
 const TERMINAL_CALL_STATUS_SQL = "('completed','failed','cancelled','stopped','interrupted')";
@@ -192,6 +194,43 @@ export function archiveColdPlatformRecords(store, {
     }
   });
   return { archived, archivePath };
+}
+
+// Safely TTL-prune transient platform-events (call.receipt, work.tool, field.activate, etc.)
+// once they are older than maxAgeMs AND have no active platform-deliveries referencing them.
+export function pruneOldTransientEvents(store, {
+  maxAgeMs = DEFAULT_TRANSIENT_EVENT_TTL_MS,
+  batchLimit = 500,
+} = {}) {
+  if (!store?.db || store.closed) return { pruned: 0 };
+  const transientTypes = [...TRANSIENT_EVENT_TYPES];
+  if (!transientTypes.length) return { pruned: 0 };
+  const cutoffIso = new Date(Date.now() - Math.max(3600_000, Number(maxAgeMs) || DEFAULT_TRANSIENT_EVENT_TTL_MS)).toISOString();
+  const limit = Math.max(1, Math.min(2000, Math.floor(Number(batchLimit) || 500)));
+  const placeholders = transientTypes.map(() => '?').join(',');
+  const candidates = store.db.prepare(`
+    SELECT e.id
+    FROM records e
+    WHERE e.kind = 'platform-events'
+      AND e.updated_at < ?
+      AND json_extract(e.data, '$.type') IN (${placeholders})
+      AND NOT EXISTS (
+        SELECT 1 FROM records d
+        WHERE d.kind = 'platform-deliveries'
+          AND json_extract(d.data, '$.event_id') = e.id
+      )
+    ORDER BY e.updated_at ASC
+    LIMIT ?
+  `).all(cutoffIso, ...transientTypes, limit);
+  if (!candidates.length) return { pruned: 0 };
+  const del = store.db.prepare("DELETE FROM records WHERE kind='platform-events' AND id=?");
+  let pruned = 0;
+  store.transaction(() => {
+    for (const row of candidates) {
+      pruned += Number(del.run(row.id).changes || 0);
+    }
+  });
+  return { pruned };
 }
 
 // Archive a specific run's transcript_entries to sibling archive.sqlite before removing from hot DB.

@@ -1,6 +1,44 @@
 import { reject } from './contract.mjs';
 import { sessionRecords } from './execution-records.mjs';
 
+function verifyAutonomousContinuationMandate(executions, session, context, sessionRoomId) {
+  const isAutonomous = Boolean(
+    context?.origin?.execution_provenance === 'autonomous'
+    || context?.conversation?.space?.kind === 'bot',
+  );
+  if (!isAutonomous || session.access === 'read' || session.mandate_id) return;
+  const resolveWorkspacePath = refOrPath => {
+    if (!refOrPath || typeof refOrPath !== 'string') return null;
+    const hit = (executions.platform.workspaceRecords?.() || []).find(w => w && (w.id === refOrPath || w.name === refOrPath));
+    return hit?.path || null;
+  };
+  const roomsToTry = [...new Set([
+    sessionRoomId,
+    session.trigger_room_id,
+    context.origin?.trigger_room_id,
+    ...(Array.isArray(context.origin?.trigger_room_ids) ? context.origin.trigger_room_ids : []),
+  ].filter(Boolean))];
+  const candidates = roomsToTry.length ? roomsToTry : [null];
+  const activeMandates = executions.platform.cognitionStore?.listMandates?.({ status: 'active' }) || [];
+  const matched = activeMandates.some(m => {
+    if (m.scope?.experiment_only !== false) return false;
+    if (Array.isArray(m.forbidden_actions) && m.forbidden_actions.includes('modify_prod_project')) return false;
+    const reserved = executions.resources?.mandateReservedUsage?.(m.id) || { reserved_cost_usd: 0 };
+    return candidates.some(candRoomId => Boolean(executions.platform.cognitionStore?.checkMandateAuthority?.(m.id, {
+      action: null,
+      engineId: session.work_engine?.id || session.engine,
+      roomId: candRoomId,
+      workspaceId: session.workspace_ref?.id || null,
+      workspacePath: session.workspace?.path || null,
+      resolveWorkspacePath,
+      reservedCostUsd: reserved.reserved_cost_usd || 0,
+    })?.allowed));
+  });
+  if (!matched) {
+    reject('mandate_required', '后台自主触发续接写型会话必须具备有效的常驻授权（active mandate），请先起草委托或转交群聊由用户确认。', 403);
+  }
+}
+
 export function authorizeInput(executions, args, context, { target, kind, current, release_message_id }) {
   if (context.conversation?.kind === 'deep_engine' && !(target.kind === 'session' && current?.internal_deep_discuss === true && current?.access === 'read')) {
     reject('deep_engine_read_only', 'Deep-discussion runner can only submit input to read-only internal_deep_discuss sessions', 403);
@@ -33,13 +71,22 @@ export function authorizeInput(executions, args, context, { target, kind, curren
       if (current.experiment_id && (!exp || !['prepared', 'running'].includes(exp.status))) {
         reject('experiment_invalid_state', `关联实验 ${current.experiment_id} 已终止或不可用，禁止继续向会话提交输入。`, 409);
       }
+      const liveMandate = executions.platform.cognitionStore?.getMandate?.(current.mandate_id) || null;
+      const isExperimentScoped = Boolean(exp || (liveMandate && liveMandate.scope?.experiment_only !== false));
+      const resolveWorkspacePath = refOrPath => {
+        if (!refOrPath || typeof refOrPath !== 'string') return null;
+        const hit = (executions.platform.workspaceRecords?.() || []).find(w => w && (w.id === refOrPath || w.name === refOrPath));
+        return hit?.path || null;
+      };
       const reserved = executions.resources?.mandateReservedUsage?.(current.mandate_id) || { reserved_cost_usd: 0 };
       const mAuth = executions.platform.cognitionStore?.checkMandateAuthority?.(current.mandate_id, {
-        action: 'local_experiment',
+        action: isExperimentScoped ? 'local_experiment' : null,
         expectedVersion: current.mandate_version ?? exp?.mandate_version ?? null,
         engineId: current.work_engine?.id || current.engine,
-        roomId: exp?.room_id || sessionRoomId,
+        roomId: exp?.room_id || sessionRoomId || current.trigger_room_id || context.origin?.trigger_room_id || null,
+        workspaceId: current.workspace_ref?.id || null,
         workspacePath: current.workspace?.path || null,
+        resolveWorkspacePath,
         expectedExperimentWorkspace: exp?.isolation?.experiment_workspace || null,
         experimentId: current.experiment_id || null,
         reservedCostUsd: reserved.reserved_cost_usd || 0,
@@ -48,6 +95,8 @@ export function authorizeInput(executions, args, context, { target, kind, curren
       if (mAuth && !mAuth.allowed) {
         reject(mAuth.code || 'mandate_denied', `关联委托已不可用（${mAuth.reason}），禁止继续向会话提交输入。`, 403);
       }
+    } else if (kind !== 'reply') {
+      verifyAutonomousContinuationMandate(executions, current, context, sessionRoomId);
     }
     const linkedTask = current.task_id ? executions.platform.tasks?.get?.(current.task_id) : null;
     const liveGoalRevision = Number.isSafeInteger(linkedTask?.goal_revision)
@@ -154,13 +203,22 @@ function assertCurrentSession(executions, latest, { sessionRoomId, callStopEpoch
     if (latest.experiment_id && (!exp || !['prepared', 'running'].includes(exp.status))) {
       reject('experiment_invalid_state', `关联实验 ${latest.experiment_id} 已终止或不可用`, 409);
     }
+    const liveMandate = executions.platform.cognitionStore?.getMandate?.(latest.mandate_id) || null;
+    const isExperimentScoped = Boolean(exp || (liveMandate && liveMandate.scope?.experiment_only !== false));
+    const resolveWorkspacePath = refOrPath => {
+      if (!refOrPath || typeof refOrPath !== 'string') return null;
+      const hit = (executions.platform.workspaceRecords?.() || []).find(w => w && (w.id === refOrPath || w.name === refOrPath));
+      return hit?.path || null;
+    };
     const reserved = executions.resources?.mandateReservedUsage?.(latest.mandate_id) || { reserved_cost_usd: 0 };
     const mAuth = executions.platform.cognitionStore?.checkMandateAuthority?.(latest.mandate_id, {
-      action: 'local_experiment',
+      action: isExperimentScoped ? 'local_experiment' : null,
       expectedVersion: latest.mandate_version ?? exp?.mandate_version ?? null,
       engineId: latest.work_engine?.id || latest.engine,
-      roomId: exp?.room_id || sessionRoomId,
+      roomId: exp?.room_id || sessionRoomId || latest.trigger_room_id || null,
+      workspaceId: latest.workspace_ref?.id || null,
       workspacePath: latest.workspace?.path || null,
+      resolveWorkspacePath,
       expectedExperimentWorkspace: exp?.isolation?.experiment_workspace || null,
       experimentId: latest.experiment_id || null,
       reservedCostUsd: reserved.reserved_cost_usd || 0,

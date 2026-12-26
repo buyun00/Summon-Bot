@@ -5,6 +5,13 @@ import { modelError } from './connections.mjs';
 import { isVisionUnsupportedError } from '../../../capabilities/shared/vision-probe.mjs';
 import { reportedUsage } from './usage.mjs';
 import { providerUsage } from './provider-usage.mjs';
+import { parseRetryAfterMs } from './provider-queue.mjs';
+
+const QUOTA_ERROR_PATTERN = /insufficient_quota|quota[_\s-]?exceeded|billing|credit[s]?\s*(exhausted|insufficient|limit)|balance\s*(is\s*)?(insufficient|low|zero)|usage[_\s-]?limit|limit[_\s-]?reached|spending[_\s-]?limit|plan[_\s-]?limit|额度|余额不足/;
+
+export function isQuotaExhaustedErrorText(text) {
+  return QUOTA_ERROR_PATTERN.test(String(text || '').toLowerCase());
+}
 
 function readWirePayload(body, headers) {
   const compressed = headers.get('content-encoding')?.trim().toLowerCase() === 'zstd';
@@ -116,6 +123,9 @@ export function createFetch({ beforeFetch, nativeSearch, secrets, state, waitFor
       throw error;
     }
     state.record.httpStatus = response.status;
+    if (response.status === 429) {
+      state.retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'));
+    }
     waitFor('first-progress', firstProgressWaitMs);
     if (codex || !response.body || !response.headers.get('content-type')?.includes('text/event-stream')) return response;
     return observeResponseBody({ nativeSearch, state, responses, observeUsage, response });
@@ -138,9 +148,8 @@ export function createStreamLifecycle({ provider, model, signal, deadline, secre
   const decorateError = message => !message || signal.aborted || message.includes(model.id) ? message : `${message} [${state.failureTag}]`;
   const classifyProviderFault = (http, text) => {
     const lower = String(text || '').toLowerCase();
-    const quotaPattern = /insufficient_quota|quota[_\s-]?exceeded|billing|credit[s]?\s*(exhausted|insufficient|limit)|balance\s*(is\s*)?(insufficient|low|zero)|usage[_\s-]?limit|limit[_\s-]?reached|spending[_\s-]?limit|plan[_\s-]?limit|额度|余额不足/;
     const authPattern = /invalid[_\s-]?api[_\s-]?key|unauthorized|authentication|token.*(expired|invalid|revoked)|(expired|invalid|revoked)[\s_-]+(?:access[\s_-]+|refresh[\s_-]+|auth[\s_-]+|session[\s_-]+)?token|session[\s_-]+expired|re-?authenticate|重新登录|登录已过期|登录刷新失败|请先配置 api key|尚未.*登录/;
-    if (http === 402 || (http === 429 && quotaPattern.test(lower)) || (!http && quotaPattern.test(lower))) {
+    if (http === 402 || (http === 429 && QUOTA_ERROR_PATTERN.test(lower)) || (!http && QUOTA_ERROR_PATTERN.test(lower))) {
       return { code: 'quota_exhausted', http_status: http || null, connection_id: state.record?.connectionId || null };
     }
     if (http === 401 || http === 403 || (!http && authPattern.test(lower))) {

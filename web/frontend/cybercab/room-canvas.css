@@ -79,26 +79,26 @@ html.dark .msg-superseded-banner {
   background: var(--hover);
 }
 
-/* Quiet canvas/design operation message collapse */
-.chat-message.is-quiet-op {
+/* Compact canvas/design operation message collapse */
+.chat-message.is-compact-op {
   margin: 0 0 10px;
 }
-.chat-message.is-quiet-op .message-avatar-button,
-.chat-message.is-quiet-op .message-avatar,
-.chat-message.is-quiet-op .message-identity {
+.chat-message.is-compact-op .message-avatar-button,
+.chat-message.is-compact-op .message-avatar,
+.chat-message.is-compact-op .message-identity {
   display: none;
 }
-.chat-message.is-quiet-op .message-bubble {
+.chat-message.is-compact-op .message-bubble {
   background: transparent;
   border: 0;
   box-shadow: none;
   padding: 0;
 }
-.quiet-op-details {
+.compact-op-details {
   font-size: calc(12.5px * var(--ui-font-scale, 1));
   color: var(--muted);
 }
-.quiet-op-details summary {
+.compact-op-details summary {
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -108,7 +108,7 @@ html.dark .msg-superseded-banner {
   background: var(--hover);
   list-style: none;
 }
-.quiet-op-details[open] .quiet-op-body {
+.compact-op-details[open] .compact-op-body {
   margin-top: 6px;
   padding: 8px 12px;
   border-radius: 10px;

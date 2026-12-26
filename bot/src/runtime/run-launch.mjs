@@ -174,6 +174,17 @@ export class RunLauncher {
       const pendingForRun = () => inbox.pending().filter(route => route.run_id === run.id);
       const canProcess = route => this.ledger.routeReady(inbox, route);
       const pendingNow = pendingForRun().filter(canProcess);
+      // Never wake the model with zero resolvable ready events on a resumed waiting run
+      // (defense-in-depth against empty-input spin loops if all routes were cancelled/dangling).
+      if (!pendingNow.length && !storedOutcome && run.state === 'waiting') {
+        const liveRun = inbox.run(run.id);
+        const nextState = inbox.hasOpenWaits(run.id) ? 'waiting' : (liveRun?.result ? 'completed' : 'stopped');
+        inbox.putRun({ id: run.id, state: nextState });
+        if (nextState === 'completed' || nextState === 'stopped') {
+          inbox.cleanupTerminalRun(conversation.id, run.id);
+        }
+        return;
+      }
       const startView = job.view();
       const restored = storedOutcome && pendingNow.every(route => storedOutcome.eventIds.includes(route.event_id)) &&
         runContext.canRetainAuthorizationView(inbox.run(run.id).model_outcome_uses_view, startView.view_revision) ? storedOutcome : null;

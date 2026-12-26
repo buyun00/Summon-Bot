@@ -74,6 +74,8 @@ export function isCodeVarReference(raw) {
   return false;
 }
 
+const CLOSED_LITERAL_PREFIX_RE = /^(['"])[^'"]*[:=]\1$/;
+
 function freezeVaultHandles(input) {
   if (typeof input !== 'string' || !input.includes('{{vault:')) {
     return { text: input, handles: null };
@@ -120,12 +122,12 @@ function scrubPatterns(input) {
   });
 
   text = text.replace(AUTH_ASSIGN_RE, (full, prefix, scheme, value) => {
-    if (!value || value.length < 6 || isCodeVarReference(value)) return full;
+    if (CLOSED_LITERAL_PREFIX_RE.test(prefix) || !value || value.length < 6 || isCodeVarReference(value)) return full;
     return `${prefix}${scheme ? `${scheme} ` : ''}[redacted]`;
   });
 
   text = text.replace(SECRET_ASSIGN_RE, (full, prefix, value) => {
-    if (!value || value.length < 6 || isCodeVarReference(value)) return full;
+    if (CLOSED_LITERAL_PREFIX_RE.test(prefix) || !value || value.length < 6 || isCodeVarReference(value)) return full;
     return `${prefix}[redacted]`;
   });
 

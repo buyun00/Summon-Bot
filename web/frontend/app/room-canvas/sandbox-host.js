@@ -380,7 +380,7 @@ export const canvasActions = {
         text: pending.text,
         mentions: [pending.targetBotId],
         directed: true,
-        quiet: pending.quiet,
+        compact: pending.compact,
         clientId: newClientId(),
       };
       const res = await api(roomPath(room.id) + '/messages', 'POST', payload, { nodeId: pending.nodeId, clientId: payload.clientId });
@@ -439,7 +439,7 @@ export const canvasActions = {
       targetBotId: pending.targetBotId,
       targetName: pending.targetName,
       directed: true,
-      quiet: pending.quiet,
+      compact: pending.compact,
       savedDraft,
     };
     ui.drafts[ck] = pending.text;

@@ -101,7 +101,7 @@ function renderTensions(tensions) {
 }
 
 function renderMandates(mandates) {
-  const mandateStatusLabel = status => ({ draft: '待确认', active: '生效中', paused: '已暂停', revoked: '已撤销', expired: '已过期' }[status] || status || '未知');
+  const mandateStatusLabel = status => ({ draft: '待确认', active: '生效中', paused: '已暂停', revoked: '已撤销', expired: '已过期', superseded: '已替代' }[status] || status || '未知');
   return `<section class="field-section">
     <div class="field-section-head">
       <h3>常驻自主授权 · Mandates（${mandates.length}）</h3>
@@ -119,9 +119,13 @@ function renderMandates(mandates) {
         const summaryText = item.summary || item.goal_summary || item.scope_summary || '';
         const expiryIso = item.valid_until || item.expires_at || null;
         const maxCost = Number(item.resources?.max_cost_usd ?? 0);
-        const freqText = item.frequency_limit
-          ? `每 ${item.frequency_limit.period_hours || 168}h 最多 ${item.frequency_limit.max_per_period || 1} 次 · 单次≤${item.duration_limit_minutes || 120}m`
-          : '';
+        const freqParts = [
+          item.frequency_limit && item.frequency_limit.max_per_period
+            ? `每 ${item.frequency_limit.period_hours || 168}h 最多 ${item.frequency_limit.max_per_period} 次`
+            : '不限频',
+          item.duration_limit_minutes ? `单次≤${item.duration_limit_minutes}m` : '不限时',
+        ];
+        const freqText = freqParts.join(' · ');
         const costText = maxCost > 0
           ? `预算上限 $${maxCost.toFixed(2)}（已用 $${Number(ledger.total_cost_usd || 0).toFixed(4)}）`
           : '禁止额外付费';
@@ -134,7 +138,7 @@ function renderMandates(mandates) {
         const termsLine = [
           allowedText,
           forbiddenText,
-          item.scope?.experiment_only !== false ? '仅限隔离实验目录' : '',
+          item.scope?.experiment_only !== false ? '仅限隔离实验目录' : '允许授权工作区',
           item.delivery_target ? `交付至：${item.delivery_target}` : '',
         ].filter(Boolean).join(' · ');
         return `<article class="field-card">
@@ -150,7 +154,7 @@ function renderMandates(mandates) {
             <span>已执行 ${Number(ledger.total_runs) || 0} 次 · ${Number(ledger.total_minutes) || 0} 分钟</span>
             ${freqText ? `<span>${esc(freqText)}</span>` : ''}
             <span>${esc(costText)}</span>
-            ${expiryIso ? `<span>到期 ${esc(formatTime(expiryIso, true))}</span>` : ''}
+            ${expiryIso ? `<span>到期 ${esc(formatTime(expiryIso, true))}</span>` : '<span>长期有效</span>'}
           </div>
           <div class="field-card-actions">
             ${canConfirm ? `<button type="button" class="primary-button small-button" data-action="mandate-action" data-id="${esc(item.id)}" data-version="${esc(item.version ?? 1)}" data-mandate-action="confirm">确认授权</button>` : ''}

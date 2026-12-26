@@ -274,7 +274,7 @@ export function rowMessage(row, userName) {
   const { id, roomId, senderId, senderName, content, details, createdAt, clientId, replyTo, replyAuthorId, callId,
     forSessionId, originMessageId, taskId, awaitingReply, prompt, promptResponse, promptAnswer, card, excludeFromContext,
     roomKickoff, handoffSourceRoomId, detachedFromMessageId, foldedIntoRoomId,
-    presentation, supersedes, correctionNote, directed, quiet, canvasDesign, delegatedBy,
+    presentation, supersedes, correctionNote, directed, compact, canvasDesign, delegatedBy,
     delivery_meta, delivery_metas } = message;
   const author = message.author ?? message.source ?? identity(senderId);
   const resolvedSenderName = senderId === 'user'
@@ -302,7 +302,7 @@ export function rowMessage(row, userName) {
     ...(supersedes ? { supersedes } : {}),
     ...(correctionNote ? { correctionNote } : {}),
     ...(directed ? { directed: true } : {}),
-    ...(quiet ? { quiet: true } : {}),
+    ...(compact ? { compact: true } : {}),
     ...(canvasDesign ? { canvasDesign: true } : {}),
     ...(delegatedBy ? { delegatedBy } : {}),
     ...(awaitingReply ? { awaitingReply: true } : {}),
@@ -329,7 +329,7 @@ export function messageEvent(message) {
     ...(message.supersedes ? { supersedes: message.supersedes } : {}),
     ...(message.correctionNote ? { correction_note: message.correctionNote } : {}),
     ...(message.directed ? { directed: true } : {}),
-    ...(message.quiet ? { quiet: true } : {}),
+    ...(message.compact ? { compact: true } : {}),
     ...(message.canvasDesign ? { canvas_design: true } : {}),
     ...(message.delegatedBy ? { delegated_by: message.delegatedBy } : {}),
     ...(message.awaitingReply ? { awaiting_reply: true } : {}),

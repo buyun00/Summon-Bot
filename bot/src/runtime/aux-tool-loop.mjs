@@ -9,7 +9,7 @@ import { terminal } from '../../../capabilities/platform/execution-records.mjs';
 import { buildSafeEnv, hostCredentialPaths } from '../../../capabilities/services/exec-environment.mjs';
 import { buildWindowsPowerShellLaunch, invalidateWindowsPowerShellCache, parseWindowsPowerShellCommand } from '../../../capabilities/services/exec-shell.mjs';
 import { createPathAccess, pathWithin } from '../capabilities/file-policy.mjs';
-import { toolObservation, toolObservationLimitFor } from '../context/projection.mjs';
+import { contextTokens, toolObservation, toolObservationLimitFor } from '../context/projection.mjs';
 import { terminateTree } from './process-tools.mjs';
 
 const AUX_EXEC_TIMEOUT_MS = 90_000;
@@ -690,6 +690,64 @@ function appendAuxiliaryObservation({ messages, executedToolCallIds, part, callI
   });
 }
 
+// Lossless mid-loop context protection: when an auxiliary tool loop grows past the high-water
+// token budget, spill older inline toolResult payloads to readable files and keep exact file handles
+// (zero silent truncation; latest tool results remain inline for immediate reasoning).
+function foldAuxiliaryToolResultsIfNeeded({ messages, initialCount, model, spillDir }) {
+  if (!spillDir || !Array.isArray(messages) || messages.length <= initialCount + 2) return 0;
+  const ctxWindow = Number(model?.contextWindow) || 128_000;
+  const highWater = Math.min(140_000, Math.max(8_000, Math.floor(ctxWindow * 0.65)));
+  let currentTokens = contextTokens(messages);
+  if (currentTokens <= highWater) return 0;
+  const targetTokens = Math.floor(highWater * 0.8);
+  // Preserve the latest 2 complete assistant tool-call turns (all their parallel toolResults) inline.
+  let seenAssistantTurns = 0;
+  let foldLimit = initialCount;
+  for (let i = messages.length - 1; i >= initialCount; i--) {
+    if (messages[i]?.role === 'assistant') {
+      seenAssistantTurns++;
+      if (seenAssistantTurns >= 2) {
+        foldLimit = i;
+        break;
+      }
+    }
+  }
+  let folded = 0;
+  for (let i = initialCount; i < foldLimit && currentTokens > targetTokens; i++) {
+    const msg = messages[i];
+    if (!msg || msg.role !== 'toolResult' || !Array.isArray(msg.content)) continue;
+    if (msg.content.some(part => part?.type === 'image')) continue;
+    const raw = msg.content
+      .filter(part => part?.type === 'text' && typeof part.text === 'string')
+      .map(part => part.text)
+      .join('\n');
+    if (raw.length < 1600 || raw.includes('"folded_to_file"')) continue;
+    let filePath = null;
+    try {
+      mkdirSync(spillDir, { recursive: true });
+      filePath = join(spillDir, `aux-fold-${randomUUID().slice(0, 12)}.txt`);
+      writeFileSync(filePath, raw, 'utf8');
+    } catch {
+      filePath = null;
+    }
+    if (!filePath) continue;
+    const pointer = JSON.stringify({
+      folded_to_file: filePath,
+      tool_name: msg.toolName || 'tool',
+      total_chars: raw.length,
+      total_lines: countLines(raw),
+      note: '较早步骤的工具输出已完整落盘，如需复核原文请用 summon_read 读取该文件。',
+    });
+    messages[i] = {
+      ...msg,
+      content: [{ type: 'text', text: pointer }],
+    };
+    folded++;
+    currentTokens = contextTokens(messages);
+  }
+  return folded;
+}
+
 function requestFinalAnswer(model, streamOptions, provider, messages) {
   messages.push({
     role: 'user',
@@ -845,6 +903,7 @@ export async function runAuxModelWithTools({
           obsLimit, spillDir, part });
         appendAuxiliaryObservation({ messages, executedToolCallIds, part, callId, obs });
       }
+      foldAuxiliaryToolResultsIfNeeded({ messages, initialCount, model, spillDir });
 
       appendAuxiliaryCheckpoint({ budgetHint, messages, toolCallsUsed, ...usage, maxTurns, reflectEvery, step });
     }
