@@ -1,0 +1,57 @@
+name: Publish regional Hubs
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'relay/src/**'
+      - 'relay/package.json'
+      - 'web/backend/release-meta.mjs'
+      - 'web/backend/frontend-assets.mjs'
+      - 'web/frontend/**'
+      - '.github/workflows/regional-hubs.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-hubs
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Package standalone relay
+        run: |
+          npm install --prefix relay --ignore-scripts --no-audit --no-fund --omit=dev --no-package-lock
+          tar -czf "$RUNNER_TEMP/publish.tar.gz" relay/src relay/package.json relay/node_modules web/backend/release-meta.mjs web/backend/frontend-assets.mjs web/frontend
+      - name: Deploy via command-restricted keys
+        env:
+          OSAKA: ${{ secrets.SUMMON_PUBLISH_GLOBAL }}
+          MAINLAND: ${{ secrets.SUMMON_PUBLISH_CN }}
+        shell: python
+        run: |
+          import json, os, pathlib, subprocess, tempfile
+          targets = [(name, json.loads(os.environ.pop(name))) for name in ('OSAKA','MAINLAND')]
+          for name, target in targets:
+              print('Deploying to', name, flush=True)
+              with tempfile.TemporaryDirectory() as folder:
+                  key = pathlib.Path(folder) / 'deploy'
+                  key.write_text(target['key'])
+                  key.chmod(0o600)
+                  known = pathlib.Path(folder) / 'known_hosts'
+                  known.write_text(target['known'] + '\n')
+                  with open(os.path.join(os.environ['RUNNER_TEMP'], 'publish.tar.gz'), 'rb') as package:
+                      subprocess.run(['ssh','-F','/dev/null','-T','-i',str(key),
+                          '-o','BatchMode=yes','-o','IdentitiesOnly=yes','-o','ConnectTimeout=20',
+                          '-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile='+str(known),
+                          'root@'+target['host'],'publish'], stdin=package, check=True, timeout=240)
