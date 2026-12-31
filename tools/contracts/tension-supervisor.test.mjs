@@ -159,6 +159,32 @@ test('time watches stay quiet while the room waits solely on the user', t => {
   assert.equal(pending().some(item => item.kind === 'watch_time_due'), false);
 });
 
+test('periodic check enqueues room-wide alongside unrelated pending triggers without binding to task 0', t => {
+  const { service, create, pending, store } = setup(t);
+  const first = create({ title: 'First', intent: 'execute' });
+  const second = create({ title: 'Second', intent: 'execute' });
+  service.enqueueTrigger('r', { kind: 'watch_time_due', anchor: 'watch_time:w1', task_id: first.id, goal_revision: 1 });
+  const dueMs = Date.now() + 30 * 60_000;
+  service.tick(dueMs);
+  const periodic = pending().filter(item => item.kind === 'periodic_stagnation_check');
+  assert.equal(periodic.length, 1);
+  assert.equal(periodic[0].anchor, 'stagnation:r');
+  assert.equal(periodic[0].task_id, undefined);
+  assert.equal(periodic[0].goal_revision, undefined);
+  assert.equal(pending().some(item => item.kind === 'watch_time_due'), true);
+  // Subsequent ticks deduplicate the already queued periodic trigger.
+  service.tick(dueMs + 60_000);
+  assert.equal(pending().filter(item => item.kind === 'periodic_stagnation_check').length, 1);
+  // Stopping one of two tasks keeps the room-wide periodic trigger; stopping the last task prunes it and goes dormant.
+  store.save('room-tasks', { id: first.id, status: 'cancelled' });
+  service.onTaskStopped('r', first.id);
+  assert.equal(pending().filter(item => item.kind === 'periodic_stagnation_check').length, 1);
+  store.save('room-tasks', { id: second.id, status: 'cancelled' });
+  service.onTaskStopped('r', second.id);
+  assert.equal(pending().filter(item => item.kind === 'periodic_stagnation_check').length, 0);
+  assert.equal(service.getRecord('r').status, 'dormant');
+});
+
 test('a displayed return digest for the previous goal never hides the next revision', t => {
   const { platform, results } = setup(t);
   platform.cognitionStore = results;

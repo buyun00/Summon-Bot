@@ -173,6 +173,7 @@ export class TensionSupervisorService {
       ...(trigger.go_dormant_after ? { go_dormant_after: true } : {}),
       ...(trigger.decision_id ? { decision_id: trigger.decision_id } : {}),
       ...(trigger.text_file ? { text_file: trigger.text_file, text_total_chars: trigger.text_total_chars } : {}),
+      ...(trigger.from_periodic ? { from_periodic: true } : {}),
       ...(Number.isSafeInteger(trigger.recheck_count) ? { recheck_count: trigger.recheck_count } : {}),
       ...(trigger.urgent || urgent ? { urgent: true } : {}),
       summary: typeof trigger.summary === 'string' ? trigger.summary.trim() : '',
@@ -199,7 +200,7 @@ export class TensionSupervisorService {
       const keep = [];
       const routine = [];
       for (const item of nextPending) {
-        if (item.state === 'in_flight' || item.from_hub || item.watch_id || item.watch_ids?.length || item.kind === 'route_kickoff' || item.kind === 'normal_completion_audit') {
+        if (item.state === 'in_flight' || item.from_hub || item.watch_id || item.watch_ids?.length || item.kind === 'route_kickoff' || item.kind === 'normal_completion_audit' || item.kind === 'periodic_stagnation_check') {
           keep.push(item);
         } else {
           routine.push(item);
@@ -760,18 +761,24 @@ export class TensionSupervisorService {
   }
 
   // Single-task cancellation: cancel ONLY watches/triggers bound to this taskId; leave sibling tasks untouched!
+  // If no actionable execute tasks remain (and not manually forced on), also prune unbound room-wide periodic triggers.
   onTaskStopped(roomId, taskId) {
     if (!roomId || !taskId) return;
     this.cancelRoomWatches(roomId, 'task_cancelled', { taskId });
     const rec = this.getRecord(roomId);
     if (!rec) return;
-    const nextPending = (rec.pending_triggers || []).filter(t => t && t.task_id !== taskId);
     const remainingActive = (this.platform.tasks?.rawForRoom?.(roomId) || [])
       .filter(t => t && t.id !== taskId && t.intent === 'execute' && ['active', 'waiting'].includes(t.status));
+    const dropRoomPeriodic = remainingActive.length === 0 && rec.manual_override !== 'on';
+    const nextPending = (rec.pending_triggers || []).filter(t => {
+      if (!t || t.task_id === taskId) return false;
+      if (dropRoomPeriodic && (t.kind === 'periodic_stagnation_check' || t.kind === 'scheduled_checkpoint')) return false;
+      return true;
+    });
     this.store.save(supervisorRecords, {
       id: roomId,
       pending_triggers: nextPending,
-      ...(remainingActive.length === 0 && rec.manual_override !== 'on'
+      ...(dropRoomPeriodic
         ? { status: 'dormant', next_check_at: null, next_check_reason: null }
         : {}),
       updated_at: new Date().toISOString(),
@@ -1364,8 +1371,10 @@ export class TensionSupervisorService {
         }
       }
 
-      // Independent periodic stagnation check: counted from last_periodic_check_at (never reset by unrelated triggers
-      // or masked by activity heartbeats/side-stage handoffs). Rooms waiting solely on user remain quiet.
+      // Independent room-wide periodic check: counted from last_periodic_check_at (snapshot capture time of
+      // the previous committed global review). Deduplicates only against queued/in-flight periodic checks so
+      // other pending triggers or running focused reviews never swallow or delay it; rooms waiting solely on
+      // user remain quiet.
       const liveRec = this.getRecord(roomId) || rec;
       if (liveRec.status === 'active') {
         const liveExecuteTasks = (this.platform.tasks?.rawForRoom?.(roomId) || [])
@@ -1377,9 +1386,10 @@ export class TensionSupervisorService {
           const lastPeriodicMs = parseIsoMs(liveRec.last_periodic_check_at)
             || parseIsoMs(liveRec.activated_at)
             || parseIsoMs(liveRec.last_review_at);
-          const hasPendingOrActive = (liveRec.pending_triggers || []).some(Boolean)
-            || Boolean(this.platform.runtime?.tensionSupervisor?.isRoomBusy?.(roomId));
-          if (lastPeriodicMs > 0 && (nowMs - lastPeriodicMs) >= STAGNATION_CHECK_INTERVAL_MS && !hasPendingOrActive) {
+          const hasPeriodicQueuedOrInFlight = (liveRec.pending_triggers || []).some(t =>
+            t && (t.kind === 'periodic_stagnation_check' || t.anchor === `stagnation:${roomId}`),
+          );
+          if (lastPeriodicMs > 0 && (nowMs - lastPeriodicMs) >= STAGNATION_CHECK_INTERVAL_MS && !hasPeriodicQueuedOrInFlight) {
             const liveSessions = (this.platform.executions?.liveSessions?.() || []).filter(s =>
               !s.authority_revoked && s.control?.state === 'active' && LIVE_SESSION_STATUSES.has(s.status)
               && (s.origin_room?.id === roomId || (s.space?.kind === 'room' && s.space.id === roomId)),
@@ -1389,9 +1399,7 @@ export class TensionSupervisorService {
             this.enqueueTrigger(roomId, {
               kind: 'periodic_stagnation_check',
               anchor: `stagnation:${roomId}`,
-              task_id: liveExecuteTasks[0].id,
-              goal_revision: liveExecuteTasks[0].goal_revision || 1,
-              summary: `距上次独立周期巡检已过 ${Math.round((nowMs - lastPeriodicMs) / 60_000)} 分钟（活跃目标 ${liveExecuteTasks.length} 个、在跑会话 ${liveSessions.length} 路、在忙成员 ${busyBotCount}/${nonUserMembers.length}），请从用户最终目标出发独立重评核心能力进展与下步排期。`,
+              summary: `距上次独立全局周期巡检已过 ${Math.round((nowMs - lastPeriodicMs) / 60_000)} 分钟（活跃目标 ${liveExecuteTasks.length} 个、在跑会话 ${liveSessions.length} 路、在忙成员 ${busyBotCount}/${nonUserMembers.length}），请对比窗口内实际投入与各阶段成果停滞，评估维持当前派工与并行/改派方案的取舍。`,
             }, { activate: true });
           }
         }

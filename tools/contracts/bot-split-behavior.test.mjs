@@ -192,6 +192,268 @@ for (const changed of [false, true]) {
   });
 }
 
+test('focused reviews preserve last_periodic_check_at, last_periodic_summary, and omitted open_concerns while tailoring snapshot', async t => {
+  const baseMs = Date.parse('2026-12-31T05:35:00.000Z');
+  const task = {
+    id: 'goal', room_id: 'r', intent: 'execute', status: 'active', goal_revision: 1, title: 'Refactor',
+    steps: [{ id: 's2', title: 'Memory', status: 'pending', owner: null, note: 'internal note' }],
+  };
+  let nextReply = {
+    verdict: 'ok',
+    ledger_summary: 'Global allocation: evaluate parallel node work',
+    open_concerns: ['memory gap'],
+    resolved_concerns: ['old ui nit'],
+  };
+  const { service, platform, runtime, review } = supervisorFixture(t, {});
+  t.mock.timers.setTime(baseMs);
+  platform.tasks = { get: id => (id === task.id ? task : null), rawForRoom: () => [task] };
+  const capturedDeltas = [];
+  runtime.reply = args => {
+    const rawText = args.messages.at(-1)?.content?.[0]?.text || '{}';
+    capturedDeltas.push(JSON.parse(rawText));
+    // Simulate 60s model thinking time before commit.
+    t.mock.timers.tick(60_000);
+    return { message: { stopReason: 'stop' }, text: JSON.stringify(nextReply), totalTokens: 13 };
+  };
+  service.registerWatch('r', {
+    key: 'ui-future', kind: 'time', task_id: task.id, goal_revision: 1,
+    next_check_at: new Date(baseMs + 30 * 60_000).toISOString(), reason: 'UI details', expected_outcome: 'Aligned UI',
+  });
+  service.enqueueTrigger('r', { kind: 'periodic_stagnation_check', anchor: 'stagnation:r' });
+  await review();
+
+  const afterPeriodic = service.getRecord('r');
+  // last_periodic_check_at records snapshot capture time (05:35:00), not completion time (05:36:00).
+  assert.equal(afterPeriodic.last_periodic_check_at, new Date(baseMs).toISOString());
+  assert.equal(afterPeriodic.ledger.last_periodic_summary, 'Global allocation: evaluate parallel node work');
+  assert.deepEqual(afterPeriodic.ledger.open_concerns, ['memory gap']);
+  // Pure periodic snapshot collapses future watches and omits step notes.
+  assert.equal(capturedDeltas[0].review_scope, 'global_periodic');
+  assert.equal(capturedDeltas[0].tasks[0].steps[0].note, undefined);
+  assert.deepEqual(capturedDeltas[0].open_watches, [{
+    id: capturedDeltas[0].open_watches[0].id,
+    key: 'ui-future',
+    next_check_at: new Date(baseMs + 30 * 60_000).toISOString(),
+  }]);
+
+  // Focused review omits open_concerns and writes its own summary; global state must stay intact.
+  nextReply = { verdict: 'ok', ledger_summary: 'Focused UI check passed' };
+  service.enqueueTrigger('r', { kind: 'watch_time_due', anchor: 'watch_time:ui', task_id: task.id, goal_revision: 1 });
+  await review();
+
+  const afterFocused = service.getRecord('r');
+  assert.equal(afterFocused.last_periodic_check_at, new Date(baseMs).toISOString());
+  assert.equal(afterFocused.ledger.last_periodic_summary, 'Global allocation: evaluate parallel node work');
+  assert.equal(afterFocused.ledger.summary, 'Focused UI check passed');
+  assert.deepEqual(afterFocused.ledger.open_concerns, ['memory gap']);
+  assert.equal(capturedDeltas[1].review_scope, 'focused_review');
+  assert.equal(capturedDeltas[1].window_execution_summary, undefined);
+  assert.equal(capturedDeltas[1].dossier.recent_resolved_concerns, undefined);
+
+  // Next review is a combined batch (periodic + focused watch_time_due): must stay clean (no step notes, no focused summary, future watches collapsed).
+  nextReply = { verdict: 'ok' };
+  service.enqueueTrigger('r', { kind: 'periodic_stagnation_check', anchor: 'stagnation:r' });
+  service.enqueueTrigger('r', { kind: 'watch_time_due', anchor: 'watch_time:due_now', task_id: task.id, goal_revision: 1, expected_outcome: 'Due item' });
+  await review();
+  assert.equal(capturedDeltas[2].review_scope, 'combined_global_and_focused');
+  assert.equal(capturedDeltas[2].dossier.last_periodic_summary, 'Global allocation: evaluate parallel node work');
+  assert.equal(capturedDeltas[2].dossier.summary, undefined);
+  assert.equal(capturedDeltas[2].dossier.recent_resolved_concerns, undefined);
+  assert.equal(capturedDeltas[2].tasks[0].steps[0].note, undefined);
+  assert.equal(capturedDeltas[2].open_watches[0].reason, undefined);
+  assert.ok(capturedDeltas[2].window_execution_summary);
+  assert.equal(service.getRecord('r').ledger.last_periodic_summary, 'Global allocation: evaluate parallel node work');
+});
+
+test('per-stage outcomes advance monotonically and window summary captures clipped crossing and mid-analysis ops', async t => {
+  const startMs = Date.parse('2026-12-31T05:10:00.000Z');
+  const snap1Ms = Date.parse('2026-12-31T05:35:00.000Z');
+  const task = {
+    id: 'goal', room_id: 'r', intent: 'execute', status: 'active', goal_revision: 1, title: 'Refactor',
+    steps: [
+      { id: 's2', title: 'Memory', status: 'pending', owner: null },
+      { id: 's4', title: 'Client', status: 'in_progress', owner: 'client' },
+    ],
+  };
+  let nextReply = {
+    verdict: 'ok',
+    main_outcome_updates: [{ task_id: 'goal', step_id: 's4', outcome: 'Stage 4 build delivered', source: 'm_new' }],
+  };
+  const { service, platform, runtime, store, review } = supervisorFixture(t, {});
+  t.mock.timers.setTime(snap1Ms);
+  platform.tasks = { get: id => (id === task.id ? task : null), rawForRoom: () => [task] };
+  platform.actorLabel = id => id;
+  store.save('messages', { id: 'm_old', roomId: 'r', senderId: 'client', createdAt: '2026-12-31T05:00:00.000Z', content: 'old' });
+  store.save('messages', { id: 'm_new', roomId: 'r', senderId: 'client', createdAt: '2026-12-31T05:30:00.000Z', content: 'new' });
+  // Previous periodic snapshot at 05:10:00
+  store.save('tension-supervisors', { ...service.ensureRecord('r'), status: 'active', last_periodic_check_at: new Date(startMs).toISOString() });
+  // Crossing write op (05:05-05:20 => 10 min inside [05:10, 05:35)) and read op (05:25-05:28 => 3 min)
+  store.save('platform-sessions', { id: 'sess_w', origin_room: { id: 'r' }, task_id: 'goal', access: 'write', execution_actor: { id: 'client' }, work_summary: 'Fix auth' });
+  store.save('platform-sessions', { id: 'sess_r', origin_room: { id: 'r' }, task_id: 'goal', access: 'read', execution_actor: { id: 'reviewer' }, work_summary: 'Audit' });
+  store.save('session-operations', { id: 'op1', session_id: 'sess_w', status: 'completed', started_at: '2026-12-31T05:05:00.000Z', finished_at: '2026-12-31T05:20:00.000Z' });
+  store.save('session-operations', { id: 'op2', session_id: 'sess_r', status: 'completed', started_at: '2026-12-31T05:25:00.000Z', finished_at: '2026-12-31T05:28:00.000Z' });
+
+  const capturedDeltas = [];
+  runtime.reply = args => {
+    capturedDeltas.push(JSON.parse(args.messages.at(-1)?.content?.[0]?.text || '{}'));
+    // Simulate an op that starts and finishes during model analysis (05:35:10 - 05:35:50) before commit at 05:36:00.
+    if (capturedDeltas.length === 1) {
+      store.save('platform-sessions', { id: 'sess_mid', origin_room: { id: 'r' }, task_id: 'goal', access: 'write', execution_actor: { id: 'node' }, work_summary: 'Node fix' });
+      store.save('session-operations', { id: 'op_mid', session_id: 'sess_mid', status: 'completed', started_at: '2026-12-31T05:35:10.000Z', finished_at: '2026-12-31T05:35:50.000Z' });
+      t.mock.timers.tick(60_000);
+    }
+    return { message: { stopReason: 'stop' }, text: JSON.stringify(nextReply), totalTokens: 13 };
+  };
+
+  service.enqueueTrigger('r', { kind: 'periodic_stagnation_check', anchor: 'stagnation:r' });
+  await review();
+
+  const win1 = capturedDeltas[0].window_execution_summary;
+  assert.equal(win1.window_start, '2026-12-31T05:10:00.000Z');
+  assert.equal(win1.window_end, '2026-12-31T05:35:00.000Z');
+  assert.deepEqual(win1.items.map(i => [i.bot_id, i.access, i.observed_minutes]), [
+    ['client', 'write', 10],
+    ['reviewer', 'read', 3],
+  ]);
+
+  const rec1 = service.getRecord('r');
+  assert.equal(rec1.ledger.step_outcomes['goal:s4'].at, '2026-12-31T05:30:00.000Z');
+  assert.equal(rec1.ledger.step_outcomes['goal:s2'], undefined);
+
+  // Next review attempts to regress s4 with older (m_old) and undated evidence; both must be rejected.
+  t.mock.timers.tick(24 * 60_000); // 06:00:00
+  nextReply = {
+    verdict: 'ok',
+    main_outcome_updates: [
+      { task_id: 'goal', step_id: 's4', outcome: 'Older evidence', source: 'm_old' },
+      { task_id: 'goal', step_id: 's4', outcome: 'Undated evidence', source: 'no-such-msg' },
+    ],
+  };
+  service.enqueueTrigger('r', { kind: 'periodic_stagnation_check', anchor: 'stagnation:r' });
+  await review();
+
+  // Mid-analysis op (05:35:10-05:35:50) appears in window 2 starting at 05:35:00!
+  const win2 = capturedDeltas[1].window_execution_summary;
+  assert.equal(win2.window_start, '2026-12-31T05:35:00.000Z');
+  assert.deepEqual(win2.items.map(i => [i.bot_id, i.access, i.ops_count]), [['node', 'write', 1]]);
+  // Snapshot shows s4's known outcome and s2 still unknown; regression attempts did not overwrite s4.
+  assert.equal(capturedDeltas[1].tasks[0].steps.find(s => s.id === 's2').last_outcome, 'unknown');
+  assert.equal(capturedDeltas[1].tasks[0].steps.find(s => s.id === 's4').last_outcome.at, '2026-12-31T05:30:00.000Z');
+  assert.equal(service.getRecord('r').ledger.step_outcomes['goal:s4'].at, '2026-12-31T05:30:00.000Z');
+  assert.equal(service.getRecord('r').ledger.step_outcomes['goal:s4'].source, 'm_new');
+});
+
+for (const relevantChange of [false, true]) {
+  test('pre-send dispatch recheck defers stale advice and protects global summary only on relevant changes, relevant=' + relevantChange, async t => {
+    const baseMs = Date.parse('2026-12-31T05:35:00.000Z');
+    const task = {
+      id: 'goal', room_id: 'r', intent: 'execute', status: 'active', goal_revision: 1, title: 'Refactor',
+      steps: [
+        { id: 's2', title: 'Memory', status: 'pending', owner: null },
+        { id: 's3', title: 'Image', status: 'pending', owner: null },
+        { id: 's4', title: 'Client', status: 'in_progress', owner: 'client' },
+      ],
+    };
+    const liveSessions = [
+      { id: 's_client_1', origin_room: { id: 'r' }, task_id: 'goal', access: 'write', status: 'running', control: { state: 'active' }, execution_actor: { id: 'client' }, latest_call_id: 'c1' },
+    ];
+    let nextReply = {
+      verdict: 'correct',
+      ledger_summary: 'Stale global judgment: s2 has no owner yet',
+      lead_advice: { task_id: 'goal', step_id: 's2', problem_key: 'mem', text: 'Start node engineer on s2 in parallel.' },
+    };
+    const { service, platform, runtime, store, review } = supervisorFixture(t, {});
+    t.mock.timers.setTime(baseMs);
+    store.save('rooms', { ...room, members: ['b', 'client', 'node', 'image_eng'], lead_bot_id: 'b' });
+    store.save('platform-bots', { id: 'b', name: 'Lead', enabled: true });
+    store.save('tension-supervisors', {
+      ...service.ensureRecord('r'),
+      status: 'active',
+      ledger: { last_periodic_summary: 'Previous valid global judgment' },
+    });
+    const stewardEvents = [];
+    platform.tasks = {
+      get: id => (id === task.id ? task : null),
+      rawForRoom: () => [task],
+      enqueueStewardEvent: (_room, leadId, payload) => { stewardEvents.push({ leadId, ...payload }); return payload; },
+    };
+    platform.executions = { liveSessions: () => liveSessions };
+    service.enqueueTrigger('r', { kind: 'periodic_stagnation_check', anchor: 'stagnation:r' });
+    let callIdx = 0;
+    runtime.reply = () => {
+      callIdx++;
+      if (callIdx === 1) {
+        if (relevantChange) {
+          // Summon assigns node engineer to s2 and starts work mid-review.
+          task.steps[0].owner = 'node';
+          task.steps[0].status = 'in_progress';
+          liveSessions.push({ id: 's_node_1', origin_room: { id: 'r' }, task_id: 'goal', access: 'write', status: 'running', control: { state: 'active' }, execution_actor: { id: 'node' }, latest_call_id: 'c2' });
+        } else {
+          // Previously idle unrelated specialist starts an unattributed write session on the same broad goal (e.g. s3).
+          liveSessions.push({ id: 's_img_1', origin_room: { id: 'r' }, task_id: 'goal', access: 'write', status: 'running', control: { state: 'active' }, execution_actor: { id: 'image_eng' }, latest_call_id: 'c3' });
+        }
+      }
+      return { message: { stopReason: 'stop' }, text: JSON.stringify(nextReply), totalTokens: 13 };
+    };
+    await review();
+    if (relevantChange) {
+      assert.deepEqual(stewardEvents, []);
+      // Deferred stale global judgment must NOT overwrite the prior valid global summary.
+      const recAfterDefer = service.getRecord('r');
+      assert.equal(recAfterDefer.last_periodic_check_at, new Date(baseMs).toISOString());
+      assert.equal(recAfterDefer.ledger.last_periodic_summary, 'Previous valid global judgment');
+      assert.equal(recAfterDefer.pending_triggers.length, 1);
+      assert.equal(recAfterDefer.pending_triggers[0].kind, 'correction_recheck');
+      assert.equal(recAfterDefer.pending_triggers[0].from_periodic, true);
+      // Periodic correction_recheck confirms new state and updates last_periodic_summary without shifting clock.
+      t.mock.timers.tick(10_000);
+      nextReply = { verdict: 'ok', ledger_summary: 'Verified: node engineer now running s2 in parallel' };
+      await review();
+      const recAfterRecheck = service.getRecord('r');
+      assert.equal(recAfterRecheck.last_periodic_check_at, new Date(baseMs).toISOString());
+      assert.equal(recAfterRecheck.ledger.last_periodic_summary, 'Verified: node engineer now running s2 in parallel');
+      assert.deepEqual(recAfterRecheck.pending_triggers, []);
+    } else {
+      assert.equal(stewardEvents.length, 1);
+      assert.equal(stewardEvents[0].step_id, 's2');
+      assert.equal(service.getRecord('r').ledger.last_periodic_summary, 'Stale global judgment: s2 has no owner yet');
+      assert.deepEqual(service.getRecord('r').pending_triggers, []);
+    }
+  });
+}
+
+test('mixed active and audit tasks never silently borrow task_id and dormant rooms drop stale periodic triggers', async t => {
+  const activeTask = { id: 'activeA', room_id: 'r', intent: 'execute', status: 'active', goal_revision: 1, title: 'Active A' };
+  const doneTask = { id: 'doneB', room_id: 'r', intent: 'execute', status: 'completed', goal_revision: 2, title: 'Done B' };
+  const { service, platform, store, review, find } = supervisorFixture(t, {
+    verdict: 'correct',
+    lead_advice: { text: 'Clarify wrap-up without explicit task_id' },
+  });
+  store.save('rooms', { ...room, lead_bot_id: 'b' });
+  store.save('platform-bots', { id: 'b', name: 'Lead', enabled: true });
+  const stewardEvents = [];
+  let roomTasks = [activeTask, doneTask];
+  platform.tasks = {
+    get: id => roomTasks.find(item => item.id === id) || null,
+    rawForRoom: () => roomTasks,
+    enqueueStewardEvent: (_room, leadId, payload) => { stewardEvents.push({ leadId, ...payload }); return payload; },
+  };
+  service.enqueueTrigger('r', { kind: 'normal_completion_audit', anchor: 'audit:doneB', task_id: 'doneB', goal_revision: 2 });
+  await review();
+  assert.equal(stewardEvents.length, 1);
+  // Must stay unbound (undefined), never wrongly borrowed from activeA or doneB.
+  assert.equal(stewardEvents[0].task_id, undefined);
+
+  // When no live execute tasks remain, an unbound periodic_stagnation_check is dropped without waking the model.
+  roomTasks = [doneTask];
+  service.enqueueTrigger('r', { kind: 'periodic_stagnation_check', anchor: 'stagnation:r' });
+  const beforeModelCalls = find('model');
+  await review();
+  assert.equal(find('model'), beforeModelCalls);
+  assert.deepEqual(service.getRecord('r').pending_triggers, []);
+  assert.equal(service.getRecord('r').status, 'dormant');
+});
+
 for (const mode of ['digest', 'consolidate', 'promote']) {
   test('dream ' + mode + ' publishes only after model work and releases the room lock', async () => {
     const { runtime, log, find } = fixture({ ops: [], needs_consolidate: true, policy_ideas: [{ title: 'policy', summary: 'summary' }] });
