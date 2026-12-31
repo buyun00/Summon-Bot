@@ -77,13 +77,24 @@ export function observerPatch(manager, task, { live_summary, milestone, expected
   return patch;
 }
 
-function alertRecipient(manager, task, room, sessionId) {
+function alertRecipient(manager, task, room, sessionId, watchdogSilence) {
   const { platform } = manager;
   const resolveActiveBot = botId => {
     if (!botId || botId === 'user' || !room.members.includes(botId)) return null;
     const bot = platform.store.get('platform-bots', botId);
     return bot && bot.enabled !== false && !bot.archivedAt ? bot : null;
   };
+  if (watchdogSilence) {
+    // A silence report identifies one running session. Never substitute a sibling.
+    const s = sessionId && platform.store.get(sessionRecords, sessionId);
+    if (!s || s.id !== sessionId || s.authority_revoked || s.control?.state !== 'active'
+      || s.status !== 'running') return {};
+    const rooms = [s.origin_room?.id, s.space?.kind === 'room' && s.space.id].filter(Boolean);
+    if (!rooms.length || rooms.some(id => id !== room.id)) return {};
+    if (s.task_id ? s.task_id !== task.id : !task.session_ids?.includes(sessionId)) return {};
+    if (manager.rawForRoom(room.id).some(t => t.id !== task.id && t.session_ids?.includes(sessionId))) return {};
+    return { ownerBot: resolveActiveBot(s.execution_actor?.id || s.owner?.id), resolvedSessionId: sessionId };
+  }
   let resolvedSessionId = null;
   let ownerBot = null;
   if (sessionId) {
@@ -153,7 +164,19 @@ export function publishAlert(manager, task, room, alert, sessionId) {
   const kind = cleanText(alert?.kind || 'drift', 32) || 'drift';
   const source = cleanText(alert?.source || '', 32) || null;
   const suggestedAction = cleanText(alert?.suggested_action || 'inspect', 32) || 'inspect';
-  const { ownerBot, resolvedSessionId } = alertRecipient(manager, task, room, sessionId);
+  const watchdogSilence = kind === 'stall' && source === 'watchdog_silence';
+  const { ownerBot, resolvedSessionId } = alertRecipient(manager, task, room, sessionId, watchdogSilence);
+  if (watchdogSilence && !ownerBot) {
+    // The raw summary may contain another room's activity. Only disclose the local goal.
+    const note = { task_id: task.id, summary: `任务「${task.title}」的停滞告警归属待核查，请先核实会话和负责人。` };
+    const lead = room.lead_bot_id;
+    if (!lead || lead === 'user' || !room.members.includes(lead)
+      || !manager.escalateToSteward(room.id, { ...note, kind: 'stall_review', guidance: note.summary })) {
+      // Only proposals are visible to the room's pending governance reader.
+      manager.enqueueGovernanceNotice(room.id, { ...note, kind: 'task_proposal' });
+    }
+    return null;
+  }
   const openQuestionId = typeof alert?.open_question_id === 'string' && alert.open_question_id.trim()
     ? alert.open_question_id.trim()
     : null;
