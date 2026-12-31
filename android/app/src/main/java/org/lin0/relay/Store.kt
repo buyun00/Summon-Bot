@@ -221,8 +221,9 @@ class SummonStore(internal val app: Context) {
         if (saved != null) runCatching {
             val previous = SummonJson.parse(saved)
             val parsed = SummonConnectionSettings.parse(previous)
-            val shouldPersist = previous.obj?.containsKey("workspaceID") == true
-            settings = parsed
+            val migrate = parsed.baseURL.trimEnd('/') == SummonApiClient.DISCOVERY
+            val shouldPersist = migrate || previous.obj?.containsKey("workspaceID") == true
+            settings = if (migrate) parsed.copy(baseURL = SummonApiClient.MAINLAND, localStorageID = parsed.storageKey) else parsed
             if (shouldPersist) {
                 prefs.edit().putString(SETTINGS_KEY, settings.toJson().encode().toString()).apply()
             }
@@ -304,14 +305,14 @@ class SummonStore(internal val app: Context) {
     }
 
     suspend fun loginHub(baseURL: String, username: String, password: String) {
-        val url = SummonApiClient.normalized(baseURL.trim().ifEmpty { SummonApiClient.DEFAULT_HUB_URL })
+        val url = withContext(Dispatchers.IO) { SummonApiClient.selectedHub(baseURL) }
         val authClient = SummonApiClient(url, "")
         val result = withContext(Dispatchers.IO) { authClient.hubLogin(username.trim(), password) }
         finishHubAuth(url, result)
     }
 
     suspend fun registerHub(baseURL: String, inviteCode: String, username: String, password: String, displayName: String?) {
-        val url = SummonApiClient.normalized(baseURL.trim().ifEmpty { SummonApiClient.DEFAULT_HUB_URL })
+        val url = withContext(Dispatchers.IO) { SummonApiClient.selectedHub(baseURL, inviteCode) }
         val authClient = SummonApiClient(url, "")
         val result = withContext(Dispatchers.IO) {
             authClient.hubRegister(inviteCode.trim(), username.trim(), password, displayName?.trim())

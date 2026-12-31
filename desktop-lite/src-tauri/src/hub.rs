@@ -25,7 +25,8 @@ use crate::{
     session::{Session, Ticket},
 };
 
-const HUB: &str = "summon.jiayan.ink";
+const MAINLAND: &str = "cn.summon.jiayan.ink";
+const GLOBAL: &str = "global.summon.jiayan.ink";
 const REQUEST_HEADERS: &[&str] = &[
     "accept",
     "content-type",
@@ -227,7 +228,7 @@ impl Hub {
                     Ok(ticket) => {
                         self.language.bind_session(None, None);
                         ticket
-                    },
+                    }
                     Err(()) => return self.clear_error(),
                 }
             } else {
@@ -266,6 +267,39 @@ impl Hub {
         reply
     }
 
+    async fn login_region(&self, region: &str, invite: &str) -> Option<bool> {
+        match region {
+            "global" => return Some(true),
+            "cn" => return Some(false),
+            "auto" => (),
+            _ => return None,
+        }
+        let code = invite.trim().to_ascii_uppercase();
+        if code.starts_with("SUMMON-") {
+            return Some(code.starts_with("SUMMON-GLOBAL-"));
+        }
+        let probe = async {
+            let req = Request::get("https://summon.jiayan.ink/hub/region")
+                .body(full(""))
+                .ok()?;
+            let response = self.client.request(req).await.ok()?;
+            if response.status() != StatusCode::OK {
+                return None;
+            }
+            let data = Limited::new(response.into_body(), 4096)
+                .collect()
+                .await
+                .ok()?;
+            let result = serde_json::from_slice::<Value>(&data.to_bytes()).ok()?;
+            match result.get("region")?.as_str()? {
+                "cn" => Some(false),
+                "global" => Some(true),
+                _ => None,
+            }
+        };
+        timeout(Duration::from_secs(8), probe).await.ok().flatten()
+    }
+
     async fn exchange(
         &self,
         request: Request<Incoming>,
@@ -276,13 +310,7 @@ impl Hub {
     ) -> Reply {
         let (parts, body) = request.into_parts();
         let path = parts.uri.path();
-        // Never join a page-supplied URL. Copy only the original origin-form path and query.
-        let uri = Uri::builder()
-            .scheme("https")
-            .authority(HUB)
-            .path_and_query(parts.uri.path_and_query().unwrap().clone())
-            .build()
-            .unwrap();
+        let mut global = ticket.credential.as_ref().is_some_and(|c| c.global);
         let mut headers = select_headers(&parts.headers, REQUEST_HEADERS);
         headers.insert(
             header::ACCEPT_ENCODING,
@@ -306,6 +334,20 @@ impl Hub {
                     &self.language.t("desktop.lite.invalid_json"),
                 );
             };
+            let region = fields.remove("region");
+            let invite = if path == "/hub/auth/register" {
+                fields
+                    .get("inviteCode")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+            } else {
+                ""
+            };
+            let selected = region.as_ref().and_then(Value::as_str).unwrap_or("auto");
+            let Some(resolved) = self.login_region(selected, invite).await else {
+                return self.unreachable();
+            };
+            global = resolved;
             fields.remove("hubUrl");
             fields.insert("clientType".into(), "desktop".into());
             fields.insert("deviceLabel".into(), crate::TITLE.into());
@@ -318,6 +360,13 @@ impl Hub {
         } else {
             scoped_body(body, &ticket)
         };
+        // Never join a page-supplied URL. Copy only the original origin-form path and query.
+        let uri = Uri::builder()
+            .scheme("https")
+            .authority(if global { GLOBAL } else { MAINLAND })
+            .path_and_query(parts.uri.path_and_query().unwrap().clone())
+            .build()
+            .unwrap();
         let mut outbound = Request::new(body);
         *outbound.uri_mut() = uri;
         *outbound.method_mut() = parts.method.clone();
@@ -361,7 +410,7 @@ impl Hub {
             && (account_json || self_delete || status == StatusCode::UNAUTHORIZED)
         {
             return self
-                .account_response(response, ticket, login, logout, self_delete)
+                .account_response(response, ticket, login, logout, self_delete, global)
                 .await;
         }
         let mut headers = select_headers(response.headers(), RESPONSE_HEADERS);
@@ -382,6 +431,7 @@ impl Hub {
         login: bool,
         logout: bool,
         self_delete: bool,
+        global: bool,
     ) -> Reply {
         let (parts, body) = response.into_parts();
         let status = parts.status;
@@ -424,7 +474,7 @@ impl Hub {
                     .or_else(|| ticket.credential.as_ref().map(|c| c.id.as_str()))
                     .unwrap_or_default()
                     .to_owned();
-                if state.install(&mut ticket, &id, token).is_err() {
+                if state.install(&mut ticket, &id, token, global).is_err() {
                     return self.storage_error();
                 }
             } else if login {
@@ -434,9 +484,13 @@ impl Hub {
                     &self.language.t("desktop.lite.missing_hub_token"),
                 );
             }
-            let user = data.get("user").and_then(|u| u.get("id")).and_then(Value::as_str);
+            let user = data
+                .get("user")
+                .and_then(|u| u.get("id"))
+                .and_then(Value::as_str);
             if login || user.is_some() {
-                self.language.bind_session(ticket.credential.as_ref().map(|c| c.id.as_str()), user);
+                self.language
+                    .bind_session(ticket.credential.as_ref().map(|c| c.id.as_str()), user);
             }
         }
         drop(state);

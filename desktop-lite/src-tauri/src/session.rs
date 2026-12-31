@@ -6,11 +6,12 @@ use crate::credentials;
 #[derive(Clone)]
 pub struct Credential {
     pub id: String,
+    pub global: bool,
     pub bearer: HeaderValue,
 }
 
 impl Credential {
-    fn new(id: &str, token: &str) -> Result<Self, ()> {
+    fn new(id: &str, token: &str, global: bool) -> Result<Self, ()> {
         if id.is_empty()
             || token.is_empty()
             || !token
@@ -23,6 +24,7 @@ impl Credential {
         bearer.set_sensitive(true);
         Ok(Self {
             id: id.to_owned(),
+            global,
             bearer,
         })
     }
@@ -45,9 +47,20 @@ impl Session {
     pub fn restore() -> Result<Self, ()> {
         let current = match credentials::load()? {
             Some(data) => {
-                let (id, token): (String, String) =
-                    serde_json::from_slice(&data).map_err(|_| ())?;
-                Some(Credential::new(&id, &token)?)
+                let (id, token, global) =
+                    match serde_json::from_slice::<(String, String, bool)>(&data) {
+                        Ok(record) => record,
+                        Err(_) => {
+                            let (id, token): (String, String) =
+                                serde_json::from_slice(&data).map_err(|_| ())?;
+                            Credential::new(&id, &token, false)?;
+                            credentials::save(
+                                &serde_json::to_vec(&(&id, &token, false)).map_err(|_| ())?,
+                            )?;
+                            (id, token, false)
+                        }
+                    };
+                Some(Credential::new(&id, &token, global)?)
             }
             None => None,
         };
@@ -79,12 +92,18 @@ impl Session {
         self.requests = CancellationToken::new();
     }
 
-    pub fn install(&mut self, ticket: &mut Ticket, id: &str, token: &str) -> Result<(), ()> {
+    pub fn install(
+        &mut self,
+        ticket: &mut Ticket,
+        id: &str,
+        token: &str,
+        global: bool,
+    ) -> Result<(), ()> {
         if ticket.cancelled.is_cancelled() {
             return Err(());
         }
-        let next = Credential::new(id, token)?;
-        credentials::save(&serde_json::to_vec(&(id, token)).map_err(|_| ())?)?;
+        let next = Credential::new(id, token, global)?;
+        credentials::save(&serde_json::to_vec(&(id, token, global)).map_err(|_| ())?)?;
         self.rotate();
         self.current = Some(next);
         *ticket = self.request();

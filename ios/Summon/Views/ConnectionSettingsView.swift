@@ -393,7 +393,7 @@ struct SummonConnectionGuideView: View {
     @State private var username = ""
     @State private var displayName = ""
     @State private var password = ""
-    @State private var showAdvanced = SummonAPIClient.defaultHubURL.isEmpty
+    @State private var showAdvanced = ![SummonAPIClient.discoveryHub, SummonAPIClient.mainlandHub, SummonAPIClient.globalHub].contains(SummonAPIClient.defaultHubURL)
     @State private var saving = false
     @State private var failure: String?
 
@@ -430,6 +430,15 @@ struct SummonConnectionGuideView: View {
                 SecureField(i18n.t(isRegister ? "mobile.guide.password_min" : "mobile.guide.password"), text: $password)
                     .textContentType(isRegister ? .newPassword : .password)
                     .textFieldStyle(.roundedBorder)
+
+                Picker(i18n.t("mobile.guide.region"), selection: $hubURL) {
+                    Text(i18n.t("mobile.guide.region_auto")).tag(SummonAPIClient.discoveryHub)
+                    Text(i18n.t("mobile.guide.region_cn")).tag(SummonAPIClient.mainlandHub)
+                    Text(i18n.t("mobile.guide.region_global")).tag(SummonAPIClient.globalHub)
+                    if ![SummonAPIClient.discoveryHub, SummonAPIClient.mainlandHub, SummonAPIClient.globalHub].contains(hubURL) {
+                        Text(i18n.t("mobile.guide.region_custom")).tag(hubURL)
+                    }
+                }.pickerStyle(.segmented).disabled(saving)
 
                 DisclosureGroup(i18n.t(showAdvanced ? "mobile.guide.custom_hub_hide" : "mobile.guide.custom_hub_show"), isExpanded: $showAdvanced) {
                     TextField(SummonAPIClient.defaultHubURL.isEmpty ? "https://hub.example.com" : SummonAPIClient.defaultHubURL, text: $hubURL)

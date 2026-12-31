@@ -1038,6 +1038,11 @@
           "web.hub.name_of_this_computer",
           "web.hub.e_g_home_desktop_or_office",
           "web.hub.hub_server_self_hosting_supported",
+          "web.hub.region",
+          "web.hub.region_auto",
+          "web.hub.region_cn",
+          "web.hub.region_global",
+          "web.hub.region_custom",
           "web.hub.hub_url",
           "web.hub.register_and_connect",
           "web.hub.use_a_local_account_for_now",
@@ -14005,6 +14010,51 @@
       "ja": "ハブサーバー（自前のサーバーも可）",
       "ko": "허브 서버 주소(자체 호스팅 가능)"
     },
+    "web.hub.region": {
+      "rev": 1,
+      "args": [],
+      "protected": "web.hub",
+      "zh-Hans": "服务区域",
+      "en": "Service region",
+      "ja": "サービス地域",
+      "ko": "서비스 지역"
+    },
+    "web.hub.region_auto": {
+      "rev": 1,
+      "args": [],
+      "protected": "web.hub",
+      "zh-Hans": "自动选择",
+      "en": "Automatic",
+      "ja": "自動選択",
+      "ko": "자동 선택"
+    },
+    "web.hub.region_cn": {
+      "rev": 1,
+      "args": [],
+      "protected": "web.hub",
+      "zh-Hans": "中国大陆",
+      "en": "Chinese mainland",
+      "ja": "中国本土",
+      "ko": "중국 본토"
+    },
+    "web.hub.region_global": {
+      "rev": 1,
+      "args": [],
+      "protected": "web.hub",
+      "zh-Hans": "国际区",
+      "en": "Global",
+      "ja": "グローバル",
+      "ko": "글로벌"
+    },
+    "web.hub.region_custom": {
+      "rev": 1,
+      "args": [],
+      "protected": "web.hub",
+      "zh-Hans": "自建服务",
+      "en": "Self-hosted",
+      "ja": "セルフホスト",
+      "ko": "자체 호스팅"
+    },
     "web.hub.hub_url": {
       "rev": 1,
       "args": [],
@@ -26814,6 +26864,46 @@
       "en": "Hide custom Hub URL",
       "ja": "カスタム Hub アドレスを閉じる",
       "ko": "사용자 지정 허브 주소 접기"
+    },
+    "mobile.guide.region": {
+      "rev": 1,
+      "args": [],
+      "zh-Hans": "服务区域",
+      "en": "Service region",
+      "ja": "サービス地域",
+      "ko": "서비스 지역"
+    },
+    "mobile.guide.region_auto": {
+      "rev": 1,
+      "args": [],
+      "zh-Hans": "自动选择",
+      "en": "Automatic",
+      "ja": "自動選択",
+      "ko": "자동 선택"
+    },
+    "mobile.guide.region_cn": {
+      "rev": 1,
+      "args": [],
+      "zh-Hans": "中国大陆",
+      "en": "Chinese mainland",
+      "ja": "中国本土",
+      "ko": "중국 본토"
+    },
+    "mobile.guide.region_global": {
+      "rev": 1,
+      "args": [],
+      "zh-Hans": "国际区",
+      "en": "Global",
+      "ja": "グローバル",
+      "ko": "글로벌"
+    },
+    "mobile.guide.region_custom": {
+      "rev": 1,
+      "args": [],
+      "zh-Hans": "自建服务",
+      "en": "Self-hosted",
+      "ja": "セルフホスト",
+      "ko": "자체 호스팅"
     },
     "mobile.guide.hub_url": {
       "rev": 1,

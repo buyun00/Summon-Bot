@@ -2,7 +2,8 @@ import { withLanguageContextChange, refreshLanguageMarkup, t as tr, translatedHt
 (() => {
   'use strict';
 
-  const DEFAULT_HUB_URL = '';
+  const DEFAULT_HUB_URL = 'https://summon.jiayan.ink';
+  const publicHubs = { auto: DEFAULT_HUB_URL, cn: 'https://cn.summon.jiayan.ink', global: 'https://global.summon.jiayan.ink' };
   const PROTOCOL_VERSION = 3;
   const LAST_NODE_KEY = 'summon:hub:active-node:v1';
 
@@ -367,7 +368,9 @@ import { withLanguageContextChange, refreshLanguageMarkup, t as tr, translatedHt
         ${isReg ? `<label class="hub-field"><span>${th('web.hub.display_name_optional')}</span><input name="displayName" autocomplete="name" placeholder="${th('web.hub.your_nickname')}"></label>` : ''}
         <label class="hub-field"><span>${th('web.hub.password')}</span><input name="password" type="password" required autocomplete="${isReg ? 'new-password' : 'current-password'}" placeholder="${isReg ? th('web.hub.at_least_8_characters') : th('web.hub.enter_password')}"></label>
         ${isLocal ? `<label class="hub-field"><span>${th('web.hub.name_of_this_computer')}</span><input name="nodeName" value="${esc(hub.localNodeName || '')}" placeholder="${th('web.hub.e_g_home_desktop_or_office')}"></label>` : ''}
-        ${isLocal ? `<details class="hub-advanced"${hub.hubUrl ? '' : ' open'}><summary>${th('web.hub.hub_server_self_hosting_supported')}</summary><label class="hub-field"><span>${th('web.hub.hub_url')}</span><input name="hubUrl" value="${esc(hub.hubUrl || DEFAULT_HUB_URL)}" placeholder="https://hub.example.com"></label></details>` : ''}
+        ${isLocal ? '<label class="hub-field"><span>' + th('web.hub.region') + '</span><select name="region">' +
+          ['auto', 'cn', 'global', 'custom'].map(key => '<option value="' + key + '">' + th('web.hub.region_' + key) + '</option>').join('') +
+          '</select></label><label class="hub-field" data-custom-hub><span>' + th('web.hub.hub_url') + '</span><input name="hubUrl" type="url" placeholder="https://hub.example.com"></label>' : ''}
         <p class="hub-auth-error" id="hub-auth-error" role="alert" hidden></p>
         <button type="submit" class="primary-button hub-auth-submit">${isReg ? th('web.hub.register_and_connect') : th('protect.auth.secret.open_login')}</button>
       </form>
@@ -388,6 +391,20 @@ import { withLanguageContextChange, refreshLanguageMarkup, t as tr, translatedHt
     };
 
     const form = root.querySelector('#hub-auth-form');
+    if (isLocal) {
+      const picker = form.elements.region;
+      const custom = form.elements.hubUrl;
+      const url = hub.hubUrl || DEFAULT_HUB_URL;
+      picker.value = Object.keys(publicHubs).find(key => publicHubs[key] === url) || 'custom';
+      if (picker.value === 'custom') custom.value = url;
+      const update = () => {
+        custom.disabled = picker.value !== 'custom';
+        custom.required = !custom.disabled;
+        form.querySelector('[data-custom-hub]').hidden = custom.disabled;
+      };
+      picker.onchange = update;
+      update();
+    }
     form.onsubmit = async event => {
       event.preventDefault();
       const errEl = root.querySelector('#hub-auth-error');
@@ -397,6 +414,10 @@ import { withLanguageContextChange, refreshLanguageMarkup, t as tr, translatedHt
       submitBtn.disabled = true;
       const fd = new FormData(form);
       const payload = Object.fromEntries(fd.entries());
+      if (isLocal) {
+        if (payload.region !== 'custom') payload.hubUrl = publicHubs[payload.region];
+        delete payload.region;
+      }
       try {
         const endpoint = isReg ? '/hub/auth/register' : '/hub/auth/login';
         await withLanguageContextChange(async () => {

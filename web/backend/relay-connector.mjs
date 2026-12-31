@@ -8,7 +8,10 @@ import {
   forwardHubHook, startHttpTunnel, receiveTunnelChunk, streamAvatar, streamNodeHttp,
 } from './relay-http.mjs';
 
-export const DEFAULT_HUB_URL = String(process.env.SUMMON_HUB_URL || '').trim().replace(/\/+$/, '');
+const AUTO_HUB = 'https://summon.jiayan.ink';
+const CN_HUB = 'https://cn.summon.jiayan.ink';
+const GLOBAL_HUB = 'https://global.summon.jiayan.ink';
+export const DEFAULT_HUB_URL = String(process.env.SUMMON_HUB_URL || AUTO_HUB).trim().replace(/\/+$/, '');
 const PROTOCOL_VERSION = 3;
 
 export function normalizeHubUrl(raw, fallback = DEFAULT_HUB_URL) {
@@ -25,6 +28,20 @@ export function normalizeHubUrl(raw, fallback = DEFAULT_HUB_URL) {
   }
   const cleanPath = url.pathname.replace(/\/+$/, '');
   return `${url.origin}${cleanPath}`;
+}
+
+async function selectHub(url, inviteCode) {
+  if (url !== AUTO_HUB) return url;
+  const code = String(inviteCode || '').trim().toUpperCase();
+  if (code.startsWith('SUMMON-GLOBAL-')) return GLOBAL_HUB;
+  if (code.startsWith('SUMMON-')) return CN_HUB;
+  const response = await fetch(AUTO_HUB + '/hub/region', {
+    signal: AbortSignal.timeout(8000), redirect: 'error', credentials: 'omit', cache: 'no-store',
+  });
+  const region = response.ok && (await response.json()).region;
+  if (region === 'global') return GLOBAL_HUB;
+  if (region === 'cn') return CN_HUB;
+  throw Object.assign(new Error('Hub region unavailable'), { status: 502, code: 'hub_unreachable' });
 }
 
 export class RelayConnector {
@@ -90,8 +107,11 @@ export class RelayConnector {
       const saved = JSON.parse(await readFile(this.configPath, 'utf8'));
       if (saved && typeof saved === 'object') {
         const rawHubUrl = typeof saved.hubUrl === 'string' ? saved.hubUrl.trim().replace(/\/+$/, '') : '';
+        const existing = rawHubUrl || this.defaultHubUrl;
+        // Accounts created before regional discovery always belong to the mainland Hub.
+        const migrate = existing === AUTO_HUB && Boolean(saved.nodeSecret || saved.userToken);
         this.state = {
-          hubUrl: rawHubUrl || this.defaultHubUrl,
+          hubUrl: migrate ? CN_HUB : existing,
           localNodeId: saved.localNodeId || saved.nodeId || randomUUID(),
           nodeId: saved.nodeId || null,
           nodeSecret: saved.nodeSecret || null,
@@ -99,6 +119,7 @@ export class RelayConnector {
           userToken: saved.userToken || null,
           user: saved.user || null,
         };
+        if (migrate) await this.saveConfig();
       }
     } catch (error) {
       if (error.code !== 'ENOENT') console.warn('Failed to read relay.json:', error.message);
@@ -537,6 +558,7 @@ export class RelayConnector {
         method,
         headers,
         body: body !== undefined ? JSON.stringify(body) : undefined,
+        redirect: 'error',
         signal: AbortSignal.timeout(15_000),
       });
     } catch (error) {
@@ -571,7 +593,8 @@ export class RelayConnector {
   }
 
   async authWithHub(mode, payload) {
-    const hubUrl = normalizeHubUrl(payload.hubUrl || this.state.hubUrl, this.defaultHubUrl);
+    const url = normalizeHubUrl(payload.hubUrl || this.state.hubUrl, this.defaultHubUrl);
+    const hubUrl = await selectHub(url, mode === 'register' ? payload.inviteCode : '');
     const endpoint = mode === 'register' ? '/hub/auth/register' : '/hub/auth/login';
     const reqBody = mode === 'register'
       ? {

@@ -647,6 +647,11 @@
     "ja": "カスタム Hub アドレスを閉じる",
     "ko": "사용자 지정 허브 주소 접기"
   },
+  "mobile.guide.region": {"rev":1,"zh-Hans":"服务区域","en":"Service region","ja":"サービス地域","ko":"서비스 지역"},
+  "mobile.guide.region_auto": {"rev":1,"zh-Hans":"自动选择","en":"Automatic","ja":"自動選択","ko":"자동 선택"},
+  "mobile.guide.region_cn": {"rev":1,"zh-Hans":"中国大陆","en":"Chinese mainland","ja":"中国本土","ko":"중국 본토"},
+  "mobile.guide.region_global": {"rev":1,"zh-Hans":"国际区","en":"Global","ja":"グローバル","ko":"글로벌"},
+  "mobile.guide.region_custom": {"rev":1,"zh-Hans":"自建服务","en":"Self-hosted","ja":"セルフホスト","ko":"자체 호스팅"},
   "mobile.guide.hub_url": {
     "rev": 1,
     "zh-Hans": "中枢地址",

@@ -32,6 +32,11 @@ export function openAuthOverlay({ mode = 'login', initialError = '' } = {}) {
         <button type="button" role="tab" aria-selected="${isReg}" class="${isReg ? 'active' : ''}" data-hub-action="auth-tab" data-mode="register">${th('web.hub.register_with_an_invite')}</button>
       </div>
       <form class="hub-auth-form" id="hub-auth-form">
+        <label class="hub-field"><span>${th('web.hub.region')}</span><select name="region">
+          <option value="auto">${th('web.hub.region_auto')}</option>
+          <option value="cn">${th('web.hub.region_cn')}</option>
+          <option value="global">${th('web.hub.region_global')}</option>
+        </select></label>
         ${isReg ? `<label class="hub-field"><span>${th('web.hub.invite_code')}</span><input name="inviteCode" required autocomplete="off" placeholder="${th('web.hub.e_g_summon_xxxx_xxxx_xxxx')}"></label>` : ''}
         <label class="hub-field"><span>${th('web.hub.username')}</span><input name="username" required autocomplete="username" placeholder="${th('web.hub.2_32_letters_or_digits')}"></label>
         ${isReg ? `<label class="hub-field"><span>${th('web.hub.display_name_optional')}</span><input name="displayName" autocomplete="name" placeholder="${th('web.hub.your_nickname')}"></label>` : ''}

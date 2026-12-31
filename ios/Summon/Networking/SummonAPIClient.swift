@@ -53,11 +53,14 @@ final class SummonConnectionProbe: NSObject, URLSessionTaskDelegate {
 
 struct SummonAPIClient: Sendable {
     static let protocolVersion = 3
+    static let discoveryHub = "https://summon.jiayan.ink"
+    static let mainlandHub = "https://cn.summon.jiayan.ink"
+    static let globalHub = "https://global.summon.jiayan.ink"
     static let defaultHubURL: String = {
         let raw = (Bundle.main.object(forInfoDictionaryKey: "SummonHubURL") as? String ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        return raw.hasPrefix("$(") ? "" : raw
+        return raw.isEmpty || raw.hasPrefix("$(") ? discoveryHub : raw
     }()
     let baseURL: URL
     let nodeID: String?
@@ -109,6 +112,25 @@ struct SummonAPIClient: Sendable {
 
     func hubLogout() async {
         _ = try? await request(SummonJSONValue.self, path: "/hub/auth/logout", method: "POST", body: .object([:]))
+    }
+
+    static func selectedHub(_ value: String, invite: String = "") async throws -> URL {
+        let raw = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let url = try normalizedURL(raw.isEmpty ? defaultHubURL : raw)
+        guard url.absoluteString == discoveryHub else { return url }
+        let code = invite.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if code.hasPrefix("SUMMON-GLOBAL-") { return try normalizedURL(globalHub) }
+        if code.hasPrefix("SUMMON-") { return try normalizedURL(mainlandHub) }
+        let probe = SummonAPIClient(baseURL: url, token: "")
+        var request = try probe.makeRequest(path: "/hub/region")
+        request.timeoutInterval = 8
+        let (data, response) = try await probe.session.data(for: request)
+        try probe.validate(response: response, data: data)
+        switch try JSONDecoder().decode([String: String].self, from: data)["region"] {
+        case "cn": return try normalizedURL(mainlandHub)
+        case "global": return try normalizedURL(globalHub)
+        default: throw SummonAPIError.invalidResponse
+        }
     }
 
     static func normalizedURL(_ value: String) throws -> URL {

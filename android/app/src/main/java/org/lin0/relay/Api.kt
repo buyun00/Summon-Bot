@@ -219,7 +219,29 @@ class SummonApiClient(val baseURL: URI, private val token: String, val nodeID: S
 
     companion object {
         const val PROTOCOL_VERSION = 3
-        const val DEFAULT_HUB_URL = BuildConfig.SUMMON_DEFAULT_HUB_URL
+        const val DISCOVERY = "https://summon.jiayan.ink"
+        const val MAINLAND = "https://cn.summon.jiayan.ink"
+        const val GLOBAL = "https://global.summon.jiayan.ink"
+        val DEFAULT_HUB_URL = BuildConfig.SUMMON_DEFAULT_HUB_URL.ifBlank { DISCOVERY }
+
+        fun selectedHub(value: String, invite: String = ""): URI {
+            val url = normalized(value.trim().ifEmpty { DEFAULT_HUB_URL })
+            if (url.toString() != DISCOVERY) return url
+            val code = invite.trim().uppercase()
+            if (code.startsWith("SUMMON-GLOBAL-")) return normalized(GLOBAL)
+            if (code.startsWith("SUMMON-")) return normalized(MAINLAND)
+            val client = SummonApiClient(url, "")
+            val probe = client.http.newBuilder().callTimeout(8, TimeUnit.SECONDS).build()
+            val request = client.build("/hub/region", "GET", null, "application/json")
+            probe.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) throw SummonApiException.noConnection
+                return when (SummonJson.parse(response.body?.string().orEmpty())["region"].string) {
+                    "cn" -> normalized(MAINLAND)
+                    "global" -> normalized(GLOBAL)
+                    else -> throw SummonApiException.invalidResponse
+                }
+            }
+        }
 
         fun normalized(value: String): URI {
             val cleaned = value.trim()

@@ -51,3 +51,9 @@ docker exec summon-relay node /app/relay/src/cli.mjs users reset-password <userI
 | `SUMMON_RELAY_MAX_UPLOAD_MB` | `20` | Maximum size of a single forwarded attachment, in MB |
 | `SUMMON_RELAY_MAX_CONCURRENT_LARGE` | `2` | Maximum concurrent large transfers per account |
 | `SUMMON_RELAY_BOOTSTRAP_INVITE` | Generated | Initial administrator invitation code for an empty database |
+
+## Official service regions
+
+Before sign-in, automatic selection queries https://summon.jiayan.ink/hub/region without credentials. Users may choose the Chinese mainland or Global service explicitly. During registration, automatic selection follows the invitation prefix. The fixed endpoints are https://cn.summon.jiayan.ink and https://global.summon.jiayan.ink. Each has its own accounts, paired computers, webhooks and database. Sign out to switch. A failed sign-in never retries the password in another region.
+
+Existing official accounts belong to the mainland service. Keep that region while traveling. Update the hostname of old mainland webhook links to cn.summon.jiayan.ink without changing the path. Self-hosted endpoints retain their custom URL. The global relay process sets SUMMON_RELAY_REGION=global to issue regional invitations.

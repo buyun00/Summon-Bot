@@ -54,14 +54,14 @@ extension SummonStore {
     }
 
     func loginHub(baseURL: String, username: String, password: String) async throws {
-        let url = try SummonAPIClient.normalizedURL(baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? SummonAPIClient.defaultHubURL : baseURL)
+        let url = try await SummonAPIClient.selectedHub(baseURL)
         let authClient = SummonAPIClient(baseURL: url, token: "")
         let result = try await authClient.hubLogin(username: username.trimmingCharacters(in: .whitespacesAndNewlines), password: password)
         try await finishHubAuth(url: url, result: result)
     }
 
     func registerHub(baseURL: String, inviteCode: String, username: String, password: String, displayName: String?) async throws {
-        let url = try SummonAPIClient.normalizedURL(baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? SummonAPIClient.defaultHubURL : baseURL)
+        let url = try await SummonAPIClient.selectedHub(baseURL, invite: inviteCode)
         let authClient = SummonAPIClient(baseURL: url, token: "")
         let result = try await authClient.hubRegister(
             inviteCode: inviteCode.trimmingCharacters(in: .whitespacesAndNewlines),

@@ -19,7 +19,8 @@ fun SummonConnectionGuide(store: SummonStore, scope: CoroutineScope) {
     val palette = LocalSummonPalette.current
     var isRegister by remember { mutableStateOf(false) }
     var hubURL by remember { mutableStateOf(SummonApiClient.DEFAULT_HUB_URL) }
-    var showAdvanced by remember { mutableStateOf(SummonApiClient.DEFAULT_HUB_URL.isBlank()) }
+    val hubs = listOf(SummonApiClient.DISCOVERY, SummonApiClient.MAINLAND, SummonApiClient.GLOBAL)
+    var showAdvanced by remember { mutableStateOf(SummonApiClient.DEFAULT_HUB_URL !in hubs) }
     var inviteCode by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
@@ -83,6 +84,14 @@ fun SummonConnectionGuide(store: SummonStore, scope: CoroutineScope) {
             enabled = !saving,
         )
 
+        Text(tr("mobile.guide.region"), style = MaterialTheme.typography.labelLarge)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val labels = listOf(tr("mobile.guide.region_auto"), tr("mobile.guide.region_cn"), tr("mobile.guide.region_global"))
+            hubs.forEachIndexed { index, url ->
+                FilterChip(selected = hubURL == url, enabled = !saving, onClick = { hubURL = url },
+                    label = { Text(labels[index]) }, modifier = Modifier.weight(1f))
+            }
+        }
         TextButton(onClick = { showAdvanced = !showAdvanced }, enabled = !saving) {
             Text(if (showAdvanced) tr("mobile.guide.custom_hub_hide") else tr("mobile.guide.custom_hub_show"))
         }

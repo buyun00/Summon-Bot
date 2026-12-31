@@ -55,3 +55,9 @@ docker exec summon-relay node /app/relay/src/cli.mjs users reset-password <userI
 | `SUMMON_RELAY_MAX_UPLOAD_MB` | `20` | 中枢允许转发的单附件大小上限（MB） |
 | `SUMMON_RELAY_MAX_CONCURRENT_LARGE` | `2` | 单账号同时允许在途的大文件传输并发数 |
 | `SUMMON_RELAY_BOOTSTRAP_INVITE` | 自动生成 | 空库首次启动时预设的初始管理员邀请码 |
+
+## 官方服务分区
+
+新客户端在登录前向 https://summon.jiayan.ink/hub/region 匿名查询区域。也可手动选择中国大陆或国际区。注册时自动模式按邀请码前缀选区。两区的固定地址为 https://cn.summon.jiayan.ink 和 https://global.summon.jiayan.ink 。账号、电脑配对、Webhook 和数据库彼此独立。切区需退出重新登录，登录失败不会把密码自动提交到另一区。
+
+原有官方账号保留在中国大陆区。跨区出行时使用账号所属区，旧的国内 Webhook 链接请将域名改为 cn.summon.jiayan.ink 并保留路径。自建服务继续使用自定义地址。国际区中转进程设置 SUMMON_RELAY_REGION=global 以签发国际区邀请码。

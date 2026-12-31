@@ -126,9 +126,15 @@ final class SummonStore {
     init() {
         if let data = defaults.data(forKey: settingsKey),
            let saved = try? JSONDecoder().decode(SummonConnectionSettings.self, from: data) {
-            settings = saved
-            if ((try? JSONSerialization.jsonObject(with: data) as? [String: Any])?.keys.contains("workspaceID") == true),
-               let updated = try? JSONEncoder().encode(saved) {
+            var pinned = saved
+            let migrate = saved.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/")) == SummonAPIClient.discoveryHub
+            if migrate {
+                pinned.localStorageID = saved.storageKey
+                pinned.baseURL = SummonAPIClient.mainlandHub
+            }
+            settings = pinned
+            if migrate || ((try? JSONSerialization.jsonObject(with: data) as? [String: Any])?.keys.contains("workspaceID") == true),
+               let updated = try? JSONEncoder().encode(pinned) {
                 defaults.set(updated, forKey: settingsKey)
             }
         }

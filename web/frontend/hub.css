@@ -219,6 +219,7 @@ html.dark .hub-auth-tabs button.active {
   flex-direction: column;
   gap: 12px;
 }
+.hub-field[hidden] { display: none; }
 .hub-field {
   display: flex;
   flex-direction: column;
@@ -226,7 +227,7 @@ html.dark .hub-auth-tabs button.active {
   font-size: 12.5px;
   color: var(--text-muted, #6f6a60);
 }
-.hub-field input {
+.hub-field :is(input, select) {
   width: 100%;
   box-sizing: border-box;
   padding: 10px 12px;
@@ -237,7 +238,7 @@ html.dark .hub-auth-tabs button.active {
   font: inherit;
   font-size: 14px;
 }
-html.dark .hub-field input {
+html.dark .hub-field :is(input, select) {
   background: #0f1117;
   border-color: rgba(255, 255, 255, 0.14);
   color: #f3f4f6;

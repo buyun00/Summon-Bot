@@ -25,6 +25,7 @@ export function randomToken(bytes = 32) {
 }
 
 export function generateInviteCode(prefix = 'SUMMON') {
+  if (process.env.SUMMON_RELAY_REGION === 'global') prefix = prefix.replace(/^SUMMON(?=-|$)/, 'SUMMON-GLOBAL');
   const raw = randomBytes(6).toString('hex').toUpperCase();
   return `${prefix}-${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`;
 }
