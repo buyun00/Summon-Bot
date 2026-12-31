@@ -1,4 +1,4 @@
-English · [简体中文](CODE_OF_CONDUCT.zh-CN.md)
+English · [简体中文](https://github.com/buyun00/Summon-Bot/blob/main/.github/CODE_OF_CONDUCT.zh-CN.md)
 
 # Summon Bot code of conduct
 

@@ -1,4 +1,4 @@
-English · [简体中文](CONTRIBUTING.zh-CN.md)
+English · [简体中文](https://github.com/buyun00/Summon-Bot/blob/main/.github/CONTRIBUTING.zh-CN.md)
 
 # Contributing to Summon Bot
 

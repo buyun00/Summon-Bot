@@ -1,4 +1,4 @@
-English · [简体中文](ACCESSIBILITY.zh-CN.md)
+English · [简体中文](https://github.com/buyun00/Summon-Bot/blob/main/.github/ACCESSIBILITY.zh-CN.md)
 
 # Accessibility in Summon Bot
 

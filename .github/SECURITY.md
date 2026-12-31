@@ -1,4 +1,4 @@
-English · [简体中文](SECURITY.zh-CN.md)
+English · [简体中文](https://github.com/buyun00/Summon-Bot/blob/main/.github/SECURITY.zh-CN.md)
 
 # Summon Bot security policy
 
