@@ -18,7 +18,7 @@
 
 </div>
 
-https://github.com/user-attachments/assets/24ce6a38-f559-4ddf-aaf8-1f0c062eab38
+https://github.com/user-attachments/assets/03e7eef5-0a19-444d-b866-2bedc27d56b2
 
 Summon Bot puts an <strong>[all-around AI team](docs/ONBOARDING_AND_HELP.md)</strong> right on your primary workstation. [Every Bot](docs/PAPER_AVATARS.md) is a long-term teammate with lasting domain memory that collaborates within and across rooms, inspects primary source files, and catches each other’s mistakes—far beyond prompt-swapped cyber cosplay.
 

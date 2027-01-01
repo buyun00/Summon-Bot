@@ -18,7 +18,7 @@
 
 </div>
 
-https://github.com/user-attachments/assets/4d32a9b3-a9f2-4ae1-a72c-894c6049e038
+https://github.com/user-attachments/assets/0e955cf9-0e41-4c30-ac89-0f5a2829cf26
 
 Summon Bot 是一支驻扎在你主力电脑上的<strong>[全能 AI 协作团队](docs/ONBOARDING_AND_HELP.zh-CN.md)</strong>。这里的[每个 Bot](docs/PAPER_AVATARS.zh-CN.md) 都带着独立专业记忆长期上岗，能在群内乃至跨群分工配合、查证原件、互相质疑与纠错，绝非换套提示词演戏的“赛博 Cosplay”。
 
