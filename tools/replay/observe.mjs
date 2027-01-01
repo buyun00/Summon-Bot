@@ -28,8 +28,13 @@ export async function usage(run, final = false) {
     if (Object.hasOwn(backgroundActors, row.purpose)) requireThat(row.botId === backgroundActors[row.purpose] &&
       row.connectionId === run.globalBindings[row.purpose], 'runtime', 'Background request crossed its binding: ' + row.id);
     if (['tension_supervisor', 'tension_supervisor_hub'].includes(row.purpose)) {
+      const validSessions = [
+        'tension-supervisor:' + row.roomId,
+        'tension-supervisor-obj:' + row.roomId,
+        'tension-supervisor-dir:' + row.roomId,
+      ];
       requireThat(row.botId === 'platform-supervisor' && row.connectionId === run.globalBindings.reflection &&
-        row.roomId && row.runId && row.sessionId === 'tension-supervisor:' + row.roomId,
+        row.roomId && row.runId && validSessions.includes(row.sessionId),
         'runtime', 'Supervisor actor, room or connection mismatch: ' + row.id);
     }
     if (row.purpose === 'reflection' || row.purpose === 'discovery') {

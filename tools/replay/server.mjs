@@ -26,11 +26,16 @@ function json(res, status, obj) { res.writeHead(status, { 'content-type': 'appli
 export function requestPurpose(binding, messages) {
   if (binding === 'fast_read' && facts(messages).some(f => f.type === 'pulse_glance')) return 'pulse_glance';
   if (binding === 'reflection') {
-    const input = facts(messages).findLast(f =>
-      ['reflection_input', 'discovery_input', 'tension_supervisor_delta'].includes(f.type));
+    const input = facts(messages).findLast(f => [
+      'reflection_input', 'discovery_input', 'tension_supervisor_delta',
+      'user_objective_extract', 'user_objective_update', 'tension_supervisor_direction_check',
+    ].includes(f.type));
     if (input?.type === 'discovery_input') return 'discovery';
     if (input?.type === 'tension_supervisor_delta') {
       return input.triggers?.some(t => t.from_hub === true) ? 'tension_supervisor_hub' : 'tension_supervisor';
+    }
+    if (['user_objective_extract', 'user_objective_update', 'tension_supervisor_direction_check'].includes(input?.type)) {
+      return 'tension_supervisor';
     }
   }
   return binding;

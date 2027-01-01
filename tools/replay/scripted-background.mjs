@@ -7,6 +7,46 @@ export function scriptedBackground(run, { bot, purpose, request }) {
   const reply = data => ({ text: JSON.stringify(data) });
   if (purpose === 'tension_supervisor' || purpose === 'tension_supervisor_hub') {
     const inputs = facts(request.messages);
+    const objInput = inputs.findLast(f => f.type === 'user_objective_extract' || f.type === 'user_objective_update');
+    if (objInput) {
+      requireThat(bot === 'global' && objInput.room_id, 'behavior', 'Supervisor objective extraction requires a room id');
+      run.note('supervisor.objective', { bot, room: objInput.room_id, type: objInput.type });
+      if (objInput.type === 'user_objective_update') {
+        return reply({
+          changed: false,
+          objectives: Array.isArray(objInput.existing_user_objective) ? objInput.existing_user_objective : [],
+        });
+      }
+      const firstRef = objInput.room_user_messages?.[0]?.ref
+        || objInput.user_sources_index?.room_messages?.[0]?.ref
+        || objInput.hub_directives?.[0]?.source_id
+        || objInput.user_sources_index?.hub_directives?.[0]?.source_id
+        || null;
+      return reply({
+        changed: true,
+        objectives: [{
+          end_use: 'Complete the user request in this room accurately.',
+          refs: firstRef ? [firstRef] : [],
+          counterexample: 'Marking work complete without delivering what the user asked for.',
+          limits: 'Stay within the stated user request.',
+        }],
+      });
+    }
+    const dirInput = inputs.findLast(f => f.type === 'tension_supervisor_direction_check');
+    if (dirInput) {
+      requireThat(bot === 'global' && dirInput.room_id && Array.isArray(dirInput.tasks_for_direction_check),
+        'behavior', 'Supervisor direction check requires a room id and task list');
+      run.note('supervisor.direction', { bot, room: dirInput.room_id, tasks: dirInput.tasks_for_direction_check.map(t => t.task_id) });
+      return reply({
+        task_checks: dirInput.tasks_for_direction_check.map(t => ({
+          task_id: t.task_id,
+          objective_match: 'matched',
+          real_path: 'Observed room task progress matches recorded state.',
+          gap: 'No direction mismatch observed.',
+          verdict: 'ok',
+        })),
+      });
+    }
     const anchor = inputs.findLast(f => f.type === 'tension_supervisor_anchor');
     const delta = inputs.findLast(f => f.type === 'tension_supervisor_delta');
     requireThat(bot === 'global' && anchor?.room_id && anchor.room_id === delta?.room_id &&

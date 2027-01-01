@@ -91,6 +91,8 @@ export class TensionSupervisorService {
       pending_triggers: [],
       ledger: {
         summary: '',
+        user_objective: null,
+        direction_state: null,
         open_concerns: [],
         rejected_routes: [],
         user_directives: [],
@@ -551,21 +553,27 @@ export class TensionSupervisorService {
     }, { activate: !roomStopped, allowFocusIfExplicit: true, urgent: true });
     if (queued && !roomStopped) {
       const rec = this.ensureRecord(targetRoomId);
-      const directives = [...(rec.ledger?.user_directives || []), {
-        at: nowIso,
-        source: 'hub_card_reply',
-        decision_id: card.decision_id,
-        message_id: userMessage.id,
-        ...(card.task_id ? { task_id: card.task_id } : {}),
-        ...(Number.isSafeInteger(card.goal_revision) ? { goal_revision: card.goal_revision } : {}),
-        text: preserved.text,
-        ...(preserved.text_file ? { text_file: preserved.text_file } : {}),
-      }].slice(-12);
-      this.store.save(supervisorRecords, {
-        id: targetRoomId,
-        ledger: { ...(rec.ledger || {}), user_directives: directives, updated_at: nowIso },
-        updated_at: nowIso,
-      });
+      const hasAttachment = Array.isArray(userMessage.attachments) && userMessage.attachments.length > 0;
+      if (preserved.text || hasAttachment) {
+        const directives = [...(rec.ledger?.user_directives || []), {
+          id: `hub_msg:${userMessage.id}`,
+          at: nowIso,
+          source: 'hub_card_reply',
+          decision_id: card.decision_id,
+          message_id: userMessage.id,
+          parent_message_id: parentMessage.id,
+          ...(card.title ? { card_title: card.title } : {}),
+          ...(card.task_id ? { task_id: card.task_id } : {}),
+          ...(Number.isSafeInteger(card.goal_revision) ? { goal_revision: card.goal_revision } : {}),
+          text: preserved.text,
+          ...(preserved.text_file ? { text_file: preserved.text_file, text_total_chars: preserved.text_total_chars } : {}),
+        }];
+        this.store.save(supervisorRecords, {
+          id: targetRoomId,
+          ledger: { ...(rec.ledger || {}), user_directives: directives, updated_at: nowIso },
+          updated_at: nowIso,
+        });
+      }
     }
     if (queued) {
       this.platform.room?.updateMessageCard?.(parentMessage.id, {
@@ -644,12 +652,14 @@ export class TensionSupervisorService {
     const roomStopped = Boolean(this.platform.deliveries?.isRoomStopped?.(roomId));
     const directives = (!roomStopped && preserved.text)
       ? [...(rec.ledger?.user_directives || []), {
+          id: context?.call_id ? `hub_call:${context.call_id}` : `hub_dir:${randomUUID().slice(0, 10)}`,
           at: nowIso,
           source: 'hub_instruction',
+          ...(context?.call_id ? { call_id: context.call_id } : {}),
           ...(sourceMessageId ? { message_id: sourceMessageId } : {}),
           text: preserved.text,
-          ...(preserved.text_file ? { text_file: preserved.text_file } : {}),
-        }].slice(-12)
+          ...(preserved.text_file ? { text_file: preserved.text_file, text_total_chars: preserved.text_total_chars } : {}),
+        }]
       : (rec.ledger?.user_directives || []);
     const nextStatus = roomStopped
       ? (rec.status === 'active' ? 'dormant' : rec.status)

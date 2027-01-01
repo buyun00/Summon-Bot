@@ -166,7 +166,7 @@ for (const changed of [false, true]) {
     const task = { id: 'goal', room_id: 'r', status: 'completed', goal_revision: 2, done_criteria: 'handoff' };
     const { service, platform, runtime, store, cards, sent, review } = supervisorFixture(t, {
       verdict: 'correct',
-      lead_advice: { task_id: task.id, text: 'Check handoff' },
+      lead_advice: { task_id: task.id, advice_kind: 'direction', problem_key: 'handoff', text: 'Check handoff' },
     });
     store.save('rooms', { ...room, lead_bot_id: 'b' });
     store.save('platform-bots', { id: 'b', name: 'Lead', enabled: true });
@@ -179,6 +179,22 @@ for (const changed of [false, true]) {
     service.enqueueTrigger('r', { kind: 'normal_completion_audit', task_id: task.id, goal_revision: 2 });
     const respond = runtime.reply;
     runtime.reply = args => {
+      if (args.streamOptions?.usageContext?.stage === 'direction_check') {
+        return {
+          message: { stopReason: 'stop' },
+          text: JSON.stringify({
+            task_checks: [{
+              task_id: task.id,
+              objective_match: 'matched',
+              real_path: 'Task marked completed without verified handoff',
+              gap: 'Confirm handoff before closing',
+              problem_key: 'handoff',
+              verdict: 'correct',
+            }],
+          }),
+          totalTokens: 13,
+        };
+      }
       if (changed) Object.assign(task, { status: 'active', goal_revision: 3 });
       return respond(args);
     };
@@ -226,7 +242,7 @@ test('focused reviews preserve last_periodic_check_at, last_periodic_summary, an
   // last_periodic_check_at records snapshot capture time (05:35:00), not completion time (05:36:00).
   assert.equal(afterPeriodic.last_periodic_check_at, new Date(baseMs).toISOString());
   assert.equal(afterPeriodic.ledger.last_periodic_summary, 'Global allocation: evaluate parallel node work');
-  assert.deepEqual(afterPeriodic.ledger.open_concerns, ['memory gap']);
+  assert.deepEqual(afterPeriodic.ledger.open_concerns.map(c => [c.kind, c.summary]), [['general', 'memory gap']]);
   // Pure periodic snapshot collapses future watches and omits step notes.
   assert.equal(capturedDeltas[0].review_scope, 'global_periodic');
   assert.equal(capturedDeltas[0].tasks[0].steps[0].note, undefined);
@@ -245,7 +261,7 @@ test('focused reviews preserve last_periodic_check_at, last_periodic_summary, an
   assert.equal(afterFocused.last_periodic_check_at, new Date(baseMs).toISOString());
   assert.equal(afterFocused.ledger.last_periodic_summary, 'Global allocation: evaluate parallel node work');
   assert.equal(afterFocused.ledger.summary, 'Focused UI check passed');
-  assert.deepEqual(afterFocused.ledger.open_concerns, ['memory gap']);
+  assert.deepEqual(afterFocused.ledger.open_concerns.map(c => [c.kind, c.summary]), [['general', 'memory gap']]);
   assert.equal(capturedDeltas[1].review_scope, 'focused_review');
   assert.equal(capturedDeltas[1].window_execution_summary, undefined);
   assert.equal(capturedDeltas[1].dossier.recent_resolved_concerns, undefined);
@@ -295,6 +311,21 @@ test('per-stage outcomes advance monotonically and window summary captures clipp
 
   const capturedDeltas = [];
   runtime.reply = args => {
+    if (args.streamOptions?.usageContext?.stage === 'direction_check') {
+      return {
+        message: { stopReason: 'stop' },
+        text: JSON.stringify({
+          task_checks: [{
+            task_id: 'goal',
+            objective_match: 'matched',
+            real_path: 'Window execution progressed as expected',
+            gap: 'Aligned with current task progress',
+            verdict: 'ok',
+          }],
+        }),
+        totalTokens: 13,
+      };
+    }
     capturedDeltas.push(JSON.parse(args.messages.at(-1)?.content?.[0]?.text || '{}'));
     // Simulate an op that starts and finishes during model analysis (05:35:10 - 05:35:50) before commit at 05:36:00.
     if (capturedDeltas.length === 1) {
@@ -425,7 +456,7 @@ for (const relevantChange of [false, true]) {
 test('mixed active and audit tasks never silently borrow task_id and dormant rooms drop stale periodic triggers', async t => {
   const activeTask = { id: 'activeA', room_id: 'r', intent: 'execute', status: 'active', goal_revision: 1, title: 'Active A' };
   const doneTask = { id: 'doneB', room_id: 'r', intent: 'execute', status: 'completed', goal_revision: 2, title: 'Done B' };
-  const { service, platform, store, review, find } = supervisorFixture(t, {
+  const { service, platform, runtime, store, review, find } = supervisorFixture(t, {
     verdict: 'correct',
     lead_advice: { text: 'Clarify wrap-up without explicit task_id' },
   });
@@ -437,6 +468,25 @@ test('mixed active and audit tasks never silently borrow task_id and dormant roo
     get: id => roomTasks.find(item => item.id === id) || null,
     rawForRoom: () => roomTasks,
     enqueueStewardEvent: (_room, leadId, payload) => { stewardEvents.push({ leadId, ...payload }); return payload; },
+  };
+  const respond = runtime.reply;
+  runtime.reply = args => {
+    if (args.streamOptions?.usageContext?.stage === 'direction_check') {
+      return {
+        message: { stopReason: 'stop' },
+        text: JSON.stringify({
+          task_checks: [{
+            task_id: 'doneB',
+            objective_match: 'matched',
+            real_path: 'Done B delivered expected result',
+            gap: 'No direction mismatch on Done B',
+            verdict: 'ok',
+          }],
+        }),
+        totalTokens: 13,
+      };
+    }
+    return respond(args);
   };
   service.enqueueTrigger('r', { kind: 'normal_completion_audit', anchor: 'audit:doneB', task_id: 'doneB', goal_revision: 2 });
   await review();
