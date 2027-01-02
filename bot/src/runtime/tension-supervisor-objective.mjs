@@ -1,8 +1,9 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { toToolDeclaration } from '@earendil-works/pi-ai';
-import { summonHubRoomId } from '../../../capabilities/bot-management/roles.mjs';
+import { groupLeadRole, summonHubRoomId } from '../../../capabilities/bot-management/roles.mjs';
+import { isFormalProjectLead, isInternalOnlyMessage, visibleToUserMessage } from '../../../capabilities/chatroom/message-data.mjs';
 import { textMessage, toolObservation } from '../context/projection.mjs';
 import { runAuxModelWithTools } from './aux-tool-loop.mjs';
 import { extractJsonObject } from './fast-read-decision.mjs';
@@ -1079,6 +1080,63 @@ export async function runUserObjectiveExtraction({
 
 // --- Structured open_concerns management ---
 
+function stableLegacyConcernId(taskId, problemKey, summary) {
+  const hash = createHash('sha1')
+    .update(`${taskId || ''}|${String(problemKey || '').trim().toLowerCase()}|${String(summary || '').trim()}`)
+    .digest('hex')
+    .slice(0, 10);
+  return `gc_${hash}`;
+}
+
+export function resolveRoomLeadId(platform, room) {
+  if (!room || typeof room !== 'object') return null;
+  const members = Array.isArray(room.members) ? room.members.filter(id => id && id !== 'user') : [];
+  if (room.lead_bot_id && members.includes(room.lead_bot_id)) return room.lead_bot_id;
+  for (const id of members) {
+    const botRec = platform?.store?.get?.('platform-bots', id) || null;
+    if (isFormalProjectLead(room, id, botRec) || botRec?.built_in_role?.id === groupLeadRole) return id;
+  }
+  return null;
+}
+
+export function extractReferencedSessionIds(message, roomSessionIds) {
+  if (!message || typeof message !== 'object' || !(roomSessionIds instanceof Set) || roomSessionIds.size === 0) {
+    return [];
+  }
+  const found = new Set();
+  if (typeof message.forSessionId === 'string' && roomSessionIds.has(message.forSessionId)) {
+    found.add(message.forSessionId);
+  }
+  if (Array.isArray(message.references)) {
+    for (const ref of message.references) {
+      if (ref?.kind === 'session' && typeof ref.id === 'string' && roomSessionIds.has(ref.id)) {
+        found.add(ref.id);
+      }
+    }
+  }
+  // Machine-ID matching only (full UUID or unambiguous 8+-hex prefix matching an actual session in this room).
+  const blob = `${typeof message.content === 'string' ? message.content : ''}\n${typeof message.details === 'string' ? message.details : ''}`;
+  const tokens = blob.match(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?\b/gi);
+  if (tokens && tokens.length) {
+    for (const rawTok of new Set(tokens.map(t => t.toLowerCase()))) {
+      if (roomSessionIds.has(rawTok)) {
+        found.add(rawTok);
+        continue;
+      }
+      let matched = null;
+      let ambiguous = false;
+      for (const sid of roomSessionIds) {
+        if (sid.toLowerCase().startsWith(rawTok)) {
+          if (matched) { ambiguous = true; break; }
+          matched = sid;
+        }
+      }
+      if (matched && !ambiguous) found.add(matched);
+    }
+  }
+  return [...found];
+}
+
 export function normalizeOpenConcerns(rawList, fallbackIso = new Date().toISOString()) {
   if (!Array.isArray(rawList)) return [];
   const out = [];
@@ -1086,11 +1144,13 @@ export function normalizeOpenConcerns(rawList, fallbackIso = new Date().toISOStr
     if (typeof item === 'string') {
       const clean = item.trim();
       if (!clean) continue;
+      const stableId = stableLegacyConcernId(null, null, clean);
       out.push({
+        id: stableId,
         kind: 'general',
         task_id: null,
         goal_revision: null,
-        problem_key: null,
+        problem_key: stableId,
         verdict: null,
         summary: clean,
         real_path: null,
@@ -1120,11 +1180,21 @@ export function normalizeOpenConcerns(rawList, fallbackIso = new Date().toISOStr
     const evidenceRefs = Array.isArray(item.evidence_refs)
       ? [...new Set(item.evidence_refs.map(r => String(r ?? '').trim()).filter(Boolean))]
       : [];
+    const taskId = typeof item.task_id === 'string' && item.task_id.trim() ? item.task_id.trim() : null;
+    const rawKey = typeof item.problem_key === 'string' && item.problem_key.trim() ? item.problem_key.trim().slice(0, 80) : null;
+    const rawId = typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 120) : null;
+    const resolvedId = kind === 'direction'
+      ? (rawId || `dir:${taskId || 'room'}:${rawKey || 'default'}`)
+      : (rawId || stableLegacyConcernId(taskId, rawKey, summary));
+    const resolvedKey = kind === 'direction'
+      ? rawKey
+      : (rawKey || resolvedId);
     out.push({
+      id: resolvedId,
       kind,
-      task_id: typeof item.task_id === 'string' && item.task_id.trim() ? item.task_id.trim() : null,
+      task_id: taskId,
       goal_revision: Number.isSafeInteger(Number(item.goal_revision)) ? Number(item.goal_revision) : null,
-      problem_key: typeof item.problem_key === 'string' && item.problem_key.trim() ? item.problem_key.trim().slice(0, 80) : null,
+      problem_key: resolvedKey,
       verdict,
       summary: summary || (typeof item.gap === 'string' ? item.gap.trim() : ''),
       real_path: typeof item.real_path === 'string' && item.real_path.trim() ? item.real_path.trim() : null,
@@ -1143,15 +1213,35 @@ export function normalizeOpenConcerns(rawList, fallbackIso = new Date().toISOStr
   return out;
 }
 
-// --- Stage 2: Task-scoped direct evidence projection & independent direction check ---
+// --- Stage 2: Task-scoped lightweight signatures, selection, evidence projection & independent direction check ---
 
-function formatEvidenceRecord(row, m, platform, dataRoot) {
+export function formatEvidenceRecord(row, m, platform, dataRoot, { cutoffIso = null, roomSessionIds = null } = {}) {
   const seq = Number(row.sequence) || 0;
   const author = m.senderId === 'user'
     ? 'user'
     : (m.senderId === 'system'
       ? 'system'
       : (platform.actorLabel?.(m.senderId) || m.senderName || m.senderId));
+  const mentions = Array.isArray(m.mentions) && m.mentions.length
+    ? m.mentions
+        .filter(id => typeof id === 'string' && id.trim())
+        .map(id => ({
+          id,
+          name: id === 'user' ? 'user' : (platform.actorLabel?.(id) || id),
+        }))
+    : [];
+  const acks = Array.isArray(m.acks) && m.acks.length
+    ? m.acks
+        .filter(a => a && typeof a === 'object' && a.botId && (!cutoffIso || !a.at || a.at <= cutoffIso))
+        .map(a => ({
+          bot_id: a.botId,
+          bot_name: platform.actorLabel?.(a.botId) || a.botId,
+          label: a.label || '收到',
+          at: a.at || null,
+        }))
+    : [];
+  const referencedSessionIds = roomSessionIds ? extractReferencedSessionIds(m, roomSessionIds) : [];
+  const internalOnly = isInternalOnlyMessage(m);
   const out = {
     ref: `#${seq}`,
     seq,
@@ -1162,6 +1252,13 @@ function formatEvidenceRecord(row, m, platform, dataRoot) {
     ...(m.taskId ? { task_id: m.taskId } : {}),
     ...(m.forSessionId ? { for_session_id: m.forSessionId } : {}),
     ...(m.replyTo ? { reply_to: m.replyTo } : {}),
+    ...(m.replyAuthorId ? { reply_author_id: m.replyAuthorId } : {}),
+    ...(m.directed === true ? { directed: true } : {}),
+    ...(internalOnly ? { internal_only: true } : {}),
+    ...(m.awaitingReply === true ? { awaiting_reply: true } : {}),
+    ...(mentions.length ? { mentions } : {}),
+    ...(acks.length ? { acks } : {}),
+    ...(referencedSessionIds.length ? { referenced_session_ids: referencedSessionIds } : {}),
   };
   const content = typeof m.content === 'string' ? m.content.trim() : '';
   const details = typeof m.details === 'string' ? m.details.trim() : '';
@@ -1208,27 +1305,59 @@ function formatEvidenceRecord(row, m, platform, dataRoot) {
   return out;
 }
 
-export function collectTaskDirectionEvidence({
+function isSentDeliveryAttempt(d) {
+  return Boolean(d && (d.status === 'delivered' || d.status === 'displayed'));
+}
+
+function resolveActualDeliveryTime(dr, cutoffIso) {
+  if (!dr || typeof dr !== 'object') return null;
+  const sentTimes = [];
+  if (Array.isArray(dr.deliveries)) {
+    for (const d of dr.deliveries) {
+      if (!isSentDeliveryAttempt(d)) continue;
+      if (typeof d.at === 'string' && d.at && (!cutoffIso || d.at <= cutoffIso)) {
+        sentTimes.push(d.at);
+      }
+    }
+  }
+  if (typeof dr.delivered_at === 'string' && dr.delivered_at && (!cutoffIso || dr.delivered_at <= cutoffIso)) {
+    sentTimes.push(dr.delivered_at);
+  }
+  if (!sentTimes.length) return null;
+  sentTimes.sort();
+  // Use earliest actual delivery timestamp so later UI read/display metadata updates never churn the delivery key.
+  return sentTimes[0];
+}
+
+function makeDeliveryKey(dr, ts) {
+  const rid = dr?.result_id || dr?.id || 'delivery';
+  const rev = dr?.result_revision || 1;
+  return `${rid}@${rev}|${ts || ''}`;
+}
+
+function makeDeliveryRef(dr) {
+  const rid = dr?.result_id || dr?.id || 'delivery';
+  const rev = dr?.result_revision || 1;
+  return `${rid}@${rev}`;
+}
+
+export function computeTaskLightweightSignatures({
   platform,
+  room = null,
   roomId,
-  tasks,
-  auditTaskIds,
-  ledger,
+  tasks = [],
   cutoffSeq,
   cutoffIso,
-  windowStartIso,
 }) {
   const store = platform.store;
-  const dataRoot = platform.dataRoot || null;
-  const taskOutcomes = (ledger?.task_outcomes && typeof ledger.task_outcomes === 'object') ? ledger.task_outcomes : {};
-  const stepOutcomes = (ledger?.step_outcomes && typeof ledger.step_outcomes === 'object') ? ledger.step_outcomes : {};
-  const openConcerns = normalizeOpenConcerns(ledger?.open_concerns || [], cutoffIso);
-  const allDeliveries = (store?.list?.('delivery-results') || []).filter(r => r && r.room_id === roomId);
-
-  // Preload sessions bound directly to any target task in this room (strict task_id match, never by time proximity!).
+  const resolvedRoom = room || store?.get?.('rooms', roomId) || null;
+  const roomLeadId = resolveRoomLeadId(platform, resolvedRoom);
   const targetTaskIdSet = new Set(tasks.map(t => t.id));
   const sessionsByTask = new Map();
-  if (store?.db && targetTaskIdSet.size > 0) {
+  const sessionToTask = new Map();
+  const roomSessionIds = new Set();
+
+  if (store?.db) {
     try {
       const sessRows = store.db.prepare(`
         SELECT id, json_extract(data,'$.task_id') AS task_id, updated_at, created_at
@@ -1236,16 +1365,329 @@ export function collectTaskDirectionEvidence({
         WHERE kind='platform-sessions'
           AND (json_extract(data,'$.origin_room.id')=?
             OR (json_extract(data,'$.space.kind')='room' AND json_extract(data,'$.space.id')=?))
-          AND json_extract(data,'$.task_id') IS NOT NULL
       `).all(roomId, roomId);
       for (const s of sessRows) {
-        if (!s?.id || !targetTaskIdSet.has(s.task_id)) continue;
+        if (!s?.id) continue;
+        roomSessionIds.add(s.id);
+        if (!s.task_id || !targetTaskIdSet.has(s.task_id)) continue;
+        sessionToTask.set(s.id, s.task_id);
         let list = sessionsByTask.get(s.task_id);
         if (!list) { list = []; sessionsByTask.set(s.task_id, list); }
         list.push(s);
       }
     } catch {}
   }
+
+  const msgStatsByTask = new Map();
+  const ensureMsgStats = tid => {
+    let st = msgStatsByTask.get(tid);
+    if (!st) {
+      st = {
+        latest_msg_seq: 0,
+        latest_qualifying_msg_seq: 0,
+        latest_lead_dispatch_seq: 0,
+        linked_seqs: new Set(),
+      };
+      msgStatsByTask.set(tid, st);
+    }
+    return st;
+  };
+
+  if (store?.db && targetTaskIdSet.size > 0) {
+    try {
+      const rows = store.db.prepare(`
+        SELECT
+          rowid AS sequence,
+          json_extract(data,'$.senderId') AS sender_id,
+          json_extract(data,'$.taskId') AS task_id,
+          json_extract(data,'$.forSessionId') AS for_session_id,
+          json_extract(data,'$.directed') AS directed,
+          json_extract(data,'$.mentions') AS mentions_json,
+          json_extract(data,'$.excludeFromContext') AS exclude_from_context,
+          (${visibleToUserMessage}) AS is_visible
+        FROM records
+        WHERE kind='messages'
+          AND json_extract(data,'$.roomId')=?
+          AND rowid <= ?
+          AND (json_extract(data,'$.taskId') IS NOT NULL OR json_extract(data,'$.forSessionId') IS NOT NULL)
+        ORDER BY rowid ASC
+      `).all(roomId, cutoffSeq);
+      for (const row of rows) {
+        if (row.exclude_from_context === 1 || row.exclude_from_context === true) continue;
+        let tid = null;
+        if (row.task_id && targetTaskIdSet.has(row.task_id)) {
+          tid = row.task_id;
+        } else if (!row.task_id && row.for_session_id && sessionToTask.has(row.for_session_id)) {
+          tid = sessionToTask.get(row.for_session_id);
+        }
+        if (!tid) continue;
+        const seq = Number(row.sequence) || 0;
+        const st = ensureMsgStats(tid);
+        if (seq > st.latest_msg_seq) st.latest_msg_seq = seq;
+        st.linked_seqs.add(seq);
+        const senderId = row.sender_id || null;
+        if (senderId === 'user') continue;
+        const isDirected = row.directed === 1 || row.directed === true;
+        const isVisible = row.is_visible === 1 || row.is_visible === true;
+        let mentions = [];
+        if (typeof row.mentions_json === 'string' && row.mentions_json.startsWith('[')) {
+          try { mentions = JSON.parse(row.mentions_json); } catch {}
+        }
+        const hasBotMentions = Array.isArray(mentions) && mentions.some(id => id && id !== 'user' && id !== senderId);
+        const isLeadDirected = Boolean(roomLeadId && senderId === roomLeadId && isDirected);
+        const isLeadDispatch = Boolean(roomLeadId && senderId === roomLeadId && (isDirected || hasBotMentions));
+        if (isLeadDispatch && seq > st.latest_lead_dispatch_seq) {
+          st.latest_lead_dispatch_seq = seq;
+        }
+        if ((isVisible || isLeadDirected) && seq > st.latest_qualifying_msg_seq) {
+          st.latest_qualifying_msg_seq = seq;
+        }
+      }
+    } catch {}
+  }
+
+  const allDeliveries = (store?.list?.('delivery-results') || []).filter(r => r && r.room_id === roomId);
+  const deliveriesByTask = new Map();
+  for (const dr of allDeliveries) {
+    if (!dr.task_id || !targetTaskIdSet.has(dr.task_id)) continue;
+    const actualDeliveredAt = resolveActualDeliveryTime(dr, cutoffIso);
+    if (!actualDeliveredAt) continue; // Only actual deliveries (not generated/pending/failed drafts) count as deliveries.
+    let list = deliveriesByTask.get(dr.task_id);
+    if (!list) { list = []; deliveriesByTask.set(dr.task_id, list); }
+    list.push({ record: dr, ts: actualDeliveredAt, key: makeDeliveryKey(dr, actualDeliveredAt), ref: makeDeliveryRef(dr) });
+  }
+
+  const taskSignatures = {};
+  const linkedSeqsByTask = new Map();
+  for (const t of tasks) {
+    const goalRev = t.goal_revision || 1;
+    const doneSteps = (t.steps || []).filter(s => s && s.status === 'done').map(s => s.id).sort();
+    const st = msgStatsByTask.get(t.id) || {
+      latest_msg_seq: 0,
+      latest_qualifying_msg_seq: 0,
+      latest_lead_dispatch_seq: 0,
+      linked_seqs: new Set(),
+    };
+    linkedSeqsByTask.set(t.id, st.linked_seqs);
+    const taskDeliveries = deliveriesByTask.get(t.id) || [];
+    let latestDeliveryAt = '';
+    const deliveryKeys = [];
+    const deliveryRefs = [];
+    for (const d of taskDeliveries) {
+      if (d.ts && d.ts > latestDeliveryAt) latestDeliveryAt = d.ts;
+      deliveryKeys.push(d.key);
+      deliveryRefs.push(d.ref);
+    }
+    const sortedDeliveryKeys = [...new Set(deliveryKeys)].sort();
+    const sortedDeliveryRefs = [...new Set(deliveryRefs)].sort();
+    const hasExecutionEvidence = doneSteps.length > 0
+      || sortedDeliveryKeys.length > 0
+      || st.latest_qualifying_msg_seq > 0;
+
+    taskSignatures[t.id] = {
+      goal_revision: goalRev,
+      status: t.status,
+      done_steps: doneSteps,
+      latest_msg_seq: st.latest_msg_seq,
+      latest_qualifying_msg_seq: st.latest_qualifying_msg_seq,
+      latest_lead_dispatch_seq: st.latest_lead_dispatch_seq,
+      latest_delivery_at: latestDeliveryAt || null,
+      delivery_keys: sortedDeliveryKeys,
+      delivery_refs: sortedDeliveryRefs,
+      has_execution_evidence: hasExecutionEvidence,
+    };
+  }
+
+  return {
+    taskSignatures,
+    sessionsByTask,
+    deliveriesByTask,
+    linkedSeqsByTask,
+    roomSessionIds,
+    roomLeadId,
+  };
+}
+
+export function isEvidenceRefCheckedForTask(rawRef, prevSig, linkedSeqs = null) {
+  const token = String(rawRef ?? '').trim();
+  if (!token || !prevSig) return false;
+  const lower = token.toLowerCase();
+  const rechecked = Array.isArray(prevSig.rechecked_evidence_refs)
+    ? new Set(prevSig.rechecked_evidence_refs.map(r => String(r).trim().toLowerCase()))
+    : null;
+  if (rechecked && rechecked.has(lower)) return true;
+  const seqMatch = token.match(/^#(\d{1,12})$/);
+  if (seqMatch) {
+    const seq = Number(seqMatch[1]);
+    const checkedSeq = Number(prevSig.checked_msg_seq ?? prevSig.latest_msg_seq) || 0;
+    if (seq > 0 && seq <= checkedSeq && linkedSeqs && linkedSeqs.has(seq)) {
+      return true;
+    }
+    return false;
+  }
+  const checkedDeliveryKeys = Array.isArray(prevSig.checked_delivery_keys) ? prevSig.checked_delivery_keys : [];
+  for (const dk of checkedDeliveryKeys) {
+    const idPart = String(dk).split('|')[0];
+    const bareId = idPart.split('@')[0];
+    if (lower === idPart.toLowerCase() || lower === bareId.toLowerCase() || lower === String(dk).toLowerCase()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function selectTasksForDirectionCheck({
+  candidateTasks = [],
+  allRoomTasks = [],
+  auditTaskIds = new Set(),
+  recheckRequestsByTask = new Map(),
+  taskSignatures = {},
+  linkedSeqsByTask = new Map(),
+  prevDirectionState = null,
+  prevOpenConcerns = [],
+  activeObjRev = 0,
+  prevObjRev = 0,
+  objectiveChangedThisRun = false,
+  hasPeriodicScopeTrigger = false,
+}) {
+  const prevSigs = (prevDirectionState?.task_signatures && typeof prevDirectionState.task_signatures === 'object')
+    ? prevDirectionState.task_signatures
+    : {};
+  const openDirByTask = new Map();
+  for (const c of prevOpenConcerns) {
+    if (c && c.kind === 'direction' && c.task_id) openDirByTask.set(c.task_id, c);
+  }
+
+  const objectiveRevisedFromPrior = Boolean(objectiveChangedThisRun && prevObjRev > 0 && activeObjRev > prevObjRev);
+  const selectedTasks = [];
+  const selectedTaskIds = new Set();
+
+  const detectTaskFactChanges = (cur, prev, { includeAnyLinkedMsg = false } = {}) => {
+    if (!cur || !prev) return [];
+    const changes = [];
+    const prevCheckedSeq = Number(prev.checked_msg_seq ?? prev.latest_msg_seq) || 0;
+    const prevDoneSteps = Array.isArray(prev.done_steps) ? [...prev.done_steps].sort() : [];
+    const prevDeliveryKeys = Array.isArray(prev.checked_delivery_keys) ? new Set(prev.checked_delivery_keys) : null;
+    const hasNewDelivery = prevDeliveryKeys
+      ? cur.delivery_keys.some(dk => !prevDeliveryKeys.has(dk))
+      : Boolean(cur.latest_delivery_at && cur.latest_delivery_at !== prev.latest_delivery_at);
+    if (cur.goal_revision !== prev.goal_revision) changes.push('goal_revision_changed');
+    if (cur.status !== prev.status) changes.push('status_changed');
+    if (JSON.stringify(cur.done_steps) !== JSON.stringify(prevDoneSteps)) changes.push('done_steps_changed');
+    if (hasNewDelivery) changes.push('new_delivery');
+    if (cur.latest_qualifying_msg_seq > prevCheckedSeq) changes.push('qualifying_message');
+    if (includeAnyLinkedMsg && cur.latest_msg_seq > prevCheckedSeq) changes.push('open_deviation_new_evidence');
+    return changes;
+  };
+
+  for (const t of candidateTasks) {
+    const cur = taskSignatures[t.id];
+    if (!cur) continue;
+    const prev = prevSigs[t.id] || null;
+    const openDir = openDirByTask.get(t.id) || null;
+    const isFinalAudit = auditTaskIds.has(t.id);
+    const recheckReq = recheckRequestsByTask.get(t.id) || null;
+    const linkedSeqs = linkedSeqsByTask.get(t.id) || null;
+    const reasons = [];
+    let extraEvidenceRefs = [];
+
+    if (isFinalAudit) {
+      reasons.push('normal_completion_audit');
+    }
+
+    if (recheckReq) {
+      const requestedRefs = Array.isArray(recheckReq.evidence_refs) ? recheckReq.evidence_refs : [];
+      const uncheckedRefs = prev
+        ? requestedRefs.filter(r => !isEvidenceRefCheckedForTask(r, prev, linkedSeqs))
+        : requestedRefs;
+      if (uncheckedRefs.length > 0 || (!prev && requestedRefs.length === 0)) {
+        reasons.push('direction_recheck');
+        extraEvidenceRefs = uncheckedRefs;
+      }
+    }
+
+    if (hasPeriodicScopeTrigger && t.intent === 'execute' && activeObjRev > 0) {
+      const prevCheckedObjRev = prev
+        ? Number(prev.checked_objective_revision ?? prevDirectionState?.checked_objective_revision ?? 0)
+        : 0;
+      if (objectiveRevisedFromPrior || (prev != null && activeObjRev > prevCheckedObjRev)) {
+        reasons.push('objective_revised');
+      }
+    }
+
+    if (hasPeriodicScopeTrigger) {
+      if (!prev) {
+        if (cur.has_execution_evidence) reasons.push('first_execution_evidence');
+      } else {
+        reasons.push(...detectTaskFactChanges(cur, prev, { includeAnyLinkedMsg: Boolean(openDir) }));
+      }
+    }
+
+    if (reasons.length > 0) {
+      selectedTaskIds.add(t.id);
+      selectedTasks.push({
+        task: t,
+        reasons,
+        isFinalAudit,
+        extraEvidenceRefs,
+      });
+    }
+  }
+
+  // Carry forward valid undelivered `correct` judgments from ledger into scheduling & unhandled-correction check
+  // ONLY when no fresh task facts (done_steps, status, deliveries, messages), task revision, or user objective revision invalidated them.
+  const carriedLedgerCorrections = [];
+  const taskById = new Map(allRoomTasks.map(t => [t.id, t]));
+  for (const [tid, c] of openDirByTask.entries()) {
+    if (selectedTaskIds.has(tid)) continue;
+    if (c.verdict !== 'correct' || c.advice_sent !== false) continue;
+    const liveTask = taskById.get(tid);
+    if (!liveTask || liveTask.status === 'cancelled') continue;
+    if (c.goal_revision != null && (liveTask.goal_revision || 1) !== c.goal_revision) continue;
+    if (c.objective_revision != null && activeObjRev > 0 && c.objective_revision !== activeObjRev) continue;
+    const curSig = taskSignatures[tid] || null;
+    const prevSig = prevSigs[tid] || null;
+    if (curSig && prevSig && detectTaskFactChanges(curSig, prevSig, { includeAnyLinkedMsg: true }).length > 0) {
+      continue; // Fresh facts exist (e.g., withdrawn done_steps or new delivery): do not inherit stale correction!
+    }
+    carriedLedgerCorrections.push({
+      task_id: tid,
+      goal_revision: liveTask.goal_revision || 1,
+      objective_revision: activeObjRev || c.objective_revision || 0,
+      objective_match: 'matched',
+      matched_objective_refs: [],
+      real_path: c.real_path || '',
+      gap: c.summary || '',
+      evidence_refs: Array.isArray(c.evidence_refs) ? c.evidence_refs : [],
+      problem_key: c.problem_key || `dir:${tid.slice(0, 8)}`,
+      verdict: 'correct',
+      carried_from_ledger: true,
+    });
+  }
+
+  return { selectedTasks, selectedTaskIds, carriedLedgerCorrections };
+}
+
+export function collectTaskDirectionEvidence({
+  platform,
+  roomId,
+  selectedTasks = [],
+  sessionsByTask = new Map(),
+  deliveriesByTask = new Map(),
+  roomSessionIds = new Set(),
+  prevDirectionState = null,
+  ledger,
+  cutoffSeq,
+  cutoffIso,
+}) {
+  const store = platform.store;
+  const dataRoot = platform.dataRoot || null;
+  const taskOutcomes = (ledger?.task_outcomes && typeof ledger.task_outcomes === 'object') ? ledger.task_outcomes : {};
+  const stepOutcomes = (ledger?.step_outcomes && typeof ledger.step_outcomes === 'object') ? ledger.step_outcomes : {};
+  const openConcerns = normalizeOpenConcerns(ledger?.open_concerns || [], cutoffIso);
+  const prevSigs = (prevDirectionState?.task_signatures && typeof prevDirectionState.task_signatures === 'object')
+    ? prevDirectionState.task_signatures
+    : {};
 
   const formatSameRevOutcome = (rec, goalRev) => {
     if (!rec || typeof rec !== 'object') return 'unknown';
@@ -1258,58 +1700,75 @@ export function collectTaskDirectionEvidence({
     };
   };
 
-  const taskEvidenceList = [];
-  const taskSignatures = {};
+  const bySeqStmt = store?.db
+    ? store.db.prepare(`SELECT rowid AS sequence, data FROM records WHERE kind='messages' AND json_extract(data,'$.roomId')=? AND rowid=?`)
+    : null;
+  const byIdStmt = store?.db
+    ? store.db.prepare(`SELECT rowid AS sequence, data FROM records WHERE kind='messages' AND id=?`)
+    : null;
 
-  for (const t of tasks) {
+  const taskEvidenceList = [];
+  const resolvedExtraRefsByTask = new Map();
+
+  for (const sel of selectedTasks) {
+    const t = sel.task;
+    const isFinalAudit = Boolean(sel.isFinalAudit);
+    const extraEvidenceRefs = Array.isArray(sel.extraEvidenceRefs) ? sel.extraEvidenceRefs : [];
+    const resolvedExtraRefs = [];
     const goalRev = t.goal_revision || 1;
-    const isFinalAudit = auditTaskIds.has(t.id);
-    const rangeStartIso = isFinalAudit ? '1970-01-01T00:00:00.000Z' : windowStartIso;
+    const prevSig = prevSigs[t.id] || null;
+    // Per-task incremental cursor: messages strictly after checked_msg_seq up to cutoffSeq;
+    // start from earliest traceable original (0) when no cursor exists; never limit final audits.
+    const afterSeq = isFinalAudit
+      ? 0
+      : (Number(prevSig?.checked_msg_seq ?? prevSig?.latest_msg_seq) || 0);
     const taskSessions = sessionsByTask.get(t.id) || [];
     const taskSessionIdSet = new Set(taskSessions.map(s => s.id));
 
-    // Strictly task-linked room messages within [rangeStartIso, cutoffIso] and rowid <= cutoffSeq.
     const windowRecords = [];
     const seenSeqs = new Set();
-    let latestTaskMsgSeq = 0;
+    const seenMsgIds = new Set();
 
     if (store?.db) {
       try {
-        // Track highest task-linked seq up to cutoff (even if before windowStartIso) for signature & change checks.
-        const allTaskMsgRows = store.db.prepare(`
+        const rows = store.db.prepare(`
           SELECT rowid AS sequence, created_at, data FROM records
           WHERE kind='messages'
             AND json_extract(data,'$.roomId')=?
+            AND rowid > ?
             AND rowid <= ?
             AND (json_extract(data,'$.taskId')=? OR json_extract(data,'$.forSessionId') IS NOT NULL)
           ORDER BY rowid ASC
-        `).all(roomId, cutoffSeq, t.id);
-        for (const row of allTaskMsgRows) {
+        `).all(roomId, afterSeq, cutoffSeq, t.id);
+        for (const row of rows) {
           let m;
           try { m = JSON.parse(row.data); } catch { continue; }
           if (!m || m.excludeFromContext) continue;
-          const directlyLinked = m.taskId === t.id || (m.forSessionId && taskSessionIdSet.has(m.forSessionId));
+          const directlyLinked = m.taskId === t.id || (!m.taskId && m.forSessionId && taskSessionIdSet.has(m.forSessionId));
           if (!directlyLinked) continue;
           const seq = Number(row.sequence) || 0;
-          if (seq > latestTaskMsgSeq) latestTaskMsgSeq = seq;
-          const msgAt = m.createdAt || row.created_at || '';
-          if (msgAt && msgAt < rangeStartIso) continue;
-          if (msgAt && msgAt > cutoffIso) continue;
           seenSeqs.add(seq);
-          windowRecords.push(formatEvidenceRecord(row, m, platform, dataRoot));
+          if (m.id) seenMsgIds.add(m.id);
+          windowRecords.push(formatEvidenceRecord(row, m, platform, dataRoot, { cutoffIso, roomSessionIds }));
         }
       } catch {}
     }
 
-    // Directly linked delivery-results for this task in range.
-    const taskDeliveriesAll = allDeliveries.filter(r => r.task_id === t.id);
+    // Deduplicate actual deliveries by time and ID; final audits include all actual deliveries up to cutoff.
+    const taskDeliveriesAll = deliveriesByTask.get(t.id) || [];
+    const prevDeliveryKeys = (!isFinalAudit && Array.isArray(prevSig?.checked_delivery_keys))
+      ? new Set(prevSig.checked_delivery_keys)
+      : null;
     const deliveriesInRange = [];
-    let latestDeliveryAt = '';
-    for (const dr of taskDeliveriesAll) {
-      const ts = dr.delivered_at || dr.updated_at || dr.generated_at || '';
-      if (ts && ts > cutoffIso) continue;
-      if (ts && ts > latestDeliveryAt) latestDeliveryAt = ts;
-      if (ts && ts < rangeStartIso) continue;
+    const seenDeliveryKeys = new Set();
+    for (const d of taskDeliveriesAll) {
+      const dr = d.record;
+      const include = isFinalAudit
+        || (prevDeliveryKeys
+          ? !prevDeliveryKeys.has(d.key)
+          : (!prevSig?.latest_delivery_at || !d.ts || d.ts > prevSig.latest_delivery_at));
+      if (!include) continue;
+      seenDeliveryKeys.add(d.key);
       deliveriesInRange.push({
         result_id: dr.result_id,
         revision: dr.result_revision || 1,
@@ -1320,32 +1779,45 @@ export function collectTaskDirectionEvidence({
         ...(dr.known_limitations ? { known_limitations: dr.known_limitations } : {}),
         ...(Array.isArray(dr.unverified_items) && dr.unverified_items.length ? { unverified_items: dr.unverified_items } : {}),
         ...(Array.isArray(dr.artifacts) && dr.artifacts.length ? { artifacts: dr.artifacts } : {}),
-        delivered_at: ts || null,
+        delivered_at: d.ts || null,
       });
     }
 
-    // Carry over raw evidence referenced by unresolved direction concerns for this task across windows
+    // Resolve raw evidence referenced by unresolved direction concerns OR on-demand direction_recheck triggers
     // (raw originals ONLY — never pass old supervisory verdicts into Stage 2!).
     const carriedRecords = [];
     const carriedDeliveries = [];
-    if (!isFinalAudit && store?.db) {
-      const taskConcerns = openConcerns.filter(c => c.kind === 'direction' && c.task_id === t.id);
-      const refTokens = [...new Set(taskConcerns.flatMap(c => c.evidence_refs || []))];
-      const bySeqStmt = store.db.prepare(`SELECT rowid AS sequence, data FROM records WHERE kind='messages' AND json_extract(data,'$.roomId')=? AND rowid=?`);
-      const byIdStmt = store.db.prepare(`SELECT rowid AS sequence, data FROM records WHERE kind='messages' AND id=?`);
-      const seenDeliveryIds = new Set(deliveriesInRange.map(d => `${d.result_id}:${d.revision}`));
+    const taskConcerns = openConcerns.filter(c => c.kind === 'direction' && c.task_id === t.id);
+    const concernRefSet = new Set(taskConcerns.flatMap(c => c.evidence_refs || []));
+    const extraRefSet = new Set(extraEvidenceRefs);
+    const refTokens = [...new Set([...(!isFinalAudit ? [...concernRefSet] : []), ...extraRefSet])];
+
+    if (refTokens.length > 0 && store?.db && bySeqStmt && byIdStmt) {
       for (const token of refTokens) {
+        const isExplicitRecheckRef = extraRefSet.has(token);
         const seqMatch = token.match(/^#(\d{1,12})$/);
         let row = null;
         if (seqMatch) {
           const seq = Number(seqMatch[1]);
-          if (seq <= cutoffSeq && !seenSeqs.has(seq)) {
+          if (seq <= cutoffSeq && seenSeqs.has(seq)) {
+            if (isExplicitRecheckRef) resolvedExtraRefs.push(token);
+            continue;
+          }
+          if (seq <= cutoffSeq) {
             try { row = bySeqStmt.get(roomId, seq); } catch {}
           }
         } else {
+          if (seenMsgIds.has(token)) {
+            if (isExplicitRecheckRef) resolvedExtraRefs.push(token);
+            continue;
+          }
           try {
             const candidate = byIdStmt.get(token);
-            if (candidate && Number(candidate.sequence) <= cutoffSeq && !seenSeqs.has(Number(candidate.sequence))) {
+            if (candidate && Number(candidate.sequence) <= cutoffSeq) {
+              if (seenSeqs.has(Number(candidate.sequence))) {
+                if (isExplicitRecheckRef) resolvedExtraRefs.push(token);
+                continue;
+              }
               row = candidate;
             }
           } catch {}
@@ -1353,21 +1825,37 @@ export function collectTaskDirectionEvidence({
         if (row) {
           try {
             const m = JSON.parse(row.data);
-            if (m && m.roomId === roomId && !m.excludeFromContext && (!m.taskId || m.taskId === t.id)) {
+            const linksTaskSession = Boolean(
+              taskSessionIdSet.size > 0 && (
+                (m.forSessionId && taskSessionIdSet.has(m.forSessionId))
+                || extractReferencedSessionIds(m, taskSessionIdSet).length > 0
+              ),
+            );
+            const allowedTaskLink = !m.taskId || m.taskId === t.id || (isExplicitRecheckRef && linksTaskSession);
+            if (m && m.roomId === roomId && !m.excludeFromContext && allowedTaskLink) {
               const seq = Number(row.sequence) || 0;
               seenSeqs.add(seq);
-              carriedRecords.push(formatEvidenceRecord(row, m, platform, dataRoot));
+              if (m.id) seenMsgIds.add(m.id);
+              carriedRecords.push(formatEvidenceRecord(row, m, platform, dataRoot, { cutoffIso, roomSessionIds }));
+              if (isExplicitRecheckRef) resolvedExtraRefs.push(token);
             }
           } catch {}
           continue;
         }
-        // Check delivery-results match
-        for (const dr of taskDeliveriesAll) {
-          if (dr.result_id === token || dr.id === token) {
-            const dk = `${dr.result_id}:${dr.result_revision || 1}`;
-            const ts = dr.delivered_at || dr.updated_at || dr.generated_at || '';
-            if (!seenDeliveryIds.has(dk) && (!ts || ts <= cutoffIso)) {
-              seenDeliveryIds.add(dk);
+        // Check actual delivery-results match
+        const tokenLower = token.toLowerCase();
+        let matchedDelivery = false;
+        for (const d of taskDeliveriesAll) {
+          const dr = d.record;
+          if (
+            dr.result_id === token
+            || dr.id === token
+            || d.ref.toLowerCase() === tokenLower
+            || d.key.toLowerCase() === tokenLower
+          ) {
+            matchedDelivery = true;
+            if (!seenDeliveryKeys.has(d.key)) {
+              seenDeliveryKeys.add(d.key);
               carriedDeliveries.push({
                 result_id: dr.result_id,
                 revision: dr.result_revision || 1,
@@ -1375,18 +1863,24 @@ export function collectTaskDirectionEvidence({
                 summary: dr.summary || '',
                 ...(dr.known_limitations ? { known_limitations: dr.known_limitations } : {}),
                 ...(Array.isArray(dr.unverified_items) && dr.unverified_items.length ? { unverified_items: dr.unverified_items } : {}),
-                delivered_at: ts || null,
+                delivered_at: d.ts || null,
               });
             }
           }
         }
+        if (matchedDelivery && isExplicitRecheckRef) resolvedExtraRefs.push(token);
       }
       carriedRecords.sort((a, b) => a.seq - b.seq);
     }
+    const resolvedExtraSet = new Set(resolvedExtraRefs.map(r => String(r).toLowerCase()));
+    const unresolvedExtraRefs = extraEvidenceRefs.filter(r => !resolvedExtraSet.has(String(r).toLowerCase()));
+    if (resolvedExtraRefs.length) {
+      resolvedExtraRefsByTask.set(t.id, [...new Set(resolvedExtraRefs)]);
+    }
 
-    // Read-only handles for sessions directly bound to this task in range (NO utilization / bot busyness!).
+    // Read-only handles for sessions directly bound to this task up to cutoff (NO utilization / bot busyness!).
     const linkedSessionRefs = taskSessions
-      .filter(s => (!s.updated_at || s.updated_at >= rangeStartIso) && (!s.created_at || s.created_at <= cutoffIso))
+      .filter(s => !s.created_at || s.created_at <= cutoffIso)
       .slice(-8)
       .map(s => ({ kind: 'session', id: s.id }));
 
@@ -1398,7 +1892,6 @@ export function collectTaskDirectionEvidence({
     }));
     const lastTaskOutcome = formatSameRevOutcome(taskOutcomes[t.id], goalRev);
 
-    // Lossless spill if this task's raw records are huge (e.g. long full-task final audit).
     let recordsPayload = { records: windowRecords };
     const recordsLen = JSON.stringify(windowRecords).length;
     if (recordsLen > MAX_INLINE_EVIDENCE_CHARS && dataRoot) {
@@ -1417,80 +1910,25 @@ export function collectTaskDirectionEvidence({
       }
     }
 
-    const doneSteps = (t.steps || []).filter(s => s && s.status === 'done').map(s => s.id).sort();
-    const stepsStatusSig = (t.steps || []).map(s => `${s.id}:${s.status}`).join('|');
-    const outcomesSig = JSON.stringify({
-      task: lastTaskOutcome === 'unknown' ? null : { s: lastTaskOutcome.source, a: lastTaskOutcome.at, o: lastTaskOutcome.outcome },
-      steps: stepsView.map(sv => [sv.id, sv.last_outcome === 'unknown' ? null : sv.last_outcome.source, sv.last_outcome === 'unknown' ? null : sv.last_outcome.at]),
-    });
-
-    taskSignatures[t.id] = {
-      goal_revision: goalRev,
-      status: t.status,
-      done_steps: doneSteps,
-      steps_status_sig: stepsStatusSig,
-      latest_msg_seq: latestTaskMsgSeq,
-      latest_delivery_at: latestDeliveryAt || null,
-      outcomes_sig: outcomesSig,
-      window_records_count: windowRecords.length,
-      window_deliveries_count: deliveriesInRange.length,
-    };
-
     taskEvidenceList.push({
       task_id: t.id,
       title: t.title,
       status: t.status,
       goal_revision: goalRev,
       is_final_audit: isFinalAudit,
+      ...(Array.isArray(sel.reasons) && sel.reasons.length ? { check_reasons: sel.reasons } : {}),
       steps: stepsView,
       last_task_outcome: lastTaskOutcome,
       ...recordsPayload,
       ...(carriedRecords.length ? { carried_evidence_records: carriedRecords } : {}),
+      ...(unresolvedExtraRefs.length ? { unresolved_requested_evidence_refs: unresolvedExtraRefs } : {}),
       ...(deliveriesInRange.length ? { deliveries: deliveriesInRange } : {}),
       ...(carriedDeliveries.length ? { carried_deliveries: carriedDeliveries } : {}),
       ...(linkedSessionRefs.length ? { linked_session_refs: linkedSessionRefs } : {}),
     });
   }
 
-  return { taskEvidenceList, taskSignatures };
-}
-
-export function hasNewTaskFactsForDirectionCheck({ tasks, taskSignatures, prevDirectionState, windowExecutionSummary }) {
-  const prevSigs = prevDirectionState?.task_signatures && typeof prevDirectionState.task_signatures === 'object'
-    ? prevDirectionState.task_signatures
-    : null;
-  if (!prevSigs) {
-    // First direction check for this room: check whenever any task has actual records, deliveries, done steps, or window ops.
-    for (const t of tasks) {
-      const sig = taskSignatures[t.id];
-      if (!sig) continue;
-      if (sig.latest_msg_seq > 0 || sig.latest_delivery_at || sig.done_steps.length > 0 || sig.window_records_count > 0) {
-        return true;
-      }
-      if (windowExecutionSummary?.items?.some(it => it.task_id === t.id && it.ops_count > 0)) {
-        return true;
-      }
-    }
-    return false;
-  }
-  for (const t of tasks) {
-    const cur = taskSignatures[t.id];
-    if (!cur) continue;
-    const prev = prevSigs[t.id];
-    if (!prev) {
-      if (cur.latest_msg_seq > 0 || cur.latest_delivery_at || cur.done_steps.length > 0 || cur.window_records_count > 0) return true;
-      if (windowExecutionSummary?.items?.some(it => it.task_id === t.id && it.ops_count > 0)) return true;
-      continue;
-    }
-    if (cur.goal_revision !== prev.goal_revision) return true;
-    if (cur.status !== prev.status) return true;
-    if (cur.steps_status_sig !== prev.steps_status_sig) return true;
-    if (cur.latest_msg_seq > (Number(prev.latest_msg_seq) || 0)) return true;
-    if (cur.latest_delivery_at && cur.latest_delivery_at !== prev.latest_delivery_at) return true;
-    if (cur.outcomes_sig !== prev.outcomes_sig) return true;
-    if (windowExecutionSummary?.items?.some(it => it.task_id === t.id && it.ops_count > 0)) return true;
-  }
-  return false;
+  return { taskEvidenceList, resolvedExtraRefsByTask };
 }
 
 function normalizeDirectionCheckResults(parsed, targetTasks) {
@@ -1677,22 +2115,35 @@ export function adviceAddressesDirectionCheck(deliveredAdvice, checkOrConcern) {
   return Boolean(advisedKey && advisedKey === targetKey);
 }
 
-export function buildTaskFactSigString(sig, objectiveRevision) {
-  if (!sig) return '';
-  return JSON.stringify({
-    g: sig.goal_revision,
-    st: sig.status,
-    ds: sig.done_steps,
-    ms: sig.latest_msg_seq,
-    da: sig.latest_delivery_at || null,
-    or: objectiveRevision || 0,
-  });
+export function buildRelevantAdviceSig({
+  kind = 'dispatch',
+  sig = null,
+  objectiveRevision = 0,
+  evidenceRefs = [],
+  assignmentSig = null,
+} = {}) {
+  const base = {
+    k: kind === 'direction' ? 'dir' : 'disp',
+    g: sig?.goal_revision ?? null,
+    st: sig?.status ?? null,
+    ds: Array.isArray(sig?.done_steps) ? [...sig.done_steps].sort() : [],
+    dk: Array.isArray(sig?.delivery_keys) ? [...sig.delivery_keys].sort() : [],
+    or: Number(objectiveRevision) || 0,
+  };
+  if (kind === 'direction') {
+    base.ev = [...new Set((evidenceRefs || []).map(r => String(r ?? '').trim().toLowerCase()).filter(Boolean))].sort();
+  } else if (assignmentSig != null) {
+    base.as = assignmentSig;
+  }
+  return JSON.stringify(base);
 }
 
 export function mergeOpenConcerns({
   prevConcerns,
   directionChecks = null,
   schedulerOpenConcerns = undefined,
+  schedulerResolvedConcerns = undefined,
+  recentlyClosedConcerns = [],
   deliveredAdvice = null,
   taskSignatures = {},
   roomTasksById = new Map(),
@@ -1701,12 +2152,21 @@ export function mergeOpenConcerns({
 }) {
   const normalizedPrev = normalizeOpenConcerns(prevConcerns, nowIso);
   const autoResolved = [];
+  const closedGeneral = [];
 
-  // 1. Preserve & update direction concerns (scheduler returning [] can NEVER wipe them!).
+  const resolveTaskIdInMap = rawTid => {
+    if (typeof rawTid !== 'string' || !rawTid.trim()) return null;
+    const clean = rawTid.trim();
+    if (roomTasksById.has(clean)) return clean;
+    const lower = clean.toLowerCase();
+    const matches = [...roomTasksById.keys()].filter(id => id.toLowerCase().startsWith(lower));
+    return matches.length === 1 ? matches[0] : null;
+  };
+
+  // 1. Preserve & update direction concerns (maintained exclusively by independent direction checks).
   const directionByTask = new Map();
   for (const item of normalizedPrev) {
     if (item.kind !== 'direction') continue;
-    // Prune concerns for deleted or cancelled tasks.
     if (item.task_id) {
       const lt = roomTasksById.get(item.task_id);
       if (!lt || lt.status === 'cancelled') continue;
@@ -1714,13 +2174,22 @@ export function mergeOpenConcerns({
     directionByTask.set(item.task_id || `key:${item.problem_key || item.summary}`, { ...item });
   }
 
+  const freshCheckedIds = new Set();
   if (directionChecks && directionChecks.size > 0) {
     for (const [tid, check] of directionChecks.entries()) {
+      if (check?.carried_from_ledger) continue;
+      freshCheckedIds.add(tid);
       const prev = directionByTask.get(tid) || null;
       if (check.verdict === 'ok') {
         if (prev) {
           autoResolved.push({
+            id: prev.id,
+            kind: 'direction',
+            task_id: prev.task_id,
+            goal_revision: prev.goal_revision,
+            problem_key: prev.problem_key,
             text: `[方向核对通过] ${prev.summary || prev.problem_key || tid.slice(0, 8)}`,
+            closed_at: nowIso,
             at: nowIso,
           });
           directionByTask.delete(tid);
@@ -1730,7 +2199,12 @@ export function mergeOpenConcerns({
       const mergedEvidence = [...new Set([...(prev?.evidence_refs || []), ...(check.evidence_refs || [])])];
       const advisedNow = adviceAddressesDirectionCheck(deliveredAdvice, check);
       const sig = taskSignatures[tid] || null;
-      const factSig = buildTaskFactSigString(sig, objectiveRevision);
+      const factSig = buildRelevantAdviceSig({
+        kind: 'direction',
+        sig,
+        objectiveRevision,
+        evidenceRefs: mergedEvidence,
+      });
       const unchangedAlreadyAdvised = Boolean(
         !advisedNow
         && prev
@@ -1740,11 +2214,13 @@ export function mergeOpenConcerns({
         && prev.last_advised_sig
         && prev.last_advised_sig === factSig,
       );
+      const resolvedKey = check.problem_key || prev?.problem_key || `dir:${tid.slice(0, 8)}`;
       directionByTask.set(tid, {
+        id: prev?.id || `dir:${tid}:${resolvedKey}`,
         kind: 'direction',
         task_id: tid,
         goal_revision: check.goal_revision,
-        problem_key: check.problem_key || prev?.problem_key || `dir:${tid.slice(0, 8)}`,
+        problem_key: resolvedKey,
         verdict: check.verdict,
         summary: check.gap || prev?.summary || '',
         real_path: check.real_path || prev?.real_path || null,
@@ -1762,12 +2238,20 @@ export function mergeOpenConcerns({
         updated_at: nowIso,
       });
     }
-  } else if (deliveredAdvice?.task_id && directionByTask.has(deliveredAdvice.task_id)) {
-    // Even if Stage 2 didn't re-run on this pass, mark advice_sent ONLY when the delivered advice actually addressed this direction concern.
+  }
+
+  // If Stage 3 delivered a direction correction that was carried from ledger (not freshly re-checked in Stage 2),
+  // mark that existing direction concern as advice_sent cleanly!
+  if (deliveredAdvice?.task_id && !freshCheckedIds.has(deliveredAdvice.task_id) && directionByTask.has(deliveredAdvice.task_id)) {
     const prev = directionByTask.get(deliveredAdvice.task_id);
     if (adviceAddressesDirectionCheck(deliveredAdvice, prev)) {
       const sig = taskSignatures[deliveredAdvice.task_id] || null;
-      const factSig = buildTaskFactSigString(sig, objectiveRevision);
+      const factSig = deliveredAdvice.fact_sig || buildRelevantAdviceSig({
+        kind: 'direction',
+        sig,
+        objectiveRevision,
+        evidenceRefs: prev.evidence_refs || [],
+      });
       directionByTask.set(deliveredAdvice.task_id, {
         ...prev,
         advice_sent: true,
@@ -1781,76 +2265,177 @@ export function mergeOpenConcerns({
     }
   }
 
-  // 2. General (scheduling/resource) concerns managed by Stage 3 scheduler.
-  let nextGeneral;
-  if (Array.isArray(schedulerOpenConcerns)) {
-    nextGeneral = [];
-    for (const raw of schedulerOpenConcerns) {
-      if (typeof raw === 'string') {
-        const clean = raw.trim();
-        if (!clean) continue;
-        nextGeneral.push({
-          kind: 'general',
-          task_id: null,
-          goal_revision: null,
-          problem_key: null,
-          verdict: null,
-          summary: clean,
-          real_path: null,
-          evidence_refs: [],
-          objective_revision: null,
-          advice_sent: true,
-          last_advised_at: null,
-          last_advised_sig: null,
-          last_advised_done_steps: [],
-          last_advised_status: null,
-          last_advised_msg_seq: 0,
-          created_at: nowIso,
-          updated_at: nowIso,
-        });
-      } else if (raw && typeof raw === 'object') {
-        const summary = typeof raw.summary === 'string' && raw.summary.trim()
-          ? raw.summary.trim()
-          : (typeof raw.text === 'string' ? raw.text.trim() : '');
-        if (!summary) continue;
-        const tid = typeof raw.task_id === 'string' && raw.task_id.trim() ? raw.task_id.trim() : null;
-        if (tid && directionByTask.has(tid) && raw.problem_key && directionByTask.get(tid).problem_key === raw.problem_key) {
-          continue; // Don't duplicate a direction concern as a general concern.
-        }
-        nextGeneral.push({
-          kind: 'general',
-          task_id: tid,
-          goal_revision: Number.isSafeInteger(Number(raw.goal_revision)) ? Number(raw.goal_revision) : null,
-          problem_key: typeof raw.problem_key === 'string' && raw.problem_key.trim() ? raw.problem_key.trim().slice(0, 80) : null,
-          verdict: null,
-          summary,
-          real_path: null,
-          evidence_refs: Array.isArray(raw.evidence_refs) ? [...new Set(raw.evidence_refs.map(r => String(r ?? '').trim()).filter(Boolean))] : [],
-          objective_revision: null,
-          advice_sent: true,
-          last_advised_at: null,
-          last_advised_sig: null,
-          last_advised_done_steps: [],
-          last_advised_status: null,
-          last_advised_msg_seq: 0,
-          created_at: nowIso,
-          updated_at: nowIso,
-        });
-      }
+  // 2. General (scheduling/resource) concerns: incremental update by identity; omission AND empty list preserve open items;
+  // retire entries whose task was cancelled or whose goal_revision advanced.
+  const generalById = new Map();
+  for (const item of normalizedPrev) {
+    if (item.kind !== 'general') continue;
+    if (item.task_id) {
+      const lt = roomTasksById.get(item.task_id);
+      if (!lt || lt.status === 'cancelled') continue;
+      if (item.goal_revision != null && (lt.goal_revision || 1) > item.goal_revision) continue;
     }
-  } else {
-    nextGeneral = normalizedPrev.filter(item => {
-      if (item.kind !== 'general') return false;
-      if (item.task_id) {
-        const lt = roomTasksById.get(item.task_id);
-        if (!lt || lt.status === 'cancelled') return false;
-      }
+    generalById.set(item.id, { ...item });
+  }
+
+  const findOpenGeneral = ({ id, problemKey, taskId }) => {
+    if (id && generalById.has(id)) return generalById.get(id);
+    if (!problemKey) return null;
+    const lowerKey = problemKey.toLowerCase();
+    const candidates = [...generalById.values()].filter(g => {
+      if (!g.problem_key || g.problem_key.toLowerCase() !== lowerKey) return false;
+      if (taskId) return g.task_id === taskId;
       return true;
     });
+    if (candidates.length === 1) return candidates[0];
+    if (taskId === null) {
+      const roomScoped = candidates.filter(g => g.task_id === null);
+      if (roomScoped.length === 1) return roomScoped[0];
+    }
+    return null;
+  };
+
+  // 2a. Close existing open general concerns ONLY when original identity AND resolution evidence are provided.
+  const closedIdsThisTurn = new Set();
+  if (Array.isArray(schedulerResolvedConcerns)) {
+    for (const rc of schedulerResolvedConcerns) {
+      if (!rc || typeof rc !== 'object' || Array.isArray(rc)) continue;
+      const rcId = typeof rc.id === 'string' && rc.id.trim() ? rc.id.trim() : null;
+      const rcKey = typeof rc.problem_key === 'string' && rc.problem_key.trim() ? rc.problem_key.trim().slice(0, 80) : null;
+      if (!rcId && !rcKey) continue;
+      const rcTaskId = rc.task_id ? resolveTaskIdInMap(rc.task_id) : undefined;
+      const evidenceRefs = Array.isArray(rc.evidence_refs)
+        ? [...new Set(rc.evidence_refs.map(r => String(r ?? '').trim()).filter(Boolean))]
+        : [];
+      const rawEvidenceText = typeof rc.evidence === 'string' && rc.evidence.trim()
+        ? rc.evidence.trim()
+        : (typeof rc.resolution_evidence === 'string' && rc.resolution_evidence.trim() ? rc.resolution_evidence.trim() : '');
+      if (evidenceRefs.length === 0 && !rawEvidenceText) continue;
+      const target = findOpenGeneral({ id: rcId, problemKey: rcKey, taskId: rcTaskId });
+      if (!target) continue; // Duplicate closure or unknown/direction item is strictly ignored!
+      generalById.delete(target.id);
+      closedIdsThisTurn.add(target.id);
+      const reason = typeof rc.reason === 'string' && rc.reason.trim() ? rc.reason.trim().slice(0, 300) : '';
+      closedGeneral.push({
+        id: target.id,
+        kind: 'general',
+        task_id: target.task_id,
+        goal_revision: target.goal_revision,
+        problem_key: target.problem_key,
+        summary: target.summary,
+        prior_evidence_refs: Array.isArray(target.evidence_refs) ? target.evidence_refs : [],
+        resolution_evidence: evidenceRefs.length ? evidenceRefs : [rawEvidenceText],
+        ...(reason ? { reason } : {}),
+        closed_at: nowIso,
+        at: nowIso,
+      });
+    }
+  }
+
+  // Index recently closed general concerns so reopening requires genuine new counterevidence (prevents repeated open/close/archive loops).
+  const recentClosedPool = [
+    ...(Array.isArray(recentlyClosedConcerns) ? recentlyClosedConcerns : []),
+    ...closedGeneral,
+  ].filter(c => c && typeof c === 'object' && c.kind === 'general');
+  const findRecentlyClosedMatch = ({ id, problemKey, taskId }) => {
+    for (let i = recentClosedPool.length - 1; i >= 0; i--) {
+      const c = recentClosedPool[i];
+      if (id && c.id === id) return c;
+      if (problemKey && c.problem_key && c.problem_key.toLowerCase() === problemKey.toLowerCase()) {
+        if ((taskId || null) === (c.task_id || null)) return c;
+      }
+    }
+    return null;
+  };
+
+  // 2b. Incremental upsert for general concerns (omission AND [] preserve open items; new counterevidence can reopen!).
+  if (Array.isArray(schedulerOpenConcerns) && schedulerOpenConcerns.length > 0) {
+    for (const raw of schedulerOpenConcerns) {
+      if (!raw) continue;
+      let rawId = null;
+      let rawKey = null;
+      let rawTid = null;
+      let summary = '';
+      let evidenceRefs = [];
+      if (typeof raw === 'string') {
+        summary = raw.trim();
+      } else if (typeof raw === 'object' && !Array.isArray(raw)) {
+        if (raw.kind === 'direction') continue; // Independent direction checks own direction concerns.
+        rawId = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim().slice(0, 120) : null;
+        rawKey = typeof raw.problem_key === 'string' && raw.problem_key.trim() ? raw.problem_key.trim().slice(0, 80) : null;
+        rawTid = typeof raw.task_id === 'string' && raw.task_id.trim() ? raw.task_id.trim() : null;
+        summary = typeof raw.summary === 'string' && raw.summary.trim()
+          ? raw.summary.trim()
+          : (typeof raw.text === 'string' ? raw.text.trim() : '');
+        evidenceRefs = Array.isArray(raw.evidence_refs)
+          ? [...new Set(raw.evidence_refs.map(r => String(r ?? '').trim()).filter(Boolean))]
+          : [];
+      }
+      if (!summary) continue;
+      if (rawId && closedIdsThisTurn.has(rawId)) continue;
+
+      const resolvedTid = rawTid ? resolveTaskIdInMap(rawTid) : null;
+      const existing = findOpenGeneral({ id: rawId, problemKey: rawKey, taskId: rawTid ? resolvedTid : undefined });
+      if (existing) {
+        // Preserve fixed creation identity (id, kind, task_id, goal_revision, problem_key, created_at).
+        generalById.set(existing.id, {
+          ...existing,
+          summary,
+          evidence_refs: [...new Set([...(existing.evidence_refs || []), ...evidenceRefs])],
+          updated_at: nowIso,
+        });
+        continue;
+      }
+
+      // Creating a new open general concern (or reopening a previously closed concern ONLY with new counterevidence).
+      let boundTask = null;
+      if (rawTid) {
+        if (!resolvedTid) continue;
+        boundTask = roomTasksById.get(resolvedTid) || null;
+        if (!boundTask || boundTask.status === 'cancelled') continue;
+      }
+      if (resolvedTid && directionByTask.has(resolvedTid) && rawKey
+        && directionByTask.get(resolvedTid).problem_key?.toLowerCase() === rawKey.toLowerCase()) {
+        continue;
+      }
+      const prevClosed = findRecentlyClosedMatch({ id: rawId, problemKey: rawKey, taskId: resolvedTid });
+      if (prevClosed) {
+        const seenRefs = new Set([
+          ...(Array.isArray(prevClosed.prior_evidence_refs) ? prevClosed.prior_evidence_refs : []),
+          ...(Array.isArray(prevClosed.resolution_evidence) ? prevClosed.resolution_evidence : []),
+        ].map(r => String(r).trim().toLowerCase()));
+        const hasNewCounterevidence = evidenceRefs.some(r => !seenRefs.has(r.toLowerCase()));
+        if (!hasNewCounterevidence) continue; // Ignore duplicate reopen without new counterevidence!
+      }
+      const fixedId = `gc_${randomUUID().slice(0, 8)}`;
+      const fixedKey = rawKey || prevClosed?.problem_key || fixedId;
+      generalById.set(fixedId, {
+        id: fixedId,
+        kind: 'general',
+        task_id: resolvedTid,
+        goal_revision: boundTask ? (boundTask.goal_revision || 1) : null,
+        problem_key: fixedKey,
+        ...(prevClosed?.id ? { reopened_from: prevClosed.id } : {}),
+        verdict: null,
+        summary,
+        real_path: null,
+        evidence_refs: evidenceRefs,
+        objective_revision: null,
+        advice_sent: true,
+        last_advised_at: null,
+        last_advised_sig: null,
+        last_advised_done_steps: [],
+        last_advised_status: null,
+        last_advised_msg_seq: 0,
+        created_at: nowIso,
+        updated_at: nowIso,
+      });
+    }
   }
 
   return {
-    openConcerns: [...directionByTask.values(), ...nextGeneral],
+    openConcerns: [...directionByTask.values(), ...generalById.values()],
     autoResolved,
+    closedGeneral,
   };
 }

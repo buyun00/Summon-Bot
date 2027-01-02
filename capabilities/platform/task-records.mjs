@@ -210,11 +210,11 @@ function normalizeStoredTask(store, task, nowIso) {
     const cleanedSteps = task.steps.map((s, idx) => {
       if (s.status === 'pending_verify') {
         stepsDirty = true;
-        return { ...s, status: idx < lastAdvancedIdx ? 'done' : 'in_progress', updated_at: nowIso };
+        return { ...s, status: idx < lastAdvancedIdx ? 'done' : 'in_progress', status_changed_at: nowIso, updated_at: nowIso };
       }
       if (s.status === 'awaiting_user') {
         stepsDirty = true;
-        return { ...s, status: 'waiting', updated_at: nowIso };
+        return { ...s, status: 'waiting', status_changed_at: nowIso, updated_at: nowIso };
       }
       return s;
     });

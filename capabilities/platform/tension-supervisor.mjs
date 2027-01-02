@@ -146,6 +146,9 @@ export class TensionSupervisorService {
 
     const prevPending = Array.isArray(rec.pending_triggers) ? rec.pending_triggers : [];
     const anchor = trigger.anchor || `${trigger.kind}:${trigger.task_id || ''}:${trigger.operation_id || ''}:${trigger.alert_id || ''}:${trigger.message_id || ''}`;
+    const normalizedEvidenceRefs = Array.isArray(trigger.evidence_refs)
+      ? [...new Set(trigger.evidence_refs.map(v => String(v ?? '').trim()).filter(Boolean))]
+      : [];
     const entry = {
       id: trigger.id || `trig_${randomUUID().slice(0, 10)}`,
       kind: String(trigger.kind || 'signal'),
@@ -168,6 +171,8 @@ export class TensionSupervisorService {
         : {}),
       ...(trigger.watch_id ? { watch_id: trigger.watch_id } : {}),
       ...(Array.isArray(trigger.watch_ids) && trigger.watch_ids.length ? { watch_ids: trigger.watch_ids } : {}),
+      ...(normalizedEvidenceRefs.length ? { evidence_refs: normalizedEvidenceRefs } : {}),
+      ...(trigger.recheck_reason ? { recheck_reason: cleanStr(trigger.recheck_reason, 300) } : {}),
       ...(trigger.expected_outcome ? { expected_outcome: cleanStr(trigger.expected_outcome, 300) } : {}),
       ...(trigger.scheduled_at ? { scheduled_at: String(trigger.scheduled_at) } : {}),
       ...(isHubOrigin ? { from_hub: true } : {}),
@@ -184,9 +189,32 @@ export class TensionSupervisorService {
     const matchingInFlight = prevPending.find(t =>
       t && t.state === 'in_flight' && t.anchor === anchor && (t.from_hub || (t.stop_epoch ?? 0) === stopEpoch),
     );
-    if (matchingInFlight && (!entry.message_id || matchingInFlight.message_id === entry.message_id)) {
-      // Do not overwrite an in_flight trigger or enqueue a duplicate for the same anchor unless a newer distinct message arrived.
-      return rec;
+    if (matchingInFlight) {
+      if (entry.kind === 'direction_recheck') {
+        const inFlightRefs = new Set((matchingInFlight.evidence_refs || []).map(r => String(r).toLowerCase()));
+        const uncovered = (entry.evidence_refs || []).filter(r => !inFlightRefs.has(String(r).toLowerCase()));
+        if (!uncovered.length) return rec;
+        entry.evidence_refs = uncovered;
+      } else if (!entry.message_id || matchingInFlight.message_id === entry.message_id) {
+        // Do not overwrite an in_flight trigger or enqueue a duplicate for the same anchor unless a newer distinct message arrived.
+        return rec;
+      }
+    }
+
+    const matchingPending = entry.kind === 'direction_recheck'
+      ? prevPending.filter(t => t && t.state !== 'in_flight' && t.anchor === anchor && (t.stop_epoch ?? 0) === stopEpoch)
+      : [];
+    if (matchingPending.length) {
+      const mergedRefs = [...new Set([
+        ...matchingPending.flatMap(t => (Array.isArray(t.evidence_refs) ? t.evidence_refs : [])),
+        ...(entry.evidence_refs || []),
+      ])];
+      if (mergedRefs.length) entry.evidence_refs = mergedRefs;
+      const mergedReasons = [...new Set([
+        ...matchingPending.map(t => t.recheck_reason).filter(Boolean),
+        entry.recheck_reason,
+      ].filter(Boolean))];
+      if (mergedReasons.length) entry.recheck_reason = cleanStr(mergedReasons.join('；'), 300);
     }
 
     const filtered = prevPending.filter(t => {
@@ -202,7 +230,7 @@ export class TensionSupervisorService {
       const keep = [];
       const routine = [];
       for (const item of nextPending) {
-        if (item.state === 'in_flight' || item.from_hub || item.watch_id || item.watch_ids?.length || item.kind === 'route_kickoff' || item.kind === 'normal_completion_audit' || item.kind === 'periodic_stagnation_check') {
+        if (item.state === 'in_flight' || item.from_hub || item.watch_id || item.watch_ids?.length || item.kind === 'route_kickoff' || item.kind === 'normal_completion_audit' || item.kind === 'periodic_stagnation_check' || item.kind === 'direction_recheck') {
           keep.push(item);
         } else {
           routine.push(item);
@@ -1219,6 +1247,13 @@ export class TensionSupervisorService {
     return { allowed: true };
   }
 
+  isWaitingSolelyOnUser(roomId) {
+    if (!roomId) return false;
+    const liveExec = (this.platform.tasks?.rawForRoom?.(roomId) || [])
+      .filter(t => t && t.intent === 'execute' && ['active', 'waiting'].includes(t.status));
+    return liveExec.length > 0 && liveExec.every(t => t.status === 'waiting' && t.waiting_on === 'user');
+  }
+
   dispatchRoomIfReady(roomId, nowMs = Date.now(), { bypassGap = false } = {}) {
     const runtimeSup = this.platform.runtime?.tensionSupervisor;
     if (!runtimeSup?.enqueueRoomReview) return false;
@@ -1231,8 +1266,22 @@ export class TensionSupervisorService {
     if (!pending.length) return false;
 
     const roomStopped = Boolean(this.platform.deliveries?.isRoomStopped?.(roomId));
+    const waitingSolelyOnUser = !roomStopped && this.isWaitingSolelyOnUser(roomId);
+    const PAUSED_WHILE_WAITING_USER = new Set([
+      'periodic_stagnation_check',
+      'watch_time_due',
+      'scheduled_checkpoint',
+      'direction_recheck',
+      'correction_recheck',
+    ]);
     const readyHub = pending.filter(t => t.from_hub === true && (!t.retry_after_ms || t.retry_after_ms <= nowMs));
-    const readyAuto = roomStopped ? [] : pending.filter(t => t.from_hub !== true && (!t.retry_after_ms || t.retry_after_ms <= nowMs));
+    const readyAuto = roomStopped
+      ? []
+      : pending.filter(t =>
+          t.from_hub !== true
+          && (!t.retry_after_ms || t.retry_after_ms <= nowMs)
+          && !(waitingSolelyOnUser && PAUSED_WHILE_WAITING_USER.has(t.kind)),
+        );
 
     // Strictly separate Hub user-channel batches from autonomous backlog so autonomous work NEVER piggybacks without its own resource lease (#09)!
     let batch = [];
@@ -1288,12 +1337,6 @@ export class TensionSupervisorService {
     let checked = 0;
     let dispatched = 0;
 
-    const isWaitingSolelyOnUser = roomId => {
-      const liveExec = (this.platform.tasks?.rawForRoom?.(roomId) || [])
-        .filter(t => t && t.intent === 'execute' && ['active', 'waiting'].includes(t.status));
-      return liveExec.length > 0 && liveExec.every(t => t.status === 'waiting' && t.waiting_on === 'user');
-    };
-
     // 1. Check due time watches (with stop_epoch & task/goal_revision cleanup!)
     for (const w of (this.store.list(supervisorWatchRecords) || [])) {
       if (!w || w.status !== 'open') continue;
@@ -1322,7 +1365,7 @@ export class TensionSupervisorService {
         continue;
       }
       if (w.kind === 'time' && w.next_check_at) {
-        if (isWaitingSolelyOnUser(w.room_id)) continue;
+        if (this.isWaitingSolelyOnUser(w.room_id)) continue;
         const dueMs = parseIsoMs(w.next_check_at);
         if (dueMs > 0 && dueMs <= nowMs) {
           this.store.save(supervisorWatchRecords, { id: w.id, status: 'triggered', triggered_at: nowIso, updated_at: nowIso });
@@ -1369,7 +1412,7 @@ export class TensionSupervisorService {
         continue;
       }
 
-      if (rec.status === 'active' && rec.next_check_at && !isWaitingSolelyOnUser(roomId)) {
+      if (rec.status === 'active' && rec.next_check_at && !this.isWaitingSolelyOnUser(roomId)) {
         const dueMs = parseIsoMs(rec.next_check_at);
         if (dueMs > 0 && dueMs <= nowMs) {
           this.store.save(supervisorRecords, { id: roomId, next_check_at: null, next_check_reason: null, updated_at: nowIso });

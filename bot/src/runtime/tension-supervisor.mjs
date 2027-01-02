@@ -14,22 +14,29 @@ import { runAuxModelWithTools } from './aux-tool-loop.mjs';
 import { extractJsonObject } from './fast-read-decision.mjs';
 import {
   adviceAddressesDirectionCheck,
-  buildTaskFactSigString,
+  buildRelevantAdviceSig,
   captureRoomSnapshotCutoff,
   collectRoomUserSources,
   collectTaskDirectionEvidence,
-  hasNewTaskFactsForDirectionCheck,
+  computeTaskLightweightSignatures,
+  extractReferencedSessionIds,
+  formatEvidenceRecord,
   hasNewUserSources,
+  isEvidenceRefCheckedForTask,
   mergeOpenConcerns,
   normalizeOpenConcerns,
   resolveCitedUserSources,
+  resolveRoomLeadId,
   runDirectionCheck,
   runUserObjectiveExtraction,
+  selectTasksForDirectionCheck,
 } from './tension-supervisor-objective.mjs';
 
 const LIVE_SESSION_STATUSES = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'needs_input', 'awaiting_input']);
+const INTERRUPTED_OP_STATUSES = new Set(['failed', 'stopped', 'timed_out', 'timeout', 'cancelled', 'quota_exhausted']);
 const PUBLIC_CORRECTION_COOLDOWN_MS = 3 * 60_000;
 const MAX_INLINE_MSG_CHARS = 12_000;
+const MAX_INLINE_HANDOFFS_CHARS = 28_000;
 const SUPERVISOR_MAX_TRACK_TURNS = 16;
 const SUPERVISOR_MAX_TRACK_TOKENS = 72_000;
 const SUPERVISOR_TRACK_IDLE_TTL_MS = 25 * 60_000;
@@ -42,6 +49,9 @@ const SUPERVISOR_DELTA_TRACKED_KEYS = [
   'host_profile_ref',
   'tasks',
   'window_execution_summary',
+  'handoffs',
+  'session_timeline',
+  'window_records',
   'user_directives_history',
   'user_directives_file',
   'completed_tasks_for_audit',
@@ -101,34 +111,47 @@ const SUPERVISOR_SYSTEM_PROMPT = [
   '',
   '## 平台固定的用户目标与独立方向核对结论（只读，无权改写）',
   '- `dossier.user_objective` 由平台从用户原件独立提取并维护（含 `end_use`、`refs`、`counterexample`、`limits`）；你只读参照，无权改写用户目标。`counterexample` 仅作核对参照，不是必测项、禁止路线或额外打磨要求。',
-  '- 若快照附带 `frozen_direction_checks`，它是本轮前置独立方向核对的固定结论，**你必须遵守其 `verdict`，绝不可改写或因当前派工合理而忽略方向纠偏**：',
+  '- 若快照附带 `frozen_direction_checks`（含本轮独立核对结论或账本中尚未送达的有效 `correct` 结论），**你必须遵守其 `verdict`，绝不可改写或因当前派工合理而忽略方向纠偏**：',
   '  - `ok`：当前路径成立或正在做合理的局部工作 -> 照常检查进度、闲置资源和机会成本。',
   '  - `wait`：关键证据、条件或授权未明 -> 保留待核项；可继续其他工作，不因缺证直接判失败。',
-  '  - `correct`：替代品被签收，或偏离目的的做法正在扩大 -> **必须**通过 `lead_advice`（显式设置 `"advice_kind":"direction"`，绑定对应 `task_id`，并原样沿用该条 `frozen_direction_checks` 的 `problem_key`）向本群 Summon 说明：保留什么已成立的局部工作、撤回哪项认定或调整哪项投入、下一步最小验证。**可以明确维持现有人员分工**，绝不因为当前派工合理就静默放过错误签收或偏航扩大；仅发 `"advice_kind":"dispatch"` 派工建议不会视为已处理方向纠偏。',
-  '- 多任务合批时，按任务绑定 `lead_advice`，优先处理影响主线的偏差；未在本轮发出的其他方向偏差由平台保留在 `open_concerns` 中待后续处理。',
+  '  - `correct`：替代品被签收，或偏离目的的做法正在扩大 -> **必须**通过 `lead_advice`（显式设置 `"advice_kind":"direction"`，绑定对应 `task_id`，并**原样沿用**该条 `frozen_direction_checks` 的 `problem_key`）向本群 Summon 优先说明：保留什么已成立的局部工作、撤回哪项认定或调整哪项投入、下一步最小验证。**可以明确维持现有人员分工**，绝不因为当前派工合理就静默放过错误签收或偏航扩大。',
+  '- **严格区分方向纠偏与普通调度**：只有匹配有效独立 `correct` 的 `task_id` 和 `problem_key` 时，平台才按方向纠偏处理；其余资源、补岗、改派、定约或中断续接建议一律使用 `"advice_kind":"dispatch"`，切勿将普通建议标为 `"direction"`。',
+  '- **内部交接暴露新方向疑点**：若某任务本轮未做独立方向核对，但你在 `handoffs` / `window_records` 的内部交接中发现了新的偏航或误签疑点，在 `direction_recheck_requests` 中给出该 `task_id`、相关 `evidence_refs` 和 `reason`，由平台入队交独立方向核对判断；绝不要把复查信号塞进 `open_concerns`，也不要自行发 `"advice_kind":"direction"`。',
   '',
-  '## 每轮周期巡检必须从用户最终目标重新回答的三个问题',
-  '1. **距离用户最终想要的成果，还有什么关键能力没有实现？**（对照 `dossier.user_objective` 与 `cited_user_sources`，不被手头的局部修补带偏）',
-  '2. **过去这段时间，团队实际缩短了哪一部分距离？**（优先对照 `dossier.last_periodic_summary`、`window_execution_summary`（各成员读写投入）与每个阶段的 `steps[].last_outcome`；区分可写开发、只读评审与未观察到投入的方向，不让单一阶段交付掩盖其他关键阶段停滞）',
-  '3. **如果维持当前派工，会推迟哪些用户目标？在相同授权、资源和依赖条件下，有没有更好的并行、补岗或改派方案？**（当方向核对无 `correct` 偏差，且现有人手已合理并行、或存在真实依赖/写入冲突/冻结版本时，有依据地维持现状并静默 `verdict:"ok"`，不要为表现存在感而制造多余派工）',
+  '## 调度比较：交接之后发生了什么、继续与调整的机会成本',
+  '1. **按独立交接逐条核对现状**：结合 `handoffs`（含 `mentions`、`directed`、已知 `acks`、`reply_to`、`direct_reply_refs`、问题卡 `prompt` 与 `referenced_session_ids`）、`session_timeline`（按 `session_id` 去重、按实际操作时间排列的会话启动/完成/中断与续接记录）、`window_execution_summary`、`live_sessions`、`exclusive_resources` 与各阶段 `steps[].status_changed_at` / `minutes_in_status` / `last_outcome` 判断真实推进：',
+  '   - **回复或收到（`acks`）只证明沟通发生，不证明已开工或解决**。',
+  '   - **按实际操作时间看先后，优先核对原会话（`session_id` 与运行状态）**；原会话已恢复运行时不要重复追问续接，若恢复后再次中断仍须核实续接。',
+  '   - **角色的其他会话或任务不代表本项交接已接手**；看不到操作记录标未知，不凭空判失败。',
+  '   - **已明确中断且未见恢复时**，建议先核实当前状态，再续接未完成部分。',
+  '2. **只填两个临时比较字段（`allocation`）**：',
+  '   - `allocation.alternative`：在同样授权、设备、人手和依赖下可行的替代安排，计入切换、返工和沟通成本；无更优可行方案则填 `null`。',
+  '   - `allocation.uncovered_by_handoff`：**按独立交接分列**还需主控做的决定数组（无缺口返回 `[]`），绝不因为某一项更显眼而漏掉另一条并行工作线的缺口。',
+  '   - 用 `ledger_summary` 记录维持的收益、会推迟什么、当前决定和下次预期（全局周期巡检时平台单独保留为 `last_periodic_summary` 供下轮对照）。',
+  '3. **无净收益就静默，并行缺口合成一条建议**：耗时较长或有空闲成员本身不能强制换线；没有未覆盖净收益且无有效 `correct` 纠偏时，`lead_advice` 必须为 `null`（`verdict: "ok"`）。若存在多条可并行解决的独立缺口，合成一条 `lead_advice`，并在 `lead_advice.items` 中分列各独立动作（附各自 `task_id` / `step_id` / `target_bot_id` / `session_id` / `handoff_ref` / `action_kind`），以便平台在发送前如发现原会话已续上时仅撤掉该项并保留其余未解决项。',
   '',
   '## 你的工作方式与严格边界',
-  '- **按需下钻原件**：默认快照按触发类型优先呈现最相关的全局对照或到期专项证据；发现疑点时，再用只读工具（`read` / `find` / `inspect_visual` / `web_search` / 只读 `exec`）核查对应群消息、截图或文档原件。不要把日常施工细节、单次提交复核当作全局监督对象。',
+  '- **按需下钻原件**：已完成阶段默认给出状态、成果与证据引用；发现疑点时用只读工具（`read` / `find` / `inspect_visual` / `web_search` / 只读 `exec`）核查对应原消息、截图或文档原件。无任务 ID 的群级派工保留在 `handoffs` 中，可指出关联，不可强行按时间归属。',
   '- **只挂主线时间预期（`watches` 仅限 `kind:"time"`）**：仅在需要约定早于或独立于常规周期的**核心用户能力预期**（`expected_outcome`）复查时设置 `time` watch，严禁对单次代码复核、局部小修或具体操作挂 watch。',
   '- **记录主线可验证进展（`main_outcome_updates`）**：只有当本轮确认某个任务或具体阶段（可附 `step_id`）在**核心用户能力**上取得了更新的可验证实质进展时，才输出 `main_outcome_updates`；心跳、内部交接、重读旧消息、转派或改备注绝不刷新成果时间，任务级交包也不要盲目分摊给未出成果的其他阶段。',
-  '- **唯一纠偏出口：只找本群 Summon（`lead_advice`）**：现状合理且无有效方向纠偏时，`lead_advice` 必须为 `null`。确需调整安排或纠正方向时，附清 `task_id`（针对具体阶段时附可选 `step_id`）、`advice_kind`（`"direction"` 或 `"dispatch"`）与 `problem_key`，平台经内部事件定向送达本群 Summon（绝不发群聊广播、绝不点名专员、绝不自动发主群常规纠偏卡）。不要求主控另交采纳回执，下轮直接看实际开工与结果。',
-  '- **全局与专项摘要分离**：本轮包含全局周期巡检时，用 `ledger_summary` 简述本轮维持或调整派工的理由、受影响用户目标和下次预期（平台会单独保留到 `last_periodic_summary` 供下轮对照）。`open_concerns` 仅管理一般调度/资源风险（省略则保留既有列表，返回 `[]` 仅清除已闭环的一般调度项，绝不会抹掉平台维护的未结方向偏差）。',
+  '- **唯一纠偏出口：只找本群 Summon（`lead_advice`）**：平台经内部事件 `enqueueStewardEvent` 定向送达本群 Summon，主控决定是否执行，无需另交回执，下轮直接看实际开工与结果。',
+  '- **一般关注项按标识增量维护与真实关闭**：`open_concerns` 仅增量维护一般调度/资源风险（更新既有项时原样回传其 `id` 或 `problem_key`；省略或返回 `[]` 均保留未结项；方向项由独立核对维护）。`resolved_concerns` **只关闭** `dossier.open_concerns` 中已存在的未结一般项，必须给出原 `id`（或 `problem_key`）及 `evidence_refs` 解决依据；已关闭项不重复关闭，如有新反证可在 `open_concerns` 重开。',
   '- **不直写正式任务**：如发现已否决的技术路线，记在你的 `rejected_routes` 账本中并在 `lead_advice` 建议给 Summon，由 Summon 决定是否写入正式任务（暂时延后的体验项绝不要记成否决路线）。',
   '- **主群用户直接交互（`from_hub: true`）**：若本次触发来自用户在 `Summon` 主群的直接批示、查询或策略卡回复，填写简明 `hub_reply` 给用户明确回执；若用户无歧义地选定了 `model_policy` 策略卡的 `allowed_policy_actions` 之一，填写 `model_policy_decisions`（有歧义则省略并在 `hub_reply` 澄清）。',
   '',
   '## 严格输出格式（只输出单个合法 JSON 对象，不加 Markdown 代码块或任何额外解释）',
   '{',
   '  "verdict": "ok" | "correct" | "wait" | "replied_hub",',
-  '  "ledger_summary": "一句话账本摘要（<=220字；全局周期巡检时写清维持/调整派工理由、受影响目标与下次预期）",',
-  '  "open_concerns": ["可选：一般调度或资源风险（可传简短字符串或 {task_id, problem_key, summary, evidence_refs}；省略则保留既有列表，平台会独立保留未结方向偏差）"],',
-  '  "resolved_concerns": ["可选：本轮刚确认闭环的一般调度关注简述"],',
+  '  "allocation": {',
+  '    "alternative": null | "在同样授权、设备、人手和依赖下可行的替代安排及切换/返工/沟通成本（无则null）",',
+  '    "uncovered_by_handoff": [{"handoff_ref":"<#原交接序号或议题>","task_id":"<可选任务ID>","session_id":"<可选中断待核实的原会话ID>","target_bot_id":"<可选相关成员bot_id>","action_kind":"resume_interrupted"|"dispatch"|"decision","needed_decision":"<该条独立交接还需主控做出的具体决定>"}]',
+  '  },',
+  '  "ledger_summary": "一句话账本摘要（<=220字；全局周期巡检时写清维持的收益、会推迟什么、当前决定与下次预期）",',
+  '  "open_concerns": [{"id":"<更新既有一般项时原样回传原id，新建省略>","task_id":"<可选任务ID>","problem_key":"<稳定短key>","summary":"<一般调度/资源风险说明>","evidence_refs":["#原件引用"]}],',
+  '  "resolved_concerns": [{"id":"<待关闭既有一般项的原id>","problem_key":"<或原problem_key>","task_id":"<可选任务ID>","evidence_refs":["#证明已解决的原件引用"],"reason":"<简述解决依据>"}],',
+  '  "direction_recheck_requests": [{"task_id":"<8位或完整task_id>","evidence_refs":["#仅在内部交接暴露新疑点的原件引用"],"reason":"<偏航或误签疑点说明>"}],',
   '  "main_outcome_updates": [{"task_id":"<8位或完整task_id>","step_id":"<可选阶段id>","outcome":"<本轮证实的核心用户能力进展>","source":"<结构化证据ID,如#消息序号、消息ID或产物result_id>"}],',
-  '  "lead_advice": null | {"text":"简明直给给本群Summon的内部建议（若为方向纠偏，写清保留什么、撤回哪项认定或调整哪项投入、下一步最小验证，并可保留现有分工；若为调度建议，写清投入与停滞事实、受影响交付、建议调整与下次看什么）","advice_kind":"direction"|"dispatch","task_id":"<可选8位或完整task_id>","step_id":"<可选阶段id>","target_bot_id":"<可选相关成员bot_id>","problem_key":"<短锚点key防重复>"},',
+  '  "lead_advice": null | {"text":"简明直给给本群Summon的内部建议（方向纠偏写清保留什么、撤回哪项认定或调整哪项投入、下一步最小验证；调度建议可将可并行解决的独立缺口合并为一条）","advice_kind":"direction"|"dispatch","task_id":"<可选8位或完整task_id>","step_id":"<可选阶段id>","target_bot_id":"<可选相关成员bot_id>","session_id":"<可选涉及核实/续接的原会话ID>","problem_key":"<短锚点key；方向纠偏必须原样沿用frozen_direction_checks的problem_key>","items":[{"text":"<单条独立动作建议>","handoff_ref":"<可选>","task_id":"<可选>","step_id":"<可选>","target_bot_id":"<可选>","session_id":"<可选>","action_kind":"resume_interrupted"|"dispatch"|"decision"}]},',
   '  "hub_reply": null | {"title":"<回复标题>","summary":"<仅from_hub触发时回复用户在Summon主群的交代或汇报账本>"},',
   '  "model_policy_decisions": [{"lease_key":"<严格等于hub_decision_reply的policy_lease_key>","action":"<严格属于allowed_policy_actions>"}],',
   '  "watches": [{"key":"<稳定短key>","kind":"time","task_id":"<可选>","next_check_at":"<ISO时间>","reason":"<复查目的>","expected_outcome":"<预期缩短哪项核心目标缺口>"}],',
@@ -514,6 +537,596 @@ function hasDirectionStageStatusChanged(prevTaskSnap, liveTask) {
   return null;
 }
 
+function spillJsonlRecords(dataRoot, filename, records) {
+  if (!dataRoot || !Array.isArray(records) || !records.length) return null;
+  try {
+    const dir = join(dataRoot, 'capabilities', 'tool-spills');
+    mkdirSync(dir, { recursive: true });
+    const safeName = String(filename).replace(/[^a-zA-Z0-9_.-]/g, '_');
+    const filePath = join(dir, safeName);
+    const fullText = records.map(r => JSON.stringify(r)).join('\n');
+    writeFileSync(filePath, fullText, 'utf8');
+    let lines = 1;
+    for (let i = 0; i < fullText.length; i++) if (fullText.charCodeAt(i) === 10) lines++;
+    return { file_path: filePath, total_records: records.length, total_chars: fullText.length, total_lines: lines };
+  } catch {
+    return null;
+  }
+}
+
+function collectRoomHandoffsAndExecution({
+  platform,
+  room,
+  roomId,
+  liveTasks = [],
+  cutoffSeq,
+  cutoffIso,
+  windowStartMs,
+  windowEndMs,
+}) {
+  const store = platform.store;
+  const dataRoot = platform.dataRoot || null;
+  const roomLeadId = resolveRoomLeadId(platform, room);
+  const windowStartIso = new Date(windowStartMs).toISOString();
+  const empty = {
+    handoffs: [],
+    session_timeline: [],
+    window_records: [],
+    latestOpBySession: {},
+    latestInterruptedOpByTask: new Map(),
+    latestInterruptedOpBySession: new Map(),
+    latestRoomLeadDispatchSeq: 0,
+    roomLeadId,
+    roomSessionIds: new Set(),
+  };
+  if (!store?.db || !roomId) return empty;
+
+  // 1. Load lightweight session metadata for this room.
+  const sessionById = new Map();
+  const roomSessionIds = new Set();
+  try {
+    const sessRows = store.db.prepare(`
+      SELECT
+        id,
+        json_extract(data,'$.task_id') AS task_id,
+        json_extract(data,'$.access') AS access,
+        json_extract(data,'$.sandbox') AS sandbox,
+        json_extract(data,'$.execution_actor.id') AS actor_id,
+        json_extract(data,'$.owner.id') AS owner_id,
+        json_extract(data,'$.status') AS status,
+        json_extract(data,'$.work_summary') AS work_summary,
+        json_extract(data,'$.exclusive_resource') AS exclusive_resource,
+        json_extract(data,'$.can_continue') AS can_continue,
+        json_extract(data,'$.latest_call_id') AS latest_call_id,
+        json_extract(data,'$.created_at') AS created_at,
+        json_extract(data,'$.updated_at') AS updated_at
+      FROM records
+      WHERE kind='platform-sessions'
+        AND (json_extract(data,'$.origin_room.id')=?
+          OR (json_extract(data,'$.space.kind')='room' AND json_extract(data,'$.space.id')=?))
+    `).all(roomId, roomId);
+    for (const s of sessRows) {
+      if (!s?.id) continue;
+      roomSessionIds.add(s.id);
+      sessionById.set(s.id, s);
+    }
+  } catch {}
+
+  // 2. Collect answered prompt IDs up to cutoffSeq so open question cards are accurately identified.
+  const answeredPromptIds = new Set();
+  try {
+    const respRows = store.db.prepare(`
+      SELECT json_extract(data,'$.promptResponse.prompt_message_id') AS pid
+      FROM records
+      WHERE kind='messages'
+        AND json_extract(data,'$.roomId')=?
+        AND rowid <= ?
+        AND json_extract(data,'$.promptResponse.prompt_message_id') IS NOT NULL
+    `).all(roomId, cutoffSeq);
+    for (const r of respRows) {
+      if (typeof r?.pid === 'string' && r.pid) answeredPromptIds.add(r.pid);
+    }
+  } catch {}
+
+  // 3. Collect window team/system messages + cross-window still-relevant lead dispatches (per recipient & referenced session) + open prompt cards.
+  const msgById = new Map();
+  const addRawRow = (row, { isCrossWindow = false } = {}) => {
+    if (!row?.data) return null;
+    let m;
+    try { m = JSON.parse(row.data); } catch { return null; }
+    if (!m || !m.id || m.excludeFromContext || m.senderId === 'user') return null;
+    const msgAt = m.createdAt || row.created_at || '';
+    if (msgAt && msgAt > cutoffIso) return null;
+    if (msgById.has(m.id)) return msgById.get(m.id);
+    const entry = { row, m, seq: Number(row.sequence) || 0, at: msgAt, isCrossWindow };
+    msgById.set(m.id, entry);
+    return entry;
+  };
+
+  let latestRoomLeadDispatchSeq = 0;
+  try {
+    const windowQueryStartIso = new Date(Math.max(0, windowStartMs - 5 * 60_000)).toISOString();
+    const winRows = store.db.prepare(`
+      SELECT rowid AS sequence, created_at, data FROM records
+      WHERE kind='messages'
+        AND json_extract(data,'$.roomId')=?
+        AND rowid <= ?
+        AND created_at >= ?
+      ORDER BY rowid ASC
+    `).all(roomId, cutoffSeq, windowQueryStartIso);
+    for (const row of winRows) {
+      let m;
+      try { m = JSON.parse(row.data); } catch { continue; }
+      if (!m || m.excludeFromContext || m.senderId === 'user') continue;
+      const msgAt = m.createdAt || row.created_at || '';
+      if (msgAt && msgAt <= windowStartIso) continue;
+      if (msgAt && msgAt > cutoffIso) continue;
+      addRawRow(row, { isCrossWindow: false });
+    }
+  } catch {}
+
+  // Keep the latest cross-window lead dispatch per independent workstream (task/room x recipient & referenced session)
+  // so parallel dispatches inside the same task never evict each other across windows.
+  const liveTaskIds = new Set(liveTasks.map(t => t.id));
+  const earliestLiveTaskMs = liveTasks.reduce((min, t) => {
+    const ms = Date.parse(t.created_at || '');
+    return Number.isFinite(ms) && ms > 0 ? Math.min(min, ms) : min;
+  }, windowEndMs);
+  const crossWindowFloorIso = new Date(Math.max(
+    windowEndMs - 24 * 3_600_000,
+    Math.min(earliestLiveTaskMs, windowEndMs - 6 * 3_600_000),
+  )).toISOString();
+
+  if (roomLeadId) {
+    try {
+      const leadRows = store.db.prepare(`
+        SELECT rowid AS sequence, created_at, data FROM records
+        WHERE kind='messages'
+          AND json_extract(data,'$.roomId')=?
+          AND json_extract(data,'$.senderId')=?
+          AND rowid <= ?
+          AND created_at >= ?
+        ORDER BY rowid DESC
+      `).all(roomId, roomLeadId, cutoffSeq, crossWindowFloorIso);
+      const seenWorkstreamKeys = new Set();
+      for (const row of leadRows) {
+        let m;
+        try { m = JSON.parse(row.data); } catch { continue; }
+        if (!m || m.excludeFromContext) continue;
+        const msgAt = m.createdAt || row.created_at || '';
+        if (msgAt && msgAt > cutoffIso) continue;
+        const mentions = Array.isArray(m.mentions) ? m.mentions.filter(id => id && id !== 'user' && id !== roomLeadId) : [];
+        const refSids = extractReferencedSessionIds(m, roomSessionIds);
+        const isDispatch = m.directed === true || mentions.length > 0 || refSids.length > 0;
+        if (!isDispatch) continue;
+        const seq = Number(row.sequence) || 0;
+        if (!m.taskId && seq > latestRoomLeadDispatchSeq) latestRoomLeadDispatchSeq = seq;
+        if (m.taskId && !liveTaskIds.has(m.taskId)) continue;
+        const taskScope = m.taskId || 'room';
+        const keys = [
+          ...mentions.map(botId => `${taskScope}:to:${botId}`),
+          ...refSids.map(sid => `${taskScope}:sess:${sid}`),
+        ];
+        if (!keys.length) keys.push(`${taskScope}:general`);
+        const coversNewWorkstream = keys.some(k => !seenWorkstreamKeys.has(k));
+        if (!coversNewWorkstream) continue;
+        for (const k of keys) seenWorkstreamKeys.add(k);
+        if (!msgById.has(m.id)) {
+          addRawRow(row, { isCrossWindow: Boolean(msgAt && msgAt <= windowStartIso) });
+        }
+      }
+    } catch {}
+  }
+
+  // Open (unanswered) question cards up to cutoffSeq.
+  try {
+    const promptRows = store.db.prepare(`
+      SELECT rowid AS sequence, created_at, data FROM records
+      WHERE kind='messages'
+        AND json_extract(data,'$.roomId')=?
+        AND rowid <= ?
+        AND json_extract(data,'$.prompt') IS NOT NULL
+      ORDER BY rowid DESC
+      LIMIT 12
+    `).all(roomId, cutoffSeq);
+    for (const row of promptRows) {
+      let m;
+      try { m = JSON.parse(row.data); } catch { continue; }
+      if (!m || m.excludeFromContext || m.senderId === 'user' || answeredPromptIds.has(m.id)) continue;
+      const msgAt = m.createdAt || row.created_at || '';
+      if (msgAt && msgAt > cutoffIso) continue;
+      if (!msgById.has(m.id)) addRawRow(row, { isCrossWindow: Boolean(msgAt && msgAt <= windowStartIso) });
+    }
+  } catch {}
+
+  const orderedEntries = [...msgById.values()].sort((a, b) => a.seq - b.seq);
+  const projectedEntries = orderedEntries.map(entry => ({
+    ...entry,
+    proj: formatEvidenceRecord(entry.row, entry.m, platform, dataRoot, { cutoffIso, roomSessionIds }),
+  }));
+
+  // Index ONLY exact reply_to links (never inferring replies from shared task_id!), and track per-session / per-bot
+  // earliest handoff anchors so session_timeline projects only relevant operations rather than a session's entire history.
+  const directRepliesByParentId = new Map();
+  const allReferencedSessions = new Set();
+  const earliestHandoffAtBySession = new Map();
+  const earliestHandoffAtByBot = new Map();
+  const recordEarlier = (map, key, iso) => {
+    if (!key || !iso) return;
+    const prev = map.get(key);
+    if (!prev || iso < prev) map.set(key, iso);
+  };
+  let earliestRelevantMs = windowStartMs;
+  for (const item of projectedEntries) {
+    if (item.proj.reply_to) {
+      let list = directRepliesByParentId.get(item.proj.reply_to);
+      if (!list) { list = []; directRepliesByParentId.set(item.proj.reply_to, list); }
+      list.push(item.proj.ref);
+    }
+    for (const sid of (item.proj.referenced_session_ids || [])) {
+      allReferencedSessions.add(sid);
+      recordEarlier(earliestHandoffAtBySession, sid, item.at);
+    }
+    for (const mObj of (item.proj.mentions || [])) {
+      if (mObj?.id && mObj.id !== 'user' && mObj.id !== item.proj.author_id) {
+        recordEarlier(earliestHandoffAtByBot, mObj.id, item.at);
+      }
+    }
+    const ms = Date.parse(item.at || '');
+    if (Number.isFinite(ms) && ms > 0 && ms < earliestRelevantMs) earliestRelevantMs = ms;
+  }
+
+  // 4. Query session-operations once and project per-session ops structurally (last op before anchor + all ops
+  // overlapping [anchor, cutoff] + current op), preserving full session history handle on demand.
+  const opsBySession = new Map();
+  const totalOpsBySession = new Map();
+  const latestOpBySession = {};
+  const sessionIds = [...sessionById.keys()];
+  if (sessionIds.length > 0) {
+    try {
+      const placeholders = sessionIds.map(() => '?').join(',');
+      const opRows = store.db.prepare(`
+        SELECT
+          id,
+          json_extract(data,'$.session_id') AS session_id,
+          json_extract(data,'$.status') AS status,
+          json_extract(data,'$.started_at') AS started_at,
+          json_extract(data,'$.created_at') AS created_at,
+          json_extract(data,'$.finished_at') AS finished_at,
+          json_extract(data,'$.interrupted_by_restart') AS interrupted_by_restart,
+          json_extract(data,'$.timed_out') AS timed_out,
+          json_extract(data,'$.error') AS error,
+          updated_at
+        FROM records
+        WHERE kind='session-operations'
+          AND json_extract(data,'$.session_id') IN (${placeholders})
+          AND (COALESCE(json_extract(data,'$.started_at'), json_extract(data,'$.created_at'), updated_at) IS NULL
+            OR COALESCE(json_extract(data,'$.started_at'), json_extract(data,'$.created_at'), updated_at) <= ?)
+        ORDER BY COALESCE(json_extract(data,'$.started_at'), json_extract(data,'$.created_at'), updated_at) ASC, rowid ASC
+      `).all(...sessionIds, cutoffIso);
+      for (const op of opRows) {
+        const sess = op?.session_id ? sessionById.get(op.session_id) : null;
+        if (!sess) continue;
+        totalOpsBySession.set(sess.id, (totalOpsBySession.get(sess.id) || 0) + 1);
+        const startedAt = op.started_at || op.created_at || op.updated_at || sess.created_at || null;
+        const finishedAt = (op.finished_at && op.finished_at <= cutoffIso) ? op.finished_at : null;
+        const isLiveAtCutoff = !finishedAt && LIVE_SESSION_STATUSES.has(op.status);
+        const effectiveStatus = finishedAt ? op.status : (isLiveAtCutoff ? 'running' : op.status);
+        const isInterrupted = Boolean(
+          op.interrupted_by_restart === 1 || op.interrupted_by_restart === true
+          || op.timed_out === 1 || op.timed_out === true
+          || (finishedAt && INTERRUPTED_OP_STATUSES.has(op.status)),
+        );
+        const opView = {
+          op_id: op.id,
+          started_at: startedAt,
+          finished_at: finishedAt,
+          status: effectiveStatus,
+          is_live_at_cutoff: isLiveAtCutoff,
+          is_interrupted: isInterrupted,
+          ...(op.interrupted_by_restart === 1 || op.interrupted_by_restart === true ? { interrupted_by_restart: true } : {}),
+          ...(op.timed_out === 1 || op.timed_out === true ? { timed_out: true } : {}),
+          ...(typeof op.error === 'string' && op.error.trim() ? { error: op.error.trim().slice(0, 260) } : {}),
+        };
+        let sList = opsBySession.get(sess.id);
+        if (!sList) { sList = []; opsBySession.set(sess.id, sList); }
+        sList.push(opView);
+        latestOpBySession[sess.id] = {
+          op_id: op.id,
+          started_at: startedAt,
+          finished_at: finishedAt,
+          status: effectiveStatus,
+          is_interrupted: isInterrupted,
+        };
+      }
+    } catch {}
+  }
+
+  // 5. Partition messages strictly by ID into handoffs and remaining window_records (no repeated op copies per handoff!).
+  const handoffs = [];
+  const windowRecords = [];
+  for (const item of projectedEntries) {
+    const p = item.proj;
+    const mentionIds = (p.mentions || []).map(x => x.id).filter(id => id && id !== 'user' && id !== p.author_id);
+    const hasPrompt = Boolean(p.prompt);
+    const refSids = Array.isArray(p.referenced_session_ids) ? p.referenced_session_ids : [];
+    const isHandoff = Boolean(mentionIds.length > 0 || p.directed || hasPrompt || refSids.length > 0);
+    if (!isHandoff) {
+      if (!item.isCrossWindow) windowRecords.push(p);
+      continue;
+    }
+    const handoffMs = Date.parse(p.at || '') || 0;
+    const minutesSince = handoffMs > 0 ? Math.max(0, Math.round((windowEndMs - handoffMs) / 60_000)) : 'unknown';
+    const directReplies = directRepliesByParentId.get(p.id) || [];
+    handoffs.push({
+      ...p,
+      ...(item.isCrossWindow ? { cross_window: true } : {}),
+      minutes_since_handoff: minutesSince,
+      ...(hasPrompt ? { prompt_answered: answeredPromptIds.has(p.id) } : {}),
+      ...(directReplies.length ? { direct_reply_refs: directReplies } : {}),
+    });
+  }
+
+  // 6. Single deduplicated session_timeline (1 entry per relevant session_id; projects last op before handoff/window anchor
+  // + all ops overlapping [anchor, cutoff] + current op, plus read handle for full history when earlier ops are omitted).
+  const sessionTimeline = [];
+  const latestInterruptedOpByTask = new Map();
+  const latestInterruptedOpBySession = new Map();
+  const candidateSessionIds = new Set([...allReferencedSessions, ...opsBySession.keys()]);
+  for (const [sid, sess] of sessionById.entries()) {
+    if (LIVE_SESSION_STATUSES.has(sess.status)) candidateSessionIds.add(sid);
+  }
+  for (const sid of candidateSessionIds) {
+    const sess = sessionById.get(sid);
+    if (!sess) continue;
+    const botId = sess.actor_id || sess.owner_id || null;
+    const sOps = opsBySession.get(sid) || [];
+    const latest = sOps.at(-1) || null;
+    const liveNow = Boolean(sOps.some(o => o.is_live_at_cutoff) || (LIVE_SESSION_STATUSES.has(sess.status) && !latest?.finished_at));
+    const refAnchor = earliestHandoffAtBySession.get(sid) || null;
+    const botAnchor = botId ? (earliestHandoffAtByBot.get(botId) || null) : null;
+    let anchorIso = windowStartIso;
+    if (refAnchor && refAnchor < anchorIso) anchorIso = refAnchor;
+    if (botAnchor && botAnchor < anchorIso) anchorIso = botAnchor;
+
+    const overlappingOps = sOps.filter(o =>
+      !o.finished_at
+      || o.finished_at >= anchorIso
+      || (o.started_at && o.started_at >= anchorIso),
+    );
+    const isReferenced = allReferencedSessions.has(sid);
+    // Include session ONLY if referenced by a handoff, currently live, or overlapping the relevant handoff/window span.
+    if (!isReferenced && !liveNow && overlappingOps.length === 0) continue;
+
+    if (latest?.is_interrupted) {
+      latestInterruptedOpBySession.set(sid, latest.op_id);
+      if (sess.task_id) latestInterruptedOpByTask.set(sess.task_id, latest.op_id);
+    }
+
+    const preAnchorOps = sOps.filter(o => o.finished_at && o.finished_at < anchorIso && (!o.started_at || o.started_at < anchorIso));
+    const lastBeforeAnchor = preAnchorOps.at(-1) || null;
+    const projectedMap = new Map();
+    if (lastBeforeAnchor) projectedMap.set(lastBeforeAnchor.op_id, lastBeforeAnchor);
+    for (const o of overlappingOps) projectedMap.set(o.op_id, o);
+    if (latest) projectedMap.set(latest.op_id, latest);
+    const projectedOps = [...projectedMap.values()];
+    const totalOps = totalOpsBySession.get(sid) || sOps.length;
+
+    const access = (sess.access === 'read' || sess.sandbox === 'read-only') ? 'read' : 'write';
+    sessionTimeline.push({
+      session_id: sid,
+      bot_id: botId,
+      bot_name: botId ? (platform.actorLabel?.(botId) || botId) : null,
+      task_id: sess.task_id || null,
+      access,
+      status: liveNow ? 'running' : (latest?.status || sess.status || 'unknown'),
+      live_now: liveNow,
+      ...(isReferenced ? { referenced_by_handoff: true } : {}),
+      ...(sess.can_continue === 1 || sess.can_continue === true ? { can_continue: true } : {}),
+      ...(sess.exclusive_resource ? { exclusive_resource: sess.exclusive_resource } : {}),
+      ...(sess.work_summary ? { work_summary: sess.work_summary } : {}),
+      ops: projectedOps.map(o => ({
+        started_at: o.started_at,
+        ...(o.finished_at ? { finished_at: o.finished_at } : {}),
+        status: o.status,
+        ...(o.interrupted_by_restart ? { interrupted_by_restart: true } : {}),
+        ...(o.timed_out ? { timed_out: true } : {}),
+        ...(o.error ? { error: o.error } : {}),
+      })),
+      ...(totalOps > projectedOps.length ? {
+        total_ops_count: totalOps,
+        history_ref: { kind: 'session', id: sid },
+      } : {}),
+    });
+  }
+  sessionTimeline.sort((a, b) => {
+    const ta = a.ops.at(-1)?.started_at || '';
+    const tb = b.ops.at(-1)?.started_at || '';
+    return tb.localeCompare(ta);
+  });
+
+  // Lossless spill guard for unusually large handoff/window batches.
+  let handoffsField = handoffs;
+  if (JSON.stringify(handoffs).length > MAX_INLINE_HANDOFFS_CHARS) {
+    const sp = spillJsonlRecords(dataRoot, `sup-handoffs-${roomId.slice(0, 8)}-${cutoffSeq}.jsonl`, handoffs);
+    if (sp) {
+      handoffsField = {
+        ...sp,
+        index: handoffs.map(h => ({
+          ref: h.ref,
+          id: h.id,
+          at: h.at,
+          author: h.author,
+          task_id: h.task_id || null,
+          directed: Boolean(h.directed),
+          mentions: (h.mentions || []).map(m => m.name),
+          acks: h.acks || [],
+          referenced_session_ids: h.referenced_session_ids || [],
+          minutes_since_handoff: h.minutes_since_handoff,
+        })),
+        note: '本轮交接完整原文已无损落盘，请按需用 read 查阅完整消息正文。',
+      };
+    }
+  }
+  let windowRecordsField = windowRecords;
+  if (JSON.stringify(windowRecords).length > MAX_INLINE_HANDOFFS_CHARS) {
+    const sp = spillJsonlRecords(dataRoot, `sup-winrec-${roomId.slice(0, 8)}-${cutoffSeq}.jsonl`, windowRecords);
+    if (sp) {
+      windowRecordsField = {
+        ...sp,
+        index: windowRecords.map(r => ({ ref: r.ref, id: r.id, at: r.at, author: r.author, task_id: r.task_id || null })),
+        note: '窗口其余消息已无损落盘，请按需用 read 查阅。',
+      };
+    }
+  }
+
+  return {
+    handoffs: handoffsField,
+    session_timeline: sessionTimeline,
+    window_records: windowRecordsField,
+    latestOpBySession,
+    latestInterruptedOpByTask,
+    latestInterruptedOpBySession,
+    latestRoomLeadDispatchSeq,
+    roomLeadId,
+    roomSessionIds,
+  };
+}
+
+function resolveSessionIdPrefix(store, roomId, rawSid) {
+  if (!rawSid || typeof rawSid !== 'string') return null;
+  const clean = rawSid.trim();
+  if (!clean) return null;
+  const direct = store?.get?.('platform-sessions', clean);
+  if (direct) {
+    const sRoom = direct.origin_room?.id || (direct.space?.kind === 'room' ? direct.space.id : null);
+    if (sRoom === roomId) return direct.id;
+  }
+  if (!store?.db || clean.length < 6) return null;
+  try {
+    const rows = store.db.prepare(`
+      SELECT id FROM records
+      WHERE kind='platform-sessions'
+        AND (json_extract(data,'$.origin_room.id')=?
+          OR (json_extract(data,'$.space.kind')='room' AND json_extract(data,'$.space.id')=?))
+        AND LOWER(id) LIKE ?
+      LIMIT 3
+    `).all(roomId, roomId, `${clean.toLowerCase()}%`);
+    return rows.length === 1 ? rows[0].id : null;
+  } catch {
+    return null;
+  }
+}
+
+// Unified authoritative check for whether a session has genuinely resumed or made new progress since snapshot
+// (shared by BOTH original-session resumption checks and write-session work-started checks so a session that
+// restarted and failed/interrupted again is NEVER treated as resumed OR as work_started!).
+function evaluateSessionProgressSinceSnapshot(store, roomId, rawSessionId, dispatchSnapshot, snapshotCapturedAt, prevWriteSnap = null) {
+  const sid = resolveSessionIdPrefix(store, roomId, rawSessionId);
+  if (!sid) return { sid: null, resumed: false, progressing: false, interrupted: false };
+  const liveSession = store?.get?.('platform-sessions', sid) || null;
+  const wasLive = Boolean(dispatchSnapshot?.allLiveSessions?.[sid]);
+  const prevOp = dispatchSnapshot?.latestOpBySession?.[sid] || null;
+  const callAdvanced = Boolean(
+    liveSession?.latest_call_id
+    && prevWriteSnap?.latest_call_id
+    && liveSession.latest_call_id !== prevWriteSnap.latest_call_id,
+  );
+
+  if (store?.db) {
+    try {
+      const latestRow = store.db.prepare(`
+        SELECT
+          id,
+          json_extract(data,'$.status') AS status,
+          json_extract(data,'$.started_at') AS started_at,
+          json_extract(data,'$.created_at') AS created_at,
+          json_extract(data,'$.finished_at') AS finished_at,
+          json_extract(data,'$.interrupted_by_restart') AS interrupted_by_restart,
+          json_extract(data,'$.timed_out') AS timed_out,
+          updated_at
+        FROM records
+        WHERE kind='session-operations'
+          AND json_extract(data,'$.session_id')=?
+        ORDER BY COALESCE(json_extract(data,'$.started_at'), json_extract(data,'$.created_at'), updated_at) DESC, rowid DESC
+        LIMIT 1
+      `).get(sid);
+      if (latestRow) {
+        const latestInterrupted = Boolean(
+          latestRow.interrupted_by_restart === 1 || latestRow.interrupted_by_restart === true
+          || latestRow.timed_out === 1 || latestRow.timed_out === true
+          || INTERRUPTED_OP_STATUSES.has(latestRow.status),
+        );
+        // If the latest operation failed/interrupted/stopped again, the session is neither recovered nor progressing!
+        if (latestInterrupted) return { sid, resumed: false, progressing: false, interrupted: true };
+        const latestIsLive = !latestRow.finished_at && LIVE_SESSION_STATUSES.has(latestRow.status);
+        const latestCompleted = latestRow.status === 'completed';
+        const opStarted = latestRow.started_at || latestRow.created_at || latestRow.updated_at || '';
+        const prevRefTime = prevOp?.finished_at || prevOp?.started_at || '';
+        const isNewerOp = prevOp
+          ? (latestRow.id !== prevOp.op_id && opStarted && (!prevRefTime || opStarted > prevRefTime))
+          : Boolean(snapshotCapturedAt && opStarted && opStarted > snapshotCapturedAt);
+        const resumed = Boolean((latestIsLive && (!wasLive || isNewerOp)) || (latestCompleted && isNewerOp));
+        const progressing = Boolean(resumed || (latestIsLive && (!prevWriteSnap || callAdvanced)));
+        return { sid, resumed, progressing, interrupted: false };
+      }
+    } catch {}
+  }
+
+  const sessionInterrupted = Boolean(liveSession && INTERRUPTED_OP_STATUSES.has(liveSession.status));
+  if (sessionInterrupted) return { sid, resumed: false, progressing: false, interrupted: true };
+  const sessionLiveNow = Boolean(
+    liveSession
+    && !liveSession.authority_revoked
+    && liveSession.control?.state === 'active'
+    && LIVE_SESSION_STATUSES.has(liveSession.status),
+  );
+  const resumed = Boolean(!wasLive && sessionLiveNow);
+  const progressing = Boolean(resumed || (sessionLiveNow && (!prevWriteSnap || callAdvanced)));
+  return { sid, resumed, progressing, interrupted: false };
+}
+
+function hasSessionResumedSinceSnapshot(store, roomId, rawSessionId, dispatchSnapshot, snapshotCapturedAt) {
+  return evaluateSessionProgressSinceSnapshot(store, roomId, rawSessionId, dispatchSnapshot, snapshotCapturedAt).resumed;
+}
+
+// Check only lead dispatches genuinely relevant to THIS item's session or recipient (do not let an unrelated
+// parallel dispatch to a different bot on the same task invalidate this item!).
+function hasNewRelatedHandoffSince(store, roomId, cutoffSeq, { taskId = null, targetBotId = null, sessionId = null, roomLeadId = null, roomSessionIds = null } = {}) {
+  if (!store?.db || !roomId) return false;
+  try {
+    const rows = store.db.prepare(`
+      SELECT rowid AS sequence, data FROM records
+      WHERE kind='messages'
+        AND json_extract(data,'$.roomId')=?
+        AND rowid > ?
+      ORDER BY rowid ASC
+    `).all(roomId, Number(cutoffSeq) || 0);
+    const resolvedSid = sessionId ? resolveSessionIdPrefix(store, roomId, sessionId) : null;
+    const hasSpecificTarget = Boolean(resolvedSid || targetBotId);
+    for (const row of rows) {
+      let m;
+      try { m = JSON.parse(row.data); } catch { continue; }
+      if (!m || m.excludeFromContext || m.senderId === 'user') continue;
+      const mentions = Array.isArray(m.mentions) ? m.mentions : [];
+      const isLeadDispatch = Boolean(roomLeadId && m.senderId === roomLeadId && (m.directed === true || mentions.some(id => id && id !== 'user' && id !== roomLeadId)));
+      if (!isLeadDispatch) continue;
+      if (resolvedSid) {
+        const refs = extractReferencedSessionIds(m, roomSessionIds || new Set([resolvedSid]));
+        if (refs.includes(resolvedSid)) return true;
+      }
+      if (hasSpecificTarget) {
+        if (taskId && m.taskId && m.taskId !== taskId) continue;
+        if (targetBotId && mentions.includes(targetBotId)) return true;
+        continue;
+      }
+      if (taskId && m.taskId === taskId) return true;
+      if (!taskId && !m.taskId) return true;
+    }
+  } catch {}
+  return false;
+}
+
 export class TensionSupervisorRuntime {
   constructor(runtime) {
     this.runtime = runtime;
@@ -657,6 +1270,7 @@ export class TensionSupervisorRuntime {
     frozenDirectionChecks = null,
     citedUserSources = null,
     precomputedWindowExec = undefined,
+    precomputedHandoffs = undefined,
     frozenTasks = null,
   } = {}) {
     const room = this.platform.store.get('rooms', roomId);
@@ -684,6 +1298,7 @@ export class TensionSupervisorRuntime {
       t.kind === 'watch_time_due'
       || t.kind === 'scheduled_checkpoint'
       || t.kind === 'normal_completion_audit'
+      || t.kind === 'direction_recheck'
       || t.from_hub === true
     ));
     const isFocusedOnly = hasFocusedTrigger && !hasPeriodicTrigger;
@@ -734,14 +1349,32 @@ export class TensionSupervisorRuntime {
         done_criteria: t.done_criteria || null,
         live_summary: t.live_summary || null,
         owner_bot_id: t.owner_bot_id || null,
-        steps: (t.steps || []).map(s => ({
-          id: s.id,
-          title: s.title,
-          status: s.status,
-          owner: s.owner || null,
-          last_outcome: formatOutcome(stepOutcomes[`${t.id}:${s.id}`], goalRev),
-          ...(!hasPeriodicTrigger ? { note: s.note || null } : {}),
-        })),
+        steps: (t.steps || []).map(s => {
+          const lastOutcome = formatOutcome(stepOutcomes[`${t.id}:${s.id}`], goalRev);
+          // Completed stages default to compact status, outcome, and evidence reference; full originals remain readable on demand.
+          if (s.status === 'done' || s.status === 'skipped') {
+            return {
+              id: s.id,
+              title: s.title,
+              status: s.status,
+              last_outcome: lastOutcome,
+            };
+          }
+          const changedMs = s.status_changed_at ? Date.parse(s.status_changed_at) : NaN;
+          const minutesInStatus = Number.isFinite(changedMs) && changedMs > 0
+            ? Math.max(0, Math.round((windowEndMs - changedMs) / 60_000))
+            : 'unknown';
+          return {
+            id: s.id,
+            title: s.title,
+            status: s.status,
+            owner: s.owner || null,
+            status_changed_at: s.status_changed_at || 'unknown',
+            minutes_in_status: minutesInStatus,
+            last_outcome: lastOutcome,
+            ...(!hasPeriodicTrigger ? { note: s.note || null } : {}),
+          };
+        }),
         ...(Array.isArray(t.active_constraints) && t.active_constraints.length ? { active_constraints: t.active_constraints } : {}),
         ...(cleanPrefs ? { execution_preferences: cleanPrefs } : {}),
         ...(Array.isArray(t.rejected_routes) && t.rejected_routes.length ? { rejected_routes: t.rejected_routes } : {}),
@@ -778,10 +1411,19 @@ export class TensionSupervisorRuntime {
     const busyBotIds = new Set();
     const exclusiveLocks = [];
     const dispatchWriteSessions = [];
+    const dispatchAllLiveSessions = {};
     const liveSessions = allLiveSessions.map(s => {
       const botId = s.execution_actor?.id || s.owner?.id || null;
       const access = (s.access === 'read' || s.sandbox === 'read-only') ? 'read' : 'write';
       if (botId) busyBotIds.add(botId);
+      dispatchAllLiveSessions[s.id] = {
+        id: s.id,
+        status: s.status,
+        access,
+        task_id: s.task_id || null,
+        bot_id: botId,
+        latest_call_id: s.latest_call_id || null,
+      };
       if (access === 'write') {
         dispatchWriteSessions.push({
           id: s.id,
@@ -808,6 +1450,16 @@ export class TensionSupervisorRuntime {
         updated_at: s.updated_at || null,
       };
     });
+    const handoffsBundle = precomputedHandoffs || collectRoomHandoffsAndExecution({
+      platform: this.platform,
+      room,
+      roomId,
+      liveTasks: rawTasks,
+      cutoffSeq: cutoffMaxSeq,
+      cutoffIso: windowEndIso,
+      windowStartMs,
+      windowEndMs,
+    });
     const dispatchTaskSnapshots = {};
     for (const t of [...rawTasks, ...completedAuditTasks]) {
       const stepMap = {};
@@ -816,7 +1468,14 @@ export class TensionSupervisorRuntime {
       }
       dispatchTaskSnapshots[t.id] = { owner_bot_id: t.owner_bot_id || null, steps: stepMap };
     }
-    const dispatchSnapshot = { tasks: dispatchTaskSnapshots, writeSessions: dispatchWriteSessions };
+    const dispatchSnapshot = {
+      tasks: dispatchTaskSnapshots,
+      writeSessions: dispatchWriteSessions,
+      allLiveSessions: dispatchAllLiveSessions,
+      latestOpBySession: handoffsBundle.latestOpBySession || {},
+      roomLeadId: handoffsBundle.roomLeadId || null,
+      roomSessionIds: handoffsBundle.roomSessionIds || new Set(),
+    };
     const windowExecutionSummary = precomputedWindowExec !== undefined
       ? precomputedWindowExec
       : (!isFocusedOnly
@@ -846,8 +1505,10 @@ export class TensionSupervisorRuntime {
       })
       .filter(Boolean);
 
-    // Query ONLY user messages up to snapshot cutoff directly from SQLite with zero head/tail sampling:
-    // pass all user directives inline when under budget, or spill the complete lossless log to disk with file handle.
+    // Query user messages up to snapshot cutoff and deduplicate by original message ID against cited_user_sources
+    // (preserving full lossless history on disk whenever uncited messages exceed inline budget).
+    const citedUserMsgIds = new Set((citedUserSources?.messages || []).map(m => m.id).filter(Boolean));
+    const citedHubSourceIds = new Set((citedUserSources?.hub_directives || []).map(h => h.source_id).filter(Boolean));
     let userDirectivesHistory = [];
     let userDirectivesSpill = null;
     let latestUserSeq = 0;
@@ -858,8 +1519,9 @@ export class TensionSupervisorRuntime {
           AND rowid <= ?
         ORDER BY rowid
       `).all(roomId, cutoffMaxSeq);
-      const userItems = [];
-      let totalUserChars = 0;
+      const allUserItems = [];
+      const uncitedUserItems = [];
+      let totalUncitedChars = 0;
       for (const row of userRows) {
         let m;
         try { m = JSON.parse(row.data); } catch { continue; }
@@ -875,34 +1537,38 @@ export class TensionSupervisorRuntime {
         }
         const rawText = textParts.join('\n').trim();
         if (!rawText) continue;
-        totalUserChars += rawText.length;
-        userItems.push({ id: m.id, seq: row.sequence, at: m.createdAt || null, text: rawText });
+        const item = { id: m.id, seq: row.sequence, at: m.createdAt || null, text: rawText };
+        allUserItems.push(item);
+        if (!citedUserMsgIds.has(m.id)) {
+          totalUncitedChars += rawText.length;
+          uncitedUserItems.push(item);
+        }
       }
       const MAX_INLINE_USER_DIRECTIVES_CHARS = 24_000;
-      if (totalUserChars <= MAX_INLINE_USER_DIRECTIVES_CHARS) {
-        userDirectivesHistory = userItems;
+      if (totalUncitedChars <= MAX_INLINE_USER_DIRECTIVES_CHARS) {
+        userDirectivesHistory = uncitedUserItems;
       } else if (this.platform.dataRoot) {
         try {
           const dir = join(this.platform.dataRoot, 'capabilities', 'tool-spills');
           mkdirSync(dir, { recursive: true });
           const safeRoom = String(roomId).replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 48);
           const filePath = join(dir, `sup-user-directives-${safeRoom}.txt`);
-          const fullText = userItems.map(u => `#${u.seq} [${u.at || ''}] (${u.id})\n${u.text}`).join('\n\n---\n\n');
+          const fullText = allUserItems.map(u => `#${u.seq} [${u.at || ''}] (${u.id})\n${u.text}`).join('\n\n---\n\n');
           writeFileSync(filePath, fullText, 'utf8');
           let linesCount = 1;
           for (let i = 0; i < fullText.length; i++) if (fullText.charCodeAt(i) === 10) linesCount++;
           userDirectivesSpill = {
             file_path: filePath,
-            total_messages: userItems.length,
+            total_messages: allUserItems.length,
             total_chars: fullText.length,
             total_lines: linesCount,
             note: '本群用户完整原话与纠偏已无损落盘，请用 read 工具查阅任意区段，绝不遗漏中间指令。',
           };
         } catch {
-          userDirectivesHistory = userItems;
+          userDirectivesHistory = uncitedUserItems;
         }
       } else {
-        userDirectivesHistory = userItems;
+        userDirectivesHistory = uncitedUserItems;
       }
     } catch {}
 
@@ -936,6 +1602,12 @@ export class TensionSupervisorRuntime {
       ? userObjectiveOverride
       : (rec?.ledger?.user_objective || null);
     const structuredOpenConcerns = normalizeOpenConcerns(rec?.ledger?.open_concerns || [], windowEndIso);
+    const dedupedLedgerUserDirectives = (Array.isArray(rec?.ledger?.user_directives) ? rec.ledger.user_directives : [])
+      .filter((d, idx) => {
+        if (!d || typeof d !== 'object') return false;
+        const sid = d.id || (d.message_id ? `hub_msg:${d.message_id}` : `hub_dir:${d.at || idx}:${idx}`);
+        return !citedHubSourceIds.has(sid);
+      });
     const dossier = {
       ...(!isFocusedOnly ? { last_periodic_summary: lastPeriodicSummary } : {}),
       ...(!hasPeriodicTrigger ? { summary: focusedSummary } : {}),
@@ -943,7 +1615,7 @@ export class TensionSupervisorRuntime {
       ...(Number.isSafeInteger(effectiveUserObjective?.objective_revision) ? { user_objective_revision: effectiveUserObjective.objective_revision } : {}),
       open_concerns: structuredOpenConcerns,
       rejected_routes: Array.isArray(rec?.ledger?.rejected_routes) ? rec.ledger.rejected_routes : [],
-      user_directives: Array.isArray(rec?.ledger?.user_directives) ? rec.ledger.user_directives : [],
+      ...(dedupedLedgerUserDirectives.length ? { user_directives: dedupedLedgerUserDirectives } : {}),
       ...(rec?.ledger?.resolved_concerns_archive_path ? {
         resolved_concerns_archive_path: rec.ledger.resolved_concerns_archive_path,
         resolved_concerns_total: rec.ledger.resolved_concerns_total || allInlineResolved.length,
@@ -972,6 +1644,13 @@ export class TensionSupervisorRuntime {
             expected_outcome: w.expected_outcome || null,
           }));
 
+    const hasHandoffs = Array.isArray(handoffsBundle.handoffs)
+      ? handoffsBundle.handoffs.length > 0
+      : Boolean(handoffsBundle.handoffs);
+    const hasWindowRecords = Array.isArray(handoffsBundle.window_records)
+      ? handoffsBundle.window_records.length > 0
+      : Boolean(handoffsBundle.window_records);
+
     return {
       type: 'tension_supervisor_delta',
       now: windowEndIso,
@@ -995,12 +1674,16 @@ export class TensionSupervisorRuntime {
       } : {}),
       tasks,
       ...(windowExecutionSummary ? { window_execution_summary: windowExecutionSummary } : {}),
+      ...(hasHandoffs ? { handoffs: handoffsBundle.handoffs } : {}),
+      ...(handoffsBundle.session_timeline?.length ? { session_timeline: handoffsBundle.session_timeline } : {}),
+      ...(hasWindowRecords ? { window_records: handoffsBundle.window_records } : {}),
       ...(userDirectivesHistory.length ? { user_directives_history: userDirectivesHistory } : {}),
       ...(userDirectivesSpill ? { user_directives_file: userDirectivesSpill } : {}),
       _latest_user_seq: latestUserSeq,
       _snapshot_cutoff_seq: cutoffMaxSeq,
       _snapshot_captured_at: windowEndIso,
       _dispatch_snapshot: dispatchSnapshot,
+      _handoffs_bundle: handoffsBundle,
       ...(completedAuditTasks.length ? { completed_tasks_for_audit: completedAuditTasks.map(mapTaskView) } : {}),
       live_sessions: liveSessions,
       idle_members: idleMembers,
@@ -1114,6 +1797,19 @@ export class TensionSupervisorRuntime {
     const auditTriggers = validTriggers.filter(t => t.kind === 'normal_completion_audit' && t.task_id);
     const auditTaskIds = new Set(auditTriggers.map(t => t.task_id));
     const singleAuditTaskId = auditTaskIds.size === 1 ? auditTriggers[0].task_id : null;
+    const directionRecheckTriggers = validTriggers.filter(t => t.kind === 'direction_recheck' && t.task_id);
+    const recheckRequestsByTask = new Map();
+    for (const trig of directionRecheckTriggers) {
+      const existingReq = recheckRequestsByTask.get(trig.task_id) || { evidence_refs: [], reasons: [] };
+      for (const r of (Array.isArray(trig.evidence_refs) ? trig.evidence_refs : [])) {
+        if (r && !existingReq.evidence_refs.includes(r)) existingReq.evidence_refs.push(r);
+      }
+      if (trig.recheck_reason && !existingReq.reasons.includes(trig.recheck_reason)) {
+        existingReq.reasons.push(trig.recheck_reason);
+      }
+      recheckRequestsByTask.set(trig.task_id, existingReq);
+    }
+    const hasDirectionRecheckTrigger = recheckRequestsByTask.size > 0;
     const hasPeriodicScopeTrigger = validTriggers.some(t => t && (
       t.kind === 'periodic_stagnation_check'
       || (t.kind === 'correction_recheck' && t.from_periodic === true)
@@ -1242,6 +1938,7 @@ export class TensionSupervisorRuntime {
     const prevUserObjective = (rec?.ledger?.user_objective && Array.isArray(rec.ledger.user_objective.objectives))
       ? rec.ledger.user_objective
       : null;
+    const prevObjRev = Number(prevUserObjective?.objective_revision) || 0;
     const prevDirectionState = (rec?.ledger?.direction_state && typeof rec.ledger.direction_state === 'object')
       ? rec.ledger.direction_state
       : null;
@@ -1252,8 +1949,10 @@ export class TensionSupervisorRuntime {
     let objectiveChangedThisRun = false;
     let userSources = null;
     let frozenDirectionChecks = null; // Map<taskId, check> when Stage 2 runs and succeeds
+    let effectiveDirectionChecksMap = new Map(); // fresh Stage 2 checks + valid undelivered ledger `correct` findings
     let directionTaskSignatures = {};
-    let directionTargetTaskIds = new Set();
+    let linkedSeqsByTask = new Map();
+    let selectedExtraRefsByTask = new Map();
 
     // Persist Stage 1 user_objective (and any Stage 2 unresolved direction concerns) without advancing window clocks
     // or acking pending triggers when a subsequent stage fails/aborts/hits budget.
@@ -1319,7 +2018,7 @@ export class TensionSupervisorRuntime {
           cutoffIso: snapshotCutoff.atIso,
         });
         const needInitialObjective = !prevUserObjective && (
-          hasPeriodicScopeTrigger || hasAuditTrigger || hasKickoffTrigger || hasNonPolicyHubDirective || isUserRoomMessageOnly
+          hasPeriodicScopeTrigger || hasAuditTrigger || hasDirectionRecheckTrigger || hasKickoffTrigger || hasNonPolicyHubDirective || isUserRoomMessageOnly
         );
         const needObjectiveExtract = needInitialObjective || hasNewUserSources(prevUserObjective, userSources);
 
@@ -1379,7 +2078,7 @@ export class TensionSupervisorRuntime {
         }
       }
 
-      // --- STAGE 2: Independent Direction Check (Global Periodic on Change/Facts/Drift, ALWAYS on Final Audit; ONCE per batched snapshot) ---
+      // --- STAGE 2: Select Tasks via Lightweight Signatures BEFORE Expanding Evidence; Batch Selected Tasks in One Independent Direction Check ---
       const rawLiveTasksNow = frozenRawLiveTasks;
       const rawLiveExecuteTasks = rawLiveTasksNow.filter(t => t.intent === 'execute');
       const rawAuditTasks = frozenRawAuditTasks;
@@ -1394,69 +2093,74 @@ export class TensionSupervisorRuntime {
         t.kind === 'watch_time_due'
         || t.kind === 'scheduled_checkpoint'
         || t.kind === 'normal_completion_audit'
+        || t.kind === 'direction_recheck'
         || t.from_hub === true
       ));
       const isFocusedOnly = hasFocusedTrigger && !hasPeriodicScopeTrigger;
       const precomputedWindowExec = !isFocusedOnly
         ? queryRoomWindowExecutionSummary(this.platform.store, this.platform, roomId, periodicWindowStartMs, snapshotCutoff.atMs)
         : null;
+      const roomSnap = this.platform.store.get('rooms', roomId);
 
-      const directionTargetMap = new Map();
-      if (!isReadOnlyStoppedBatch) {
-        if (hasPeriodicScopeTrigger) {
-          for (const t of rawLiveExecuteTasks) directionTargetMap.set(t.id, t);
-        }
-        if (hasAuditTrigger) {
-          for (const t of rawAuditTasks) directionTargetMap.set(t.id, t);
-        }
-      }
-      const directionTargetTasks = [...directionTargetMap.values()];
-      directionTargetTaskIds = new Set(directionTargetTasks.map(t => t.id));
-
-      const prevDirCheckedMs = prevDirectionState?.last_checked_at ? Date.parse(prevDirectionState.last_checked_at) : NaN;
-      const directionWindowStartIso = (Number.isFinite(prevDirCheckedMs) && prevDirCheckedMs > 0 && prevDirCheckedMs <= snapshotCutoff.atMs)
-        ? new Date(prevDirCheckedMs).toISOString()
-        : new Date(periodicWindowStartMs).toISOString();
-
-      // Collect task signatures for all live & audit tasks (needed for both Stage 2 gating and cooldown/unchanged checks).
+      // Compute lightweight signatures for ALL live & audit tasks once (used for selection, scheduling, and pre-send dedup).
       const allSignatureTasksMap = new Map();
       for (const t of [...rawLiveTasksNow, ...rawAuditTasks]) allSignatureTasksMap.set(t.id, t);
-      const collectedEvidence = !isReadOnlyStoppedBatch && allSignatureTasksMap.size > 0
-        ? collectTaskDirectionEvidence({
+      const allSignatureTasks = [...allSignatureTasksMap.values()];
+      const sigBundle = !isReadOnlyStoppedBatch && allSignatureTasks.length > 0
+        ? computeTaskLightweightSignatures({
             platform: this.platform,
+            room: roomSnap,
             roomId,
-            tasks: [...allSignatureTasksMap.values()],
-            auditTaskIds,
-            ledger: rec?.ledger,
+            tasks: allSignatureTasks,
             cutoffSeq: snapshotCutoff.maxMessageSeq,
             cutoffIso: snapshotCutoff.atIso,
-            windowStartIso: directionWindowStartIso,
           })
-        : { taskEvidenceList: [], taskSignatures: {} };
-      directionTaskSignatures = collectedEvidence.taskSignatures;
+        : {
+            taskSignatures: {},
+            sessionsByTask: new Map(),
+            deliveriesByTask: new Map(),
+            linkedSeqsByTask: new Map(),
+            roomSessionIds: new Set(),
+            roomLeadId: resolveRoomLeadId(this.platform, roomSnap),
+          };
+      directionTaskSignatures = sigBundle.taskSignatures;
+      linkedSeqsByTask = sigBundle.linkedSeqsByTask;
 
-      let directionCheckRequired = false;
-      if (!isReadOnlyStoppedBatch && directionTargetTasks.length > 0) {
+      const candidateMap = new Map();
+      if (!isReadOnlyStoppedBatch) {
+        if (hasPeriodicScopeTrigger) {
+          for (const t of rawLiveExecuteTasks) candidateMap.set(t.id, t);
+        }
         if (hasAuditTrigger) {
-          directionCheckRequired = true;
-        } else if (hasPeriodicScopeTrigger) {
-          const objRev = Number(activeUserObjective?.objective_revision) || 0;
-          const checkedObjRev = Number(prevDirectionState?.checked_objective_revision) || 0;
-          const objectiveChangedSinceCheck = objectiveChangedThisRun || (objRev > checkedObjRev);
-          const hasUnresolvedDrift = prevOpenConcerns.some(c =>
-            c.kind === 'direction' && (!c.task_id || directionTargetTaskIds.has(c.task_id)),
-          );
-          const hasNewFacts = hasNewTaskFactsForDirectionCheck({
-            tasks: directionTargetTasks,
-            taskSignatures: directionTaskSignatures,
-            prevDirectionState,
-            windowExecutionSummary: precomputedWindowExec,
-          });
-          directionCheckRequired = objectiveChangedSinceCheck || hasUnresolvedDrift || hasNewFacts;
+          for (const t of rawAuditTasks) candidateMap.set(t.id, t);
+        }
+        if (hasDirectionRecheckTrigger) {
+          for (const tid of recheckRequestsByTask.keys()) {
+            const matched = allSignatureTasksMap.get(tid);
+            if (matched) candidateMap.set(tid, matched);
+          }
         }
       }
+      const selectionResult = !isReadOnlyStoppedBatch
+        ? selectTasksForDirectionCheck({
+            candidateTasks: [...candidateMap.values()],
+            allRoomTasks: allSignatureTasks,
+            auditTaskIds,
+            recheckRequestsByTask,
+            taskSignatures: directionTaskSignatures,
+            linkedSeqsByTask,
+            prevDirectionState,
+            prevOpenConcerns,
+            activeObjRev: Number(activeUserObjective?.objective_revision) || 0,
+            prevObjRev,
+            objectiveChangedThisRun,
+            hasPeriodicScopeTrigger,
+          })
+        : { selectedTasks: [], selectedTaskIds: new Set(), carriedLedgerCorrections: [] };
 
-      if (directionCheckRequired) {
+      selectedExtraRefsByTask = new Map();
+
+      if (selectionResult.selectedTasks.length > 0) {
         const budgetCheck = checkBudgetBeforeNextStage();
         if (!budgetCheck.allowed) {
           persistPartialProgressIfFresh();
@@ -1464,15 +2168,29 @@ export class TensionSupervisorRuntime {
           supSvc.releaseTriggersOnFailure(roomId, validIds, { backoffMs: 5 * 60_000 });
           return;
         }
-        const targetEvidenceList = collectedEvidence.taskEvidenceList.filter(ev => directionTargetTaskIds.has(ev.task_id));
+        // Expand raw direction evidence ONLY for selected tasks, using per-task incremental cursors.
+        const { taskEvidenceList, resolvedExtraRefsByTask } = collectTaskDirectionEvidence({
+          platform: this.platform,
+          roomId,
+          selectedTasks: selectionResult.selectedTasks,
+          sessionsByTask: sigBundle.sessionsByTask,
+          deliveriesByTask: sigBundle.deliveriesByTask,
+          roomSessionIds: sigBundle.roomSessionIds,
+          prevDirectionState,
+          ledger: rec?.ledger,
+          cutoffSeq: snapshotCutoff.maxMessageSeq,
+          cutoffIso: snapshotCutoff.atIso,
+        });
+        selectedExtraRefsByTask = resolvedExtraRefsByTask || new Map();
+        const selectedTargetTasks = selectionResult.selectedTasks.map(s => s.task);
         const stage2Res = await runDirectionCheck({
           runtime: this.runtime,
           model,
           roomId,
           userObjective: activeUserObjective,
           userSources,
-          taskEvidenceList: targetEvidenceList,
-          targetTasks: directionTargetTasks,
+          taskEvidenceList,
+          targetTasks: selectedTargetTasks,
           snapshotAtIso: snapshotCutoff.atIso,
           controller,
           runId,
@@ -1481,7 +2199,7 @@ export class TensionSupervisorRuntime {
         });
         addStageUsage(stage2Res.usage);
         if (!stage2Res.ok) {
-          // Preserve original window start & pending triggers so scheduling success can NEVER skip a missed check window!
+          // Preserve original window start, per-task cursors & pending triggers so scheduling success can NEVER skip a missed check!
           persistPartialProgressIfFresh();
           settleLease(stage2Res.aborted ? 'aborted' : 'failed');
           supSvc.releaseTriggersOnFailure(roomId, validIds, { backoffMs: stage2Res.aborted ? 2 * 60_000 : null });
@@ -1489,9 +2207,9 @@ export class TensionSupervisorRuntime {
         }
         frozenDirectionChecks = stage2Res.checksByTaskId;
 
-        // If any checked task's goal_revision advanced or was cancelled mid-Stage-2, release cleanly for fresh reevaluation
-        // instead of wasting Stage 3 tokens on stale direction findings.
-        const anyCheckedTaskStale = directionTargetTasks.some(t => {
+        // If any selected task's goal_revision advanced or was cancelled mid-Stage-2, release cleanly for fresh reevaluation
+        // without advancing its cursor or wasting Stage 3 tokens on stale findings.
+        const anyCheckedTaskStale = selectedTargetTasks.some(t => {
           const live = this.platform.tasks?.get?.(t.id);
           if (!live || live.status === 'cancelled') return true;
           if ((live.goal_revision || 1) !== (startTaskRevMap.get(t.id) || t.goal_revision || 1)) return true;
@@ -1505,7 +2223,17 @@ export class TensionSupervisorRuntime {
         }
       }
 
-      // --- STAGE 3: Existing Scheduling Review (consumes fixed direction findings; sole producer of lead_advice) ---
+      effectiveDirectionChecksMap = new Map();
+      if (frozenDirectionChecks) {
+        for (const [tid, check] of frozenDirectionChecks.entries()) effectiveDirectionChecksMap.set(tid, check);
+      }
+      for (const carried of selectionResult.carriedLedgerCorrections) {
+        if (!effectiveDirectionChecksMap.has(carried.task_id)) {
+          effectiveDirectionChecksMap.set(carried.task_id, carried);
+        }
+      }
+
+      // --- STAGE 3: Global Scheduling Review (sees handoffs & post-handoff execution even when Stage 2 is skipped; sole producer of lead_advice) ---
       const stage3BudgetCheck = checkBudgetBeforeNextStage();
       if (!stage3BudgetCheck.allowed) {
         persistPartialProgressIfFresh({ includeDirectionConcerns: true });
@@ -1538,7 +2266,7 @@ export class TensionSupervisorRuntime {
       deltaObj = this.buildRoomDeltaSnapshot(roomId, track, validTriggers, {
         snapshotCutoff,
         userObjectiveOverride: activeUserObjective,
-        frozenDirectionChecks: frozenDirectionChecks ? [...frozenDirectionChecks.values()] : null,
+        frozenDirectionChecks: effectiveDirectionChecksMap.size > 0 ? [...effectiveDirectionChecksMap.values()] : null,
         citedUserSources,
         precomputedWindowExec,
         frozenTasks: { rawTasks: frozenRawLiveTasks, completedAuditTasks: frozenRawAuditTasks },
@@ -1549,6 +2277,7 @@ export class TensionSupervisorRuntime {
         _snapshot_cutoff_seq: _ignoredCutoffSeq,
         _snapshot_captured_at: _ignoredCapturedAt,
         _dispatch_snapshot: _ignoredDispatchSnap,
+        _handoffs_bundle: _ignoredHandoffsBundle,
         ...wireDelta
       } = deltaObj;
       const deltaBuilt = buildCompactSupervisorWireDelta(
@@ -1809,6 +2538,7 @@ export class TensionSupervisorRuntime {
       let deferredNewUserSource = midFlightHubSource;
       let deferredDispatchReason = null;
       let deferredBoundTaskId = null;
+      let partialDeferredItems = [];
       let heldMissingLead = false;
       let deliveredAdvice = null;
       let suppressedUnchangedAdvice = null;
@@ -1824,30 +2554,28 @@ export class TensionSupervisorRuntime {
         const boundStep = (rawStepId && verified?.task)
           ? ((verified.task.steps || []).find(s => s && s.id === rawStepId) || null)
           : null;
+        const rawCorrSessionId = typeof corr.session_id === 'string' && corr.session_id.trim() ? corr.session_id.trim() : null;
 
-        const dirCheckForAdvice = tidForAdvice && frozenDirectionChecks ? frozenDirectionChecks.get(tidForAdvice) : null;
+        // Platform verification: ONLY effectiveDirectionChecksMap (fresh Stage 2 findings + valid inherited
+        // undelivered `correct` findings) is authoritative — NEVER fall back to stale ledger concerns after
+        // Stage 2 already cleared them as `ok`, and never let self-declared `advice_kind` bypass dispatch checks!
+        const dirCheckForAdvice = tidForAdvice ? (effectiveDirectionChecksMap.get(tidForAdvice) || null) : null;
         const existingDirConcern = tidForAdvice
           ? curNormalizedConcerns.find(c => c.kind === 'direction' && c.task_id === tidForAdvice)
           : null;
+        const validCorrectForTask = dirCheckForAdvice?.verdict === 'correct' ? dirCheckForAdvice : null;
         const explicitAdviceKind = typeof corr.advice_kind === 'string' ? corr.advice_kind.trim().toLowerCase() : '';
         const rawCorrKey = typeof corr.problem_key === 'string' && corr.problem_key.trim() ? corr.problem_key.trim().slice(0, 80) : null;
-        const matchesDirCheckKey = Boolean(
-          rawCorrKey
-          && dirCheckForAdvice?.verdict === 'correct'
-          && dirCheckForAdvice.problem_key
-          && rawCorrKey.toLowerCase() === dirCheckForAdvice.problem_key.toLowerCase(),
+        const matchesValidIndependentCorrect = Boolean(
+          validCorrectForTask
+          && validCorrectForTask.problem_key
+          && rawCorrKey
+          && rawCorrKey.toLowerCase() === validCorrectForTask.problem_key.toLowerCase(),
         );
-        const matchesExistingDirKey = Boolean(
-          rawCorrKey
-          && existingDirConcern?.verdict === 'correct'
-          && existingDirConcern.problem_key
-          && rawCorrKey.toLowerCase() === existingDirConcern.problem_key.toLowerCase(),
-        );
-        // Never treat an explicit "dispatch" recommendation as a direction correction merely because it shares task_id!
-        const isDirectionAdvice = explicitAdviceKind === 'direction'
-          || (explicitAdviceKind !== 'dispatch' && (matchesDirCheckKey || matchesExistingDirKey));
-        const effectiveProblemKey = rawCorrKey
-          || (isDirectionAdvice ? (dirCheckForAdvice?.problem_key || existingDirConcern?.problem_key || null) : null);
+        const isDirectionAdvice = explicitAdviceKind !== 'dispatch' && matchesValidIndependentCorrect;
+        const effectiveProblemKey = isDirectionAdvice
+          ? validCorrectForTask.problem_key
+          : rawCorrKey;
         const alreadySentForTask = hasAdviceSentFor(tidForAdvice, isDirectionAdvice, effectiveProblemKey);
         const adviceKindTag = isDirectionAdvice ? 'dir' : 'disp';
         const problemLookupKey = effectiveProblemKey ? `${tidForAdvice || 'room'}:${adviceKindTag}:${effectiveProblemKey}` : null;
@@ -1871,24 +2599,51 @@ export class TensionSupervisorRuntime {
               status: verified.task.status,
               done_steps: (verified.task.steps || []).filter(s => s && s.status === 'done').map(s => s.id).sort(),
               latest_msg_seq: 0,
+              latest_lead_dispatch_seq: 0,
               latest_delivery_at: null,
+              delivery_keys: [],
             })
           : null;
-        const curFactSig = taskSig ? buildTaskFactSigString(taskSig, activeObjRev) : null;
+        const handoffsBundleNow = deltaObj._handoffs_bundle || null;
+        const resolvedCorrSid = rawCorrSessionId
+          ? resolveSessionIdPrefix(this.platform.store, roomId, rawCorrSessionId)
+          : null;
+        const dispatchAssignmentSig = isDirectionAdvice
+          ? null
+          : (verified?.task
+            ? {
+                owner: verified.task.owner_bot_id || null,
+                step: boundStep
+                  ? { id: boundStep.id, status: boundStep.status, owner: boundStep.owner || null }
+                  : (verified.task.steps || []).map(s => `${s.id}:${s.status}:${s.owner || ''}`),
+                lead_seq: taskSig?.latest_lead_dispatch_seq || 0,
+                int_op: handoffsBundleNow?.latestInterruptedOpByTask?.get?.(tidForAdvice) || null,
+                ...(resolvedCorrSid ? { sid: resolvedCorrSid, sid_op: deltaObj._dispatch_snapshot?.latestOpBySession?.[resolvedCorrSid]?.op_id || null } : {}),
+              }
+            : {
+                room_lead_seq: handoffsBundleNow?.latestRoomLeadDispatchSeq || 0,
+                int_ops: [...(handoffsBundleNow?.latestInterruptedOpBySession?.values?.() || [])].sort(),
+                ...(resolvedCorrSid ? { sid: resolvedCorrSid } : {}),
+              });
+        const curFactSig = buildRelevantAdviceSig({
+          kind: isDirectionAdvice ? 'direction' : 'dispatch',
+          sig: taskSig,
+          objectiveRevision: activeObjRev,
+          evidenceRefs: isDirectionAdvice ? (validCorrectForTask?.evidence_refs || []) : [],
+          assignmentSig: dispatchAssignmentSig,
+        });
         const prevDoneSet = new Set(Array.isArray(prevAdvised?.done_steps) ? prevAdvised.done_steps : []);
         const hasNewDoneStep = Boolean(taskSig && taskSig.done_steps.some(sid => !prevDoneSet.has(sid)));
         const hasNewTaskCompleted = Boolean(verified?.task?.status === 'completed' && prevAdvised?.task_status !== 'completed');
         const hasNewCompletionClaim = hasNewDoneStep || hasNewTaskCompleted;
-        const windowWriteOpsForTask = Boolean(
-          tidForAdvice && (deltaObj.window_execution_summary?.items || []).some(it => it.task_id === tidForAdvice && it.access === 'write' && it.ops_count > 0),
-        );
+        // Reconsider advised_problems on relevant evidence and assignment changes only;
+        // routine new messages and routine write ops alone do NOT lift suppression.
         const isUnchangedSinceLastAdvice = Boolean(
           prevAdvised
           && prevAdvised.fact_sig
           && curFactSig
           && prevAdvised.fact_sig === curFactSig
           && !hasNewCompletionClaim
-          && !windowWriteOpsForTask
           && !hasHubTrigger,
         );
 
@@ -1913,19 +2668,45 @@ export class TensionSupervisorRuntime {
             deferredBoundTaskId = tidForAdvice;
           } else {
             // Scoped pre-send recheck:
-            // - Direction corrections NEVER cancel over new write sessions or routine progress chatter; only explicit stage status changes (e.g. withdrawn sign-off) defer.
-            // - Normal staffing/dispatch advice retains deferral when relevant work starts or stage assignment/status changes.
-            if (verified?.task && deltaObj._dispatch_snapshot) {
-              const tid = verified.task.id;
-              const prevTaskSnap = deltaObj._dispatch_snapshot.tasks?.[tid] || null;
-              if (isDirectionAdvice) {
-                const stageStatusChange = hasDirectionStageStatusChanged(prevTaskSnap, verified.task);
-                if (stageStatusChange) {
-                  deferredDispatchReason = stageStatusChange;
-                  deferredBoundTaskId = tid;
+            // - Direction corrections NEVER cancel over new write sessions or routine progress chatter; only explicit stage status changes defer.
+            // - Normal dispatch/resumption advice rechecks related handoffs, original-session resumption, and live work:
+            //   drop a resumed session's request while preserving other unresolved actions!
+            let finalAdviceText = corr.text.trim();
+            let cancelledByResumption = false;
+
+            const evaluateDispatchScope = ({ itemTaskId, itemStepId, itemTargetBot, itemSessionId }) => {
+              const snap = deltaObj._dispatch_snapshot;
+              let resolvedSessionOwner = null;
+              if (itemSessionId) {
+                if (hasSessionResumedSinceSnapshot(this.platform.store, roomId, itemSessionId, snap, deltaObj._snapshot_captured_at)) {
+                  return { status: 'drop_resumed', reason: `session_resumed:${String(itemSessionId).slice(0, 8)}` };
                 }
-              } else {
-                const prevWriteSessions = (deltaObj._dispatch_snapshot.writeSessions || []).filter(s => s.task_id === tid);
+                const resolvedSid = resolveSessionIdPrefix(this.platform.store, roomId, itemSessionId);
+                const sessRec = resolvedSid ? this.platform.store?.get?.('platform-sessions', resolvedSid) : null;
+                resolvedSessionOwner = sessRec?.execution_actor?.id || sessRec?.owner?.id || null;
+              }
+              const effectiveTargetBot = itemTargetBot || resolvedSessionOwner || null;
+              const itemVerified = itemTaskId ? verifyLiveTaskFresh(itemTaskId, { allowCompletedAudit: auditTaskIds.size > 0 }) : null;
+              if (itemTaskId && !itemVerified) {
+                return { status: 'defer', reason: `task_stale:${String(itemTaskId).slice(0, 8)}` };
+              }
+              const resolvedTid = itemVerified?.task?.id || null;
+              const resolvedStep = (itemStepId && itemVerified?.task)
+                ? ((itemVerified.task.steps || []).find(s => s && s.id === itemStepId) || null)
+                : null;
+              if (hasNewRelatedHandoffSince(this.platform.store, roomId, deltaObj._snapshot_cutoff_seq || snapshotCutoff.maxMessageSeq, {
+                taskId: resolvedTid,
+                targetBotId: effectiveTargetBot || resolvedStep?.owner || null,
+                sessionId: itemSessionId || null,
+                roomLeadId: snap?.roomLeadId || null,
+                roomSessionIds: snap?.roomSessionIds || null,
+              })) {
+                return { status: 'defer', reason: `handoff_changed:${(resolvedTid || 'room').slice(0, 8)}` };
+              }
+              if (itemVerified?.task && snap) {
+                const tid = itemVerified.task.id;
+                const prevTaskSnap = snap.tasks?.[tid] || null;
+                const prevWriteSessions = (snap.writeSessions || []).filter(s => s.task_id === tid);
                 const prevSessionMap = new Map(prevWriteSessions.map(s => [s.id, s]));
                 const candidateWriteMap = new Map();
                 const addWriteCandidate = s => {
@@ -1952,48 +2733,137 @@ export class TensionSupervisorRuntime {
                   } catch {}
                 }
                 const changedOrNewWriteSessions = [...candidateWriteMap.values()].filter(s => {
-                  const prev = prevSessionMap.get(s.id);
-                  if (!prev) return true;
-                  if (s.latest_call_id && prev.latest_call_id && s.latest_call_id !== prev.latest_call_id) return true;
-                  return false;
+                  const prev = prevSessionMap.get(s.id) || null;
+                  // Reuse the unified session progress/resumption check so a session that restarted and failed/interrupted again
+                  // is NEVER mistaken for active work_started!
+                  return evaluateSessionProgressSinceSnapshot(
+                    this.platform.store,
+                    roomId,
+                    s.id,
+                    snap,
+                    deltaObj._snapshot_captured_at,
+                    prev,
+                  ).progressing;
                 });
-                const explicitTargetBot = typeof corr.target_bot_id === 'string' && corr.target_bot_id.trim()
-                  ? corr.target_bot_id.trim()
-                  : null;
-                if (boundStep) {
-                  const prevStep = prevTaskSnap?.steps?.[boundStep.id] || null;
+                if (resolvedStep) {
+                  const prevStep = prevTaskSnap?.steps?.[resolvedStep.id] || null;
                   const stepChanged = Boolean(prevStep && (
-                    prevStep.status !== boundStep.status
-                    || (prevStep.owner || null) !== (boundStep.owner || null)
+                    prevStep.status !== resolvedStep.status
+                    || (prevStep.owner || null) !== (resolvedStep.owner || null)
                   ));
-                  const relevantBots = new Set([boundStep.owner || null, explicitTargetBot].filter(Boolean));
-                  // Only match a write session when it explicitly belongs to the stage's owner or target_bot_id.
-                  // Unattributed sessions on a broad goal never suppress advice for an unassigned stage.
+                  const relevantBots = new Set([resolvedStep.owner || null, effectiveTargetBot].filter(Boolean));
                   const relevantSessionStarted = relevantBots.size > 0 && changedOrNewWriteSessions.some(s => {
                     const botId = s.execution_actor?.id || s.owner?.id || null;
                     return Boolean(botId && relevantBots.has(botId));
                   });
                   if (stepChanged || relevantSessionStarted) {
-                    deferredDispatchReason = stepChanged ? `step_changed:${boundStep.id}` : `work_started:${boundStep.id}`;
-                    deferredBoundTaskId = tid;
+                    return { status: 'defer', reason: stepChanged ? `step_changed:${resolvedStep.id}` : `work_started:${resolvedStep.id}` };
                   }
                 } else {
-                  const ownerChanged = Boolean(prevTaskSnap && (prevTaskSnap.owner_bot_id || null) !== (verified.task.owner_bot_id || null));
-                  const anyStepChanged = Boolean(prevTaskSnap && (verified.task.steps || []).some(s => {
+                  const ownerChanged = Boolean(!effectiveTargetBot && prevTaskSnap && (prevTaskSnap.owner_bot_id || null) !== (itemVerified.task.owner_bot_id || null));
+                  const anyStepChanged = Boolean(!effectiveTargetBot && prevTaskSnap && (itemVerified.task.steps || []).some(s => {
                     const ps = prevTaskSnap.steps?.[s.id];
                     return ps && (ps.status !== s.status || (ps.owner || null) !== (s.owner || null));
                   }));
-                  const relevantSessionStarted = explicitTargetBot
-                    ? changedOrNewWriteSessions.some(s => (s.execution_actor?.id || s.owner?.id) === explicitTargetBot)
+                  const relevantSessionStarted = effectiveTargetBot
+                    ? changedOrNewWriteSessions.some(s => (s.execution_actor?.id || s.owner?.id) === effectiveTargetBot)
                     : changedOrNewWriteSessions.length > 0;
                   if (ownerChanged || anyStepChanged || relevantSessionStarted) {
-                    deferredDispatchReason = relevantSessionStarted ? `work_started:${tid.slice(0, 8)}` : `dispatch_changed:${tid.slice(0, 8)}`;
-                    deferredBoundTaskId = tid;
+                    return { status: 'defer', reason: relevantSessionStarted ? `work_started:${tid.slice(0, 8)}` : `dispatch_changed:${tid.slice(0, 8)}` };
+                  }
+                }
+              }
+              return { status: 'keep', reason: null };
+            };
+
+            if (isDirectionAdvice) {
+              if (verified?.task && deltaObj._dispatch_snapshot) {
+                const prevTaskSnap = deltaObj._dispatch_snapshot.tasks?.[verified.task.id] || null;
+                const stageStatusChange = hasDirectionStageStatusChanged(prevTaskSnap, verified.task);
+                if (stageStatusChange) {
+                  deferredDispatchReason = stageStatusChange;
+                  deferredBoundTaskId = verified.task.id;
+                }
+              }
+            } else {
+              const rawItems = Array.isArray(corr.items)
+                ? corr.items.filter(it => it && typeof it === 'object' && typeof it.text === 'string' && it.text.trim())
+                : [];
+              const explicitTargetBot = typeof corr.target_bot_id === 'string' && corr.target_bot_id.trim()
+                ? corr.target_bot_id.trim()
+                : null;
+              if (rawItems.length > 0) {
+                const keptItems = [];
+                const deferItems = [];
+                for (const it of rawItems) {
+                  const itemTaskId = (typeof it.task_id === 'string' && it.task_id.trim()) ? it.task_id.trim() : tidForAdvice;
+                  const itemStepId = (typeof it.step_id === 'string' && it.step_id.trim()) ? it.step_id.trim() : (boundStep?.id || null);
+                  const itemTargetBot = (typeof it.target_bot_id === 'string' && it.target_bot_id.trim()) ? it.target_bot_id.trim() : null;
+                  const itemSessionId = (typeof it.session_id === 'string' && it.session_id.trim()) ? it.session_id.trim() : null;
+                  const checkRes = evaluateDispatchScope({ itemTaskId, itemStepId, itemTargetBot, itemSessionId });
+                  if (checkRes.status === 'keep') keptItems.push(it);
+                  else if (checkRes.status === 'defer' && checkRes.reason) {
+                    deferItems.push({ taskId: itemTaskId, reason: checkRes.reason });
+                  }
+                }
+                if (keptItems.length === 0) {
+                  if (deferItems.length > 0) {
+                    deferredDispatchReason = deferItems[0].reason;
+                    deferredBoundTaskId = deferItems[0].taskId || tidForAdvice;
+                  } else {
+                    cancelledByResumption = true;
+                  }
+                } else if (keptItems.length < rawItems.length) {
+                  // Drop resumed items and send remaining ready items immediately, while queuing deferred items for recheck!
+                  finalAdviceText = keptItems.length === 1
+                    ? keptItems[0].text.trim()
+                    : keptItems.map((it, idx) => `${idx + 1}. ${it.text.trim()}`).join('\n');
+                  if (deferItems.length > 0) {
+                    partialDeferredItems = deferItems;
+                  }
+                }
+              } else {
+                // Single-text dispatch advice: also inspect allocation.uncovered_by_handoff for any resumed original session.
+                const uncoveredList = Array.isArray(parsed.allocation?.uncovered_by_handoff)
+                  ? parsed.allocation.uncovered_by_handoff.filter(u => u && typeof u === 'object')
+                  : [];
+                const resumedUncovered = uncoveredList.filter(u =>
+                  typeof u.session_id === 'string' && u.session_id.trim()
+                  && hasSessionResumedSinceSnapshot(this.platform.store, roomId, u.session_id.trim(), deltaObj._dispatch_snapshot, deltaObj._snapshot_captured_at),
+                );
+                if (rawCorrSessionId && hasSessionResumedSinceSnapshot(this.platform.store, roomId, rawCorrSessionId, deltaObj._dispatch_snapshot, deltaObj._snapshot_captured_at)) {
+                  const hasOtherUnresolved = uncoveredList.length > Math.max(1, resumedUncovered.length);
+                  if (hasOtherUnresolved) {
+                    deferredDispatchReason = `session_resumed_partial:${rawCorrSessionId.slice(0, 8)}`;
+                    deferredBoundTaskId = tidForAdvice;
+                  } else {
+                    cancelledByResumption = true;
+                  }
+                } else if (resumedUncovered.length > 0) {
+                  if (resumedUncovered.length >= uncoveredList.length) {
+                    cancelledByResumption = true;
+                  } else {
+                    deferredDispatchReason = `session_resumed_partial:${String(resumedUncovered[0].session_id).slice(0, 8)}`;
+                    deferredBoundTaskId = tidForAdvice;
+                  }
+                } else {
+                  const singleCheck = evaluateDispatchScope({
+                    itemTaskId: tidForAdvice,
+                    itemStepId: boundStep?.id || null,
+                    itemTargetBot: explicitTargetBot,
+                    itemSessionId: rawCorrSessionId,
+                  });
+                  if (singleCheck.status === 'drop_resumed') {
+                    cancelledByResumption = true;
+                  } else if (singleCheck.status === 'defer') {
+                    deferredDispatchReason = singleCheck.reason;
+                    deferredBoundTaskId = tidForAdvice;
                   }
                 }
               }
             }
-            if (!deferredDispatchReason) {
+
+            if (!deferredDispatchReason && !cancelledByResumption && finalAdviceText) {
               const leadId = (room.lead_bot_id && Array.isArray(room.members) && room.members.includes(room.lead_bot_id))
                 ? room.lead_bot_id
                 : null;
@@ -2003,7 +2873,6 @@ export class TensionSupervisorRuntime {
                 // Never fall back to an ordinary specialist: hold pending until the room's Summon lead recovers.
                 heldMissingLead = true;
               } else {
-                const rawText = corr.text.trim();
                 const ev = this.platform.tasks?.enqueueStewardEvent?.(room, leadId, {
                   id: `tension.advice:${roomId}:${verified?.task?.id || 'room'}:${nowMs}`,
                   type: 'tension.advice',
@@ -2011,8 +2880,8 @@ export class TensionSupervisorRuntime {
                   ...(boundStep ? { step_id: boundStep.id, step_title: boundStep.title } : {}),
                   ...(effectiveProblemKey ? { problem_key: effectiveProblemKey } : {}),
                   ...(isDirectionAdvice ? { advice_kind: 'direction' } : { advice_kind: 'dispatch' }),
-                  summary: rawText,
-                  guidance: `张力监制独立周期复盘意见（仅送达本群主控 Summon）：${rawText}\n你可以结合最新事实决定采纳调向或维持原计划，无需单独回报采纳回执。`,
+                  summary: finalAdviceText,
+                  guidance: `张力监制独立周期复盘意见（仅送达本群主控 Summon）：${finalAdviceText}\n你可以结合最新事实决定采纳调向或维持原计划，无需单独回报采纳回执。`,
                 });
                 if (ev) {
                   this.platform.runtime?.wake?.();
@@ -2026,7 +2895,7 @@ export class TensionSupervisorRuntime {
                     is_direction: isDirectionAdvice,
                     fact_sig: curFactSig,
                   };
-                  if (problemLookupKey) {
+                  if (problemLookupKey && partialDeferredItems.length === 0) {
                     curAdvisedProblems[problemLookupKey] = {
                       at: nowIso,
                       task_id: tidForAdvice,
@@ -2347,15 +3216,21 @@ export class TensionSupervisorRuntime {
       const canRecheckDeferred = Boolean(liveExecuteNow || auditTaskIds.size > 0);
       const needsCorrectionRecheck = Boolean(execRoomFresh.ok && canRecheckDeferred && deferredReason && prevRecheckCount < 2);
 
-      // Detect any Stage 2 `verdict: "correct"` finding that scheduling omitted, deferred, held, or answered only with an unrelated dispatch note.
+      // Detect any valid `verdict: "correct"` finding (fresh Stage 2 OR carried undelivered from ledger)
+      // that scheduling omitted, deferred, held, or answered only with an unrelated dispatch note.
       const unhandledCorrectionTaskIds = new Set();
-      if (execRoomFresh.ok && frozenDirectionChecks && frozenDirectionChecks.size > 0) {
-        for (const [tid, check] of frozenDirectionChecks.entries()) {
+      if (execRoomFresh.ok && effectiveDirectionChecksMap.size > 0) {
+        for (const [tid, check] of effectiveDirectionChecksMap.entries()) {
           if (check.verdict !== 'correct') continue;
           if (adviceAddressesDirectionCheck(deliveredAdvice, check)) continue;
           if (adviceAddressesDirectionCheck(suppressedUnchangedAdvice, check)) continue;
           const prevDir = curNormalizedConcerns.find(c => c.kind === 'direction' && c.task_id === tid);
-          const curSigStr = buildTaskFactSigString(directionTaskSignatures[tid], activeObjRev);
+          const curSigStr = buildRelevantAdviceSig({
+            kind: 'direction',
+            sig: directionTaskSignatures[tid] || null,
+            objectiveRevision: activeObjRev,
+            evidenceRefs: check.evidence_refs || [],
+          });
           const alreadyAdvisedUnchanged = Boolean(
             prevDir
             && prevDir.advice_sent === true
@@ -2468,11 +3343,14 @@ export class TensionSupervisorRuntime {
         ]),
       ]).values()];
 
-      // Merge structured open_concerns: scheduler returning [] can NEVER wipe unresolved direction discrepancies!
+      // Merge structured open_concerns incrementally by identity; omission and [] preserve open items;
+      // resolved_concerns closes ONLY existing open general items with valid original identity & evidence!
       const mergedConcernsResult = mergeOpenConcerns({
         prevConcerns: curRec.ledger?.open_concerns || [],
         directionChecks: execRoomFresh.ok ? frozenDirectionChecks : null,
         schedulerOpenConcerns: execRoomFresh.ok ? parsed.open_concerns : undefined,
+        schedulerResolvedConcerns: execRoomFresh.ok ? parsed.resolved_concerns : undefined,
+        recentlyClosedConcerns: curRec.ledger?.recent_resolved_concerns || [],
         deliveredAdvice,
         taskSignatures: directionTaskSignatures,
         roomTasksById: roomTaskById,
@@ -2482,10 +3360,9 @@ export class TensionSupervisorRuntime {
       const nextOpenConcerns = mergedConcernsResult.openConcerns;
 
       const nextReviewedSeq = Math.max(track.lastReviewedSeq, maxSeqInDelta, activeUserObjective?.last_room_user_seq || 0);
+      // Archive ONLY actual closures (verified open general closures + Stage 2 ok direction closures); ignore duplicates!
       const newlyResolved = [
-        ...(Array.isArray(parsed.resolved_concerns)
-          ? parsed.resolved_concerns.map(v => String(v || '').trim()).filter(Boolean).map(text => ({ text, at: nowIso }))
-          : []),
+        ...(Array.isArray(mergedConcernsResult.closedGeneral) ? mergedConcernsResult.closedGeneral : []),
         ...mergedConcernsResult.autoResolved,
       ];
       const prevResolved = Array.isArray(curRec.ledger?.recent_resolved_concerns) ? curRec.ledger.recent_resolved_concerns : [];
@@ -2540,13 +3417,35 @@ export class TensionSupervisorRuntime {
         ? (cleanLedgerSummary || curRec.ledger?.summary || '')
         : (curRec.ledger?.summary || (canUpdatePeriodicSummary ? cleanLedgerSummary : '') || '');
 
-      // Update direction_state ONLY on committed checks (never advancing periodic window start on deferred/held/audit-only runs!).
+      // Advance per-task direction cursors ONLY for tasks that actually completed Stage 2 and were not deferred/missed/held;
+      // skipped, failed, stale, or deferred tasks preserve their previous cursor positions untouched!
       const prevDirTaskSigs = (curRec.ledger?.direction_state?.task_signatures && typeof curRec.ledger.direction_state.task_signatures === 'object')
         ? { ...curRec.ledger.direction_state.task_signatures }
         : {};
-      if (execRoomFresh.ok && frozenDirectionChecks && frozenDirectionChecks.size > 0 && !deferredReason && !heldMissingLead) {
+      const missedAuditTaskIds = new Set(missedAuditTriggers.map(t => t.task_id).filter(Boolean));
+      if (execRoomFresh.ok && frozenDirectionChecks && frozenDirectionChecks.size > 0 && !heldMissingLead && !midFlightUserSeq && !midFlightHubSource) {
         for (const tid of frozenDirectionChecks.keys()) {
-          if (directionTaskSignatures[tid]) prevDirTaskSigs[tid] = directionTaskSignatures[tid];
+          if (deferredAuditTaskIds.has(tid) || missedAuditTaskIds.has(tid)) continue;
+          if (deferredDispatchReason && (!deferredBoundTaskId || deferredBoundTaskId === tid)) continue;
+          const curSig = directionTaskSignatures[tid];
+          if (!curSig) continue;
+          const prevTaskSig = prevDirTaskSigs[tid] || null;
+          const thisRunExtraRefs = selectedExtraRefsByTask.get(tid) || [];
+          prevDirTaskSigs[tid] = {
+            goal_revision: curSig.goal_revision,
+            status: curSig.status,
+            done_steps: curSig.done_steps,
+            latest_msg_seq: curSig.latest_msg_seq,
+            checked_msg_seq: Math.max(curSig.latest_msg_seq, snapshotCutoff.maxMessageSeq),
+            latest_delivery_at: curSig.latest_delivery_at,
+            checked_delivery_keys: curSig.delivery_keys,
+            checked_objective_revision: activeObjRev,
+            rechecked_evidence_refs: [...new Set([
+              ...(Array.isArray(prevTaskSig?.rechecked_evidence_refs) ? prevTaskSig.rechecked_evidence_refs : []),
+              ...thisRunExtraRefs,
+            ])],
+            checked_at: deltaObj._snapshot_captured_at || snapshotCutoff.atIso,
+          };
         }
       }
       // Prune deleted/cancelled tasks from direction_state.task_signatures and advised_problems.
@@ -2631,6 +3530,44 @@ export class TensionSupervisorRuntime {
         supSvc.releaseTriggersOnFailure(roomId, missedAuditTriggers.map(t => t.id), { backoffMs: 60_000 });
       }
 
+      // Queue on-demand independent direction rechecks when internal handoffs alone expose a NEW suspicion
+      // (coalesced by task & pending evidence; skips refs already checked so successful rechecks never loop;
+      // does not alter the global periodic clock).
+      if (execRoomFresh.ok && Array.isArray(parsed.direction_recheck_requests)) {
+        for (const req of parsed.direction_recheck_requests) {
+          if (!req || typeof req !== 'object' || !req.task_id) continue;
+          const verifiedReq = verifyLiveTaskFresh(req.task_id, { allowCompletedAudit: auditTaskIds.size > 0 });
+          if (!verifiedReq) continue;
+          const tid = verifiedReq.task.id;
+          const rawRefs = Array.isArray(req.evidence_refs)
+            ? [...new Set(req.evidence_refs.map(r => String(r ?? '').trim()).filter(Boolean))]
+            : [];
+          if (!rawRefs.length) continue;
+          const latestTaskSig = prevDirTaskSigs[tid] || null;
+          const taskLinkedSeqs = linkedSeqsByTask.get(tid) || null;
+          const justCheckedExtras = frozenDirectionChecks?.has(tid)
+            ? new Set((selectedExtraRefsByTask.get(tid) || []).map(r => String(r).trim().toLowerCase()))
+            : null;
+          const uncheckedRefs = rawRefs.filter(r => {
+            if (justCheckedExtras && justCheckedExtras.has(r.toLowerCase())) return false;
+            return !isEvidenceRefCheckedForTask(r, latestTaskSig, taskLinkedSeqs);
+          });
+          if (!uncheckedRefs.length) continue;
+          const reasonText = typeof req.reason === 'string' && req.reason.trim()
+            ? req.reason.trim().slice(0, 260)
+            : '内部交接暴露新偏航疑点，待独立方向核对';
+          supSvc.enqueueTrigger(roomId, {
+            kind: 'direction_recheck',
+            anchor: `direction_recheck:${tid}`,
+            task_id: tid,
+            goal_revision: verifiedReq.expectedRev,
+            evidence_refs: uncheckedRefs,
+            recheck_reason: reasonText,
+            summary: `调度在内部交接中发现目标「${verifiedReq.task.title}」偏航疑点（依据：${uncheckedRefs.join('、')}）：${reasonText}`,
+          }, { activate: true, debounceMs: 5_000 });
+        }
+      }
+
       const preserveGoDormant = validTriggers.some(t => t?.go_dormant_after === true) && !liveExecuteNow && curRec.manual_override !== 'on';
       if (needsCorrectionRecheck) {
         const recheckTaskId = corr?.task_id
@@ -2663,6 +3600,32 @@ export class TensionSupervisorRuntime {
             ...(recheckTaskId ? { task_id: recheckTaskId, goal_revision: startTaskRevMap.get(recheckTaskId) || 1 } : {}),
             ...(preserveGoDormant ? { go_dormant_after: true } : {}),
             summary: `上一轮拟发建议因${recheckCause}而自动暂缓，请结合最新事实与进展重新核实是否仍需纠偏。`,
+          }, { activate: true, debounceMs: 5_000 });
+        }
+      }
+      // When a multi-item advice sent its ready items immediately and deferred another item whose facts changed mid-flight,
+      // queue a scoped correction_recheck for the deferred item(s) so they are never silently dropped!
+      if (execRoomFresh.ok && liveExecuteNow && partialDeferredItems.length > 0 && prevRecheckCount < 2) {
+        const groupedByTask = new Map();
+        for (const item of partialDeferredItems) {
+          const key = item.taskId || 'room';
+          let reasons = groupedByTask.get(key);
+          if (!reasons) { reasons = []; groupedByTask.set(key, reasons); }
+          if (item.reason && !reasons.includes(item.reason)) reasons.push(item.reason);
+        }
+        for (const [taskKey, reasons] of groupedByTask.entries()) {
+          const resolvedTask = taskKey !== 'room'
+            ? verifyLiveTaskFresh(taskKey, { allowCompletedAudit: auditTaskIds.size > 0 })
+            : null;
+          if (taskKey !== 'room' && !resolvedTask) continue;
+          const tid = resolvedTask?.task?.id || null;
+          const reasonTag = reasons.join(',');
+          supSvc.enqueueTrigger(roomId, {
+            kind: 'correction_recheck',
+            anchor: `corr_recheck_partial:${roomId}:${tid || 'room'}:${reasonTag}`,
+            recheck_count: prevRecheckCount + 1,
+            ...(tid ? { task_id: tid, goal_revision: resolvedTask.expectedRev } : {}),
+            summary: `上一轮合并建议中的其余分项已送出，但该分项在发送前检测到状态变化（${reasonTag}），请结合最新事实复核是否仍需建议。`,
           }, { activate: true, debounceMs: 5_000 });
         }
       }

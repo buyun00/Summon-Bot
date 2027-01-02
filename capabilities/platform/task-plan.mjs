@@ -60,6 +60,10 @@ function normalizeStep(raw, index, roomMembers, nowIso, priorStep = null, member
   const note = raw?.note !== undefined
     ? cleanText(raw.note, 260)
     : (priorStep?.note ?? '');
+  const statusChanged = !priorStep || priorStep.status !== status;
+  const statusChangedAt = statusChanged
+    ? nowIso
+    : (typeof priorStep.status_changed_at === 'string' && priorStep.status_changed_at ? priorStep.status_changed_at : null);
   const changed = !priorStep
     || priorStep.status !== status
     || priorStep.title !== title
@@ -71,6 +75,7 @@ function normalizeStep(raw, index, roomMembers, nowIso, priorStep = null, member
     title,
     owner,
     status,
+    ...(statusChangedAt ? { status_changed_at: statusChangedAt } : {}),
     ...(gate_hint ? { gate_hint } : {}),
     ...(note ? { note } : {}),
     updated_at: changed ? nowIso : (priorStep?.updated_at || nowIso),

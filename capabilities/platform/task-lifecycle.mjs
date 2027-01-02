@@ -120,7 +120,7 @@ export function resumeTask(platform, task, actor, goal_revision, revision) {
     : (task.gate ?? null);
   const steps = (task.steps || []).map(step => (
     ['waiting', 'blocked'].includes(step.status)
-      ? { ...step, status: 'in_progress', updated_at: nowIso }
+      ? { ...step, status: 'in_progress', status_changed_at: nowIso, updated_at: nowIso }
       : step
   ));
   return platform.store.save(taskRecords, {
@@ -163,7 +163,7 @@ export function dismissWaitingTasks(manager, roomId, taskId) {
       removedTaskIds.push(task.id);
     } else {
       const nextSteps = Array.isArray(task.steps)
-        ? task.steps.map(s => (s.status === 'waiting' ? { ...s, status: 'pending', updated_at: nowIso } : s))
+        ? task.steps.map(s => (s.status === 'waiting' ? { ...s, status: 'pending', status_changed_at: nowIso, updated_at: nowIso } : s))
         : task.steps;
       platform.store.save(taskRecords, {
         id: task.id,

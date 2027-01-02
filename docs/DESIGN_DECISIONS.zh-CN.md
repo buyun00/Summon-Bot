@@ -44,4 +44,4 @@
 
 消息擅长记录“谁在什么时候改了要求”，并排比较十几份结果则需要稳定的位置。画布留住对比、批注和选择，群聊保留讨论与派工。用户挑中一张图后，可以先改意见再确认发送，避免一次选择就触发返工。[画布与审阅](ROOM_CANVAS.zh-CN.md)
 
-[返回首页](../README.zh-CN.md) · [架构与源码](ARCHITECTURE.zh-CN.md) · [运行时并发与稳定性改造](RUNTIME_CONCURRENCY_REFACTOR.zh-CN.md) · [正式项目群的分工、监制与进度](investigation-board/changes/PROJECT_ROOM_GOVERNANCE.zh-CN.md) · [张力监制精简改造](investigation-board/changes/TENSION_SUPERVISOR_REFINEMENT.zh-CN.md) · [监制独立对照用户目标](investigation-board/changes/TENSION_SUPERVISOR_USER_OBJECTIVE.zh-CN.md) · [真实运行案例](REAL_WORLD_CASES.zh-CN.md)
+[返回首页](../README.zh-CN.md) · [架构与源码](ARCHITECTURE.zh-CN.md) · [运行时并发与稳定性改造](RUNTIME_CONCURRENCY_REFACTOR.zh-CN.md) · [正式项目群的分工、监制与进度](investigation-board/changes/PROJECT_ROOM_GOVERNANCE.zh-CN.md) · [张力监制精简改造](investigation-board/changes/TENSION_SUPERVISOR_REFINEMENT.zh-CN.md) · [监制独立对照用户目标](investigation-board/changes/TENSION_SUPERVISOR_USER_OBJECTIVE.zh-CN.md) · [监制调度方案 D](investigation-board/changes/TENSION_SUPERVISOR_DISPATCH.zh-CN.md) · [真实运行案例](REAL_WORLD_CASES.zh-CN.md)

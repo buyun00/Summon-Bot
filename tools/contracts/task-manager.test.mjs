@@ -9,7 +9,7 @@ test('creation preserves defaults, actor, origin and the emitted view', t => {
   const task = create({ title: '  一  行\n标题 ', origin_message_id: 'm', owner: '@worker Bee', live_summary: ' 起步 ' });
   assert.equal(task.title, '一 行 标题');
   assert.deepEqual([task.room_id, task.owner_bot_id, task.origin_message_id, task.status, task.intent], ['r', 'worker', 'm', 'active', 'inquiry']);
-  assert.deepEqual(task.steps, [{ id: 's1', title: task.title, owner: 'worker', status: 'in_progress', updated_at: at }]);
+  assert.deepEqual(task.steps, [{ id: 's1', title: task.title, owner: 'worker', status: 'in_progress', status_changed_at: at, updated_at: at }]);
   assert.deepEqual([task.revision, task.goal_revision, task.updated_by, task.live_summary_scope, task.created_at], [1, 1, user, 'task', at]);
   assert.deepEqual(task, tasks.view(task.id));
   assert.deepEqual(effects(), ['sync_outcome', 'room', 'execution']);
