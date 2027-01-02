@@ -466,11 +466,13 @@ export class RelayStore {
 
   removePushDevice(deviceId, userId = null) {
     if (userId) {
+      // Owner-scoped: another user's device id must not touch their queued jobs either.
       this.db.prepare('DELETE FROM push_devices WHERE device_id = ? AND user_id = ?').run(deviceId, userId);
+      this.db.prepare('DELETE FROM push_queue WHERE device_id = ? AND user_id = ?').run(deviceId, userId);
     } else {
       this.db.prepare('DELETE FROM push_devices WHERE device_id = ?').run(deviceId);
+      this.db.prepare('DELETE FROM push_queue WHERE device_id = ?').run(deviceId);
     }
-    this.db.prepare('DELETE FROM push_queue WHERE device_id = ?').run(deviceId);
   }
 
   listPushDevices(userId) {
