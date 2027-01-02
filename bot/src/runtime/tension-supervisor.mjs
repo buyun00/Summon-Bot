@@ -1609,17 +1609,17 @@ export class TensionSupervisorRuntime {
         return !citedHubSourceIds.has(sid);
       });
     const dossier = {
-      ...(!isFocusedOnly ? { last_periodic_summary: lastPeriodicSummary } : {}),
-      ...(!hasPeriodicTrigger ? { summary: focusedSummary } : {}),
       user_objective: Array.isArray(effectiveUserObjective?.objectives) ? effectiveUserObjective.objectives : [],
       ...(Number.isSafeInteger(effectiveUserObjective?.objective_revision) ? { user_objective_revision: effectiveUserObjective.objective_revision } : {}),
-      open_concerns: structuredOpenConcerns,
-      rejected_routes: Array.isArray(rec?.ledger?.rejected_routes) ? rec.ledger.rejected_routes : [],
       ...(dedupedLedgerUserDirectives.length ? { user_directives: dedupedLedgerUserDirectives } : {}),
+      rejected_routes: Array.isArray(rec?.ledger?.rejected_routes) ? rec.ledger.rejected_routes : [],
       ...(rec?.ledger?.resolved_concerns_archive_path ? {
         resolved_concerns_archive_path: rec.ledger.resolved_concerns_archive_path,
         resolved_concerns_total: rec.ledger.resolved_concerns_total || allInlineResolved.length,
       } : (allInlineResolved.length ? { resolved_concerns_total: allInlineResolved.length } : {})),
+      open_concerns: structuredOpenConcerns,
+      ...(!isFocusedOnly ? { last_periodic_summary: lastPeriodicSummary } : {}),
+      ...(!hasPeriodicTrigger ? { summary: focusedSummary } : {}),
       last_verdict: rec?.ledger?.last_verdict || null,
       last_reviewed_seq: track.lastReviewedSeq,
       updated_at: rec?.ledger?.updated_at || null,
@@ -1651,19 +1651,17 @@ export class TensionSupervisorRuntime {
       ? handoffsBundle.window_records.length > 0
       : Boolean(handoffsBundle.window_records);
 
+    // Full snapshots are JSON-serialized in this order. Rebuild every field from
+    // this review, keeping shared sources ahead of changing ledger and window data.
     return {
       type: 'tension_supervisor_delta',
-      now: windowEndIso,
       room_id: roomId,
-      review_scope: reviewScope,
-      triggers,
-      dossier,
+      room_read_handle: { ref: { kind: 'room', id: roomId } },
       ...(citedUserSources && (citedUserSources.messages?.length || citedUserSources.hub_directives?.length)
         ? { cited_user_sources: citedUserSources }
         : {}),
-      ...(Array.isArray(frozenDirectionChecks) && frozenDirectionChecks.length
-        ? { frozen_direction_checks: frozenDirectionChecks }
-        : {}),
+      ...(userDirectivesHistory.length ? { user_directives_history: userDirectivesHistory } : {}),
+      ...(userDirectivesSpill ? { user_directives_file: userDirectivesSpill } : {}),
       ...(hostProfileSnap?.file_path ? {
         host_profile_ref: {
           file_path: hostProfileSnap.file_path,
@@ -1672,13 +1670,16 @@ export class TensionSupervisorRuntime {
         },
         _host_profile_mtime_ms: hostProfileSnap.mtime_ms || 0,
       } : {}),
+      dossier,
+      review_scope: reviewScope,
+      ...(Array.isArray(frozenDirectionChecks) && frozenDirectionChecks.length
+        ? { frozen_direction_checks: frozenDirectionChecks }
+        : {}),
       tasks,
       ...(windowExecutionSummary ? { window_execution_summary: windowExecutionSummary } : {}),
       ...(hasHandoffs ? { handoffs: handoffsBundle.handoffs } : {}),
       ...(handoffsBundle.session_timeline?.length ? { session_timeline: handoffsBundle.session_timeline } : {}),
       ...(hasWindowRecords ? { window_records: handoffsBundle.window_records } : {}),
-      ...(userDirectivesHistory.length ? { user_directives_history: userDirectivesHistory } : {}),
-      ...(userDirectivesSpill ? { user_directives_file: userDirectivesSpill } : {}),
       _latest_user_seq: latestUserSeq,
       _snapshot_cutoff_seq: cutoffMaxSeq,
       _snapshot_captured_at: windowEndIso,
@@ -1695,7 +1696,8 @@ export class TensionSupervisorRuntime {
       open_watches: formattedOpenWatches,
       open_predictions: openPredResult.items,
       ...(openPredResult.total > openPredResult.items.length ? { open_predictions_total: openPredResult.total } : {}),
-      room_read_handle: { ref: { kind: 'room', id: roomId } },
+      triggers,
+      now: windowEndIso,
     };
   }
 
@@ -2287,8 +2289,8 @@ export class TensionSupervisorRuntime {
       const compactWireDelta = deltaBuilt.payload;
       nextDeltaSigs = deltaBuilt.sigs;
       deltaMsg = textMessage(compactWireDelta, Date.now());
-      // Bounded append-only supervisor track: preserves warm KV-Cache prefix & recent read evidence
-      // across reviews (up to 16 turns / 72K tokens / 25m idle), then resets cleanly to cap cached cost.
+      // Only a warm Hub exchange can include history. Autonomous reviews always
+      // send the room anchor and a complete, freshly ordered snapshot.
       const messages = [
         track.anchorMessage,
         ...track.history,

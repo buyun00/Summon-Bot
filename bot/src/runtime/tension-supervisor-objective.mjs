@@ -1915,10 +1915,10 @@ export function collectTaskDirectionEvidence({
       title: t.title,
       status: t.status,
       goal_revision: goalRev,
-      is_final_audit: isFinalAudit,
-      ...(Array.isArray(sel.reasons) && sel.reasons.length ? { check_reasons: sel.reasons } : {}),
       steps: stepsView,
       last_task_outcome: lastTaskOutcome,
+      is_final_audit: isFinalAudit,
+      ...(Array.isArray(sel.reasons) && sel.reasons.length ? { check_reasons: sel.reasons } : {}),
       ...recordsPayload,
       ...(carriedRecords.length ? { carried_evidence_records: carriedRecords } : {}),
       ...(unresolvedExtraRefs.length ? { unresolved_requested_evidence_refs: unresolvedExtraRefs } : {}),
@@ -2018,14 +2018,16 @@ export async function runDirectionCheck({
   const allObjectiveRefs = (userObjective?.objectives || []).flatMap(o => (Array.isArray(o.refs) ? o.refs : []));
   const citedUserSources = resolveCitedUserSources(userSources, allObjectiveRefs);
 
+  // textMessage serializes in insertion order. Keep the current objective and its
+  // sources ahead of per-check evidence and time without carrying over a prior turn.
   const inputPayload = {
     type: 'tension_supervisor_direction_check',
     room_id: roomId,
-    snapshot_at: snapshotAtIso,
+    room_read_handle: { ref: { kind: 'room', id: roomId } },
     user_objective: userObjective?.objectives || [],
     cited_user_sources: citedUserSources,
     tasks_for_direction_check: taskEvidenceList,
-    room_read_handle: { ref: { kind: 'room', id: roomId } },
+    snapshot_at: snapshotAtIso,
   };
 
   try {
